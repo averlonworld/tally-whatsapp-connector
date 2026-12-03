@@ -1,0 +1,177 @@
+/**
+ * Tally Prime / ERP 9 client using the built-in XML-over-HTTP server (default port 9000).
+ * Set TALLY_MOCK=true to use sample data without Tally running.
+ */
+const { XMLParser } = require('fast-xml-parser');
+const config = require('./config');
+const mock = require('./tally-mock');
+
+const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, trimValues: true });
+const arr = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
+const num = (v) => { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return isNaN(n) ? 0 : n; };
+const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const tdlStr = (s) => String(s ?? '').replace(/"/g, '');
+const tDate = (d) => String(d || '').replace(/-/g, ''); // 2024-04-01 -> 20240401
+const isoDate = (t) => { t = String(t || ''); return t.length === 8 ? `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}` : t; };
+
+async function post(xml) {
+  const res = await fetch(config.tally.url, { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
+  if (!res.ok) throw new Error(`Tally responded ${res.status}`);
+  const text = (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+  return parser.parse(text);
+}
+
+function collectionRequest(id, type, fetchList, filter, extraVars = {}) {
+  const vars = { SVEXPORTFORMAT: '$$SysName:XML', ...extraVars };
+  if (config.tally.company) vars.SVCURRENTCOMPANY = config.tally.company;
+  const sv = Object.entries(vars).map(([k, v]) => `<${k}>${esc(v)}</${k}>`).join('');
+  return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>
+<BODY><DESC><STATICVARIABLES>${sv}</STATICVARIABLES><TDL><TDLMESSAGE>
+<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fetchList}</FETCH>${filter ? `<FILTER>${id}Filter</FILTER>` : ''}</COLLECTION>
+${filter ? `<SYSTEM TYPE="Formulae" NAME="${id}Filter">${esc(filter)}</SYSTEM>` : ''}
+</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+}
+
+function findList(obj, key) {
+  // Tally wraps collections differently between versions; search recursively
+  if (!obj || typeof obj !== 'object') return [];
+  if (obj[key] !== undefined) return arr(obj[key]);
+  for (const v of Object.values(obj)) { const r = findList(v, key); if (r.length) return r; }
+  return [];
+}
+
+function mapLedger(l) {
+  return {
+    name: l.NAME || l['LANGUAGENAME.LIST']?.['NAME.LIST']?.NAME || '',
+    group: l.PARENT || '',
+    phone: String(l.LEDGERMOBILE || l.LEDGERPHONE || '').replace(/[^0-9]/g, ''),
+    email: l.EMAIL || '',
+    gstin: l.PARTYGSTIN || '',
+    address: arr(l['ADDRESS.LIST']?.ADDRESS).join(', '),
+    closingBalance: num(l.CLOSINGBALANCE),
+    openingBalance: num(l.OPENINGBALANCE),
+  };
+}
+
+function mapVoucher(v) {
+  const items = arr(v['ALLINVENTORYENTRIES.LIST'] || v['INVENTORYENTRIES.LIST']).map((i) => ({
+    name: i.STOCKITEMNAME, qty: String(i.ACTUALQTY || i.BILLEDQTY || '').trim(),
+    rate: String(i.RATE || '').trim(), amount: Math.abs(num(i.AMOUNT)),
+  }));
+  const ledgers = arr(v['ALLLEDGERENTRIES.LIST'] || v['LEDGERENTRIES.LIST']).map((l) => ({
+    name: l.LEDGERNAME, amount: num(l.AMOUNT),
+  }));
+  const party = v.PARTYLEDGERNAME || v.PARTYNAME || '';
+  const partyEntry = ledgers.find((l) => l.name === party);
+  const taxes = ledgers.filter((l) => l.name !== party && /gst|tax|cess|vat/i.test(l.name || ''))
+    .map((l) => ({ name: l.name, amount: Math.abs(l.amount) }));
+  return {
+    date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
+    narration: v.NARRATION || '', reference: v.REFERENCE || '',
+    items, taxes, total: Math.abs(partyEntry ? partyEntry.amount : num(v.AMOUNT)),
+  };
+}
+
+async function getLedgers() {
+  if (config.tally.mock) return mock.ledgers;
+  const r = await post(collectionRequest('WALedgers', 'Ledger',
+    'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance'));
+  return findList(r, 'LEDGER').map(mapLedger);
+}
+
+async function getLedger(name) {
+  if (config.tally.mock) return mock.ledgers.find((l) => l.name === name) || null;
+  const r = await post(collectionRequest('WALedger', 'Ledger',
+    'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance',
+    `$Name = "${tdlStr(name)}"`));
+  const l = findList(r, 'LEDGER')[0];
+  return l ? mapLedger(l) : null;
+}
+
+async function getVoucher(number, type) {
+  if (config.tally.mock) return mock.vouchers.find((v) => v.number === number && (!type || v.type === type)) || null;
+  const filter = `$VoucherNumber = "${tdlStr(number)}"` + (type ? ` AND $VoucherTypeName = "${tdlStr(type)}"` : '');
+  const r = await post(collectionRequest('WAVoucher', 'Voucher',
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
+    filter));
+  const v = findList(r, 'VOUCHER')[0];
+  return v ? mapVoucher(v) : null;
+}
+
+async function getVouchers({ type, from, to } = {}) {
+  if (config.tally.mock) return mock.vouchers.filter((v) => !type || v.type === type);
+  const vars = {};
+  if (from) vars.SVFROMDATE = tDate(from);
+  if (to) vars.SVTODATE = tDate(to);
+  const r = await post(collectionRequest('WAVouchers', 'Voucher',
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Amount',
+    type ? `$VoucherTypeName = "${tdlStr(type)}"` : '', vars));
+  return findList(r, 'VOUCHER').map(mapVoucher);
+}
+
+async function getLedgerStatement(ledger, from, to) {
+  if (config.tally.mock) return mock.ledgerStatement(ledger, from, to);
+  const vars = {};
+  if (from) vars.SVFROMDATE = tDate(from);
+  if (to) vars.SVTODATE = tDate(to);
+  const info = await getLedger(ledger);
+  const r = await post(collectionRequest('WALedgerVch', 'Voucher',
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Narration,AllLedgerEntries.*,LedgerEntries.*',
+    `$PartyLedgerName = "${tdlStr(ledger)}"`, vars));
+  let running = info?.openingBalance || 0;
+  const rows = findList(r, 'VOUCHER').map((v) => {
+    const entries = arr(v['ALLLEDGERENTRIES.LIST'] || v['LEDGERENTRIES.LIST']);
+    const e = entries.find((x) => x.LEDGERNAME === ledger);
+    const amt = num(e?.AMOUNT); // negative = debit in Tally XML
+    running += amt;
+    return {
+      date: isoDate(v.DATE), type: v.VOUCHERTYPENAME, number: v.VOUCHERNUMBER, narration: v.NARRATION || '',
+      debit: amt < 0 ? -amt : 0, credit: amt > 0 ? amt : 0, balance: running,
+    };
+  }).sort((a, b) => a.date.localeCompare(b.date));
+  return { ledger: info || { name: ledger }, from, to, opening: info?.openingBalance || 0, rows, closing: running };
+}
+
+async function getGroups(vars) {
+  const r = await post(collectionRequest('WAGroups', 'Group', 'Name,Parent,ClosingBalance,IsRevenue,IsDeemedPositive', '', vars));
+  return findList(r, 'GROUP').map((g) => ({
+    name: g.NAME, parent: g.PARENT || '', amount: num(g.CLOSINGBALANCE),
+    revenue: String(g.ISREVENUE).toLowerCase() === 'yes',
+  })).filter((g) => !g.parent || g.parent === 'Primary' || g.parent === '&#4; Primary');
+}
+
+async function getBalanceSheet(asOn) {
+  if (config.tally.mock) return mock.balanceSheet;
+  const groups = await getGroups(asOn ? { SVTODATE: tDate(asOn) } : {});
+  const bs = groups.filter((g) => !g.revenue && g.amount !== 0);
+  return {
+    asOn,
+    liabilities: bs.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount })),
+    assets: bs.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount })),
+  };
+}
+
+async function getProfitLoss(from, to) {
+  if (config.tally.mock) return mock.profitLoss;
+  const vars = {};
+  if (from) vars.SVFROMDATE = tDate(from);
+  if (to) vars.SVTODATE = tDate(to);
+  const groups = (await getGroups(vars)).filter((g) => g.revenue && g.amount !== 0);
+  const income = groups.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount }));
+  const expenses = groups.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount }));
+  const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
+  return { from, to, income, expenses, netProfit: sum(income) - sum(expenses) };
+}
+
+async function ping() {
+  if (config.tally.mock) return { connected: true, mock: true, company: 'Demo Company (mock)' };
+  try {
+    const r = await post(collectionRequest('WACompany', 'Company', 'Name'));
+    const c = findList(r, 'COMPANY')[0];
+    return { connected: true, mock: false, company: config.tally.company || c?.NAME || '' };
+  } catch (e) {
+    return { connected: false, mock: false, error: e.message };
+  }
+}
+
+module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getLedgerStatement, getBalanceSheet, getProfitLoss };

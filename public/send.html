@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Send from Tally</title><link rel="stylesheet" href="/styles.css"></head>
+<body><div class="card" style="max-width:560px;margin:5vh auto" id="box"><h3>Send on WhatsApp</h3><p class="mut">Loading…</p></div>
+<script>
+// Opened by the Tally TDL add-on: /tally/send?docType=voucher&number=INV-1&voucherType=Sales
+const q = new URLSearchParams(location.search);
+const token = localStorage.getItem('token');
+const box = document.getElementById('box');
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const api = async (p, o = {}) => { const r = await fetch('/api' + p, { ...o, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: o.body ? JSON.stringify(o.body) : undefined }); const d = r.headers.get('content-type')?.includes('json') ? await r.json() : await r.blob(); if (!r.ok) throw new Error(d.error || r.status); return d; };
+(async () => {
+  if (!token) { box.innerHTML = '<h3>Please log in</h3><p>Open the <a href="/" target="_blank">connector dashboard</a>, log in once, then press the button in Tally again.</p>'; return; }
+  const req = Object.fromEntries([...q.entries()].filter(([, v]) => v.trim()));
+  try {
+    const d = await api('/documents/draft?' + new URLSearchParams(req));
+    box.innerHTML = `<h3>💬 Send on WhatsApp</h3><p>📄 <b>${esc(d.fileName)}</b> ${d.party ? '→ ' + esc(d.party) : ''}</p>
+      <label>WhatsApp number (with country code)</label><input id="sp" value="${esc(req.phone || d.phone)}">
+      <label>Message</label><textarea id="sm" rows="8">${esc(d.text)}</textarea>
+      ${['voucher', 'ledger'].includes(req.docType) ? '<label><input type="checkbox" id="spay" checked style="width:auto"> Include payment link & UPI QR code</label>' : ''}
+      <div class="row" style="margin-top:12px"><button class="sec" id="pv">Preview PDF</button><button id="go">Send</button></div><p id="res"></p>`;
+    const pay = () => (document.getElementById('spay') ? document.getElementById('spay').checked : false);
+    document.getElementById('pv').onclick = async () => window.open(URL.createObjectURL(await api('/documents/preview?' + new URLSearchParams({ ...req, includePayment: pay() }))));
+    document.getElementById('go').onclick = async (e) => {
+      e.target.disabled = true;
+      try { const r = await api('/share', { method: 'POST', body: { ...req, phone: sp.value, message: sm.value, includePayment: pay() } });
+        document.getElementById('res').innerHTML = `<span class="pill ok">Sent ✓</span> Cost ₹${r.cost} · Wallet ₹${r.balance}. You can close this window.`; setTimeout(() => window.close(), 2500);
+      } catch (err) { document.getElementById('res').innerHTML = `<span class="pill bad">${esc(err.message)}</span>`; e.target.disabled = false; }
+    };
+  } catch (e) { box.innerHTML = `<h3>Error</h3><p>${esc(e.message)}</p>`; }
+})();
+</script></body></html>

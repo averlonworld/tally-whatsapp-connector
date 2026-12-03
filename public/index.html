@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tally WhatsApp Connector</title><link rel="stylesheet" href="/styles.css"></head>
+<body>
+<div id="login" class="login card hidden">
+  <h2>Tally WhatsApp Connector</h2>
+  <label>Email</label><input id="lemail" value="admin@local">
+  <label>Password</label><input id="lpass" type="password">
+  <p><button id="lbtn" style="width:100%">Login</button></p><p id="lerr" class="mut"></p>
+</div>
+<div id="app" class="app hidden">
+  <nav class="side">
+    <h1>💬 Tally WhatsApp</h1>
+    <a href="#dashboard" data-p="dashboard"><span class="l">Dashboard</span></a>
+    <a href="#send" data-p="send"><span class="l">Share Documents</span></a>
+    <a href="#inbox" data-p="inbox"><span class="l">Inbox</span><span id="unreadBadge" class="badge hidden"></span></a>
+    <a href="#wallet" data-p="wallet"><span class="l">Wallet</span></a>
+    <a href="#team" data-p="team"><span class="l">Team</span></a>
+    <a href="#notifications" data-p="notifications"><span class="l">Notifications</span><span id="notifBadge" class="badge hidden"></span></a>
+    <div class="foot"><div id="whoami"></div><div id="walletMini"></div><a href="#" id="logout" style="padding:6px 0">Logout</a></div>
+  </nav>
+  <main class="main" id="main"></main>
+</div>
+<script src="/socket.io/socket.io.js"></script>
+<script src="/app.js"></script>
+</body></html>

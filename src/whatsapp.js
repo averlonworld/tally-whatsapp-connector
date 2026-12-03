@@ -1,0 +1,132 @@
+/**
+ * WhatsApp session using the user's own WhatsApp account (linked device via QR scan).
+ */
+const path = require('path');
+const fs = require('fs');
+const QRCode = require('qrcode');
+const pino = require('pino');
+const config = require('./config');
+const inbox = require('./inbox');
+const wallet = require('./wallet');
+
+let baileys;
+let sock = null;
+let state = { status: 'disconnected', qr: null, me: null };
+const authDir = path.join(config.dataDir, 'wa-auth');
+const STATUS = { 0: 'failed', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' };
+
+function setState(patch) {
+  state = { ...state, ...patch };
+  inbox.emit('wa-state', state);
+}
+
+async function start() {
+  baileys = baileys || require('@whiskeysockets/baileys');
+  const makeWASocket = baileys.default || baileys.makeWASocket;
+  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
+  const { state: auth, saveCreds } = await useMultiFileAuthState(authDir);
+  let version;
+  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* use bundled */ }
+  setState({ status: 'connecting', qr: null });
+  sock = makeWASocket({
+    auth, version, printQRInTerminal: false,
+    logger: pino({ level: 'silent' }),
+    browser: Browsers ? Browsers.windows('Tally Connector') : ['Tally Connector', 'Chrome', '1.0'],
+    markOnlineOnConnect: false,
+  });
+  sock.ev.on('creds.update', saveCreds);
+
+  sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
+    if (qr) setState({ status: 'qr', qr: await QRCode.toDataURL(qr) });
+    if (connection === 'open') {
+      setState({ status: 'connected', qr: null, error: null, me: { id: sock.user?.id, name: sock.user?.name } });
+      console.log('WhatsApp connected as', sock.user?.id);
+    }
+    if (connection === 'close') {
+      const code = lastDisconnect?.error?.output?.statusCode;
+      const loggedOut = code === DisconnectReason.loggedOut;
+      setState({ status: 'disconnected', qr: null, me: null, error: lastDisconnect?.error?.message || null });
+      if (loggedOut) { fs.rmSync(authDir, { recursive: true, force: true }); }
+      setTimeout(() => start().catch(console.error), loggedOut ? 1000 : 3000);
+    }
+  });
+
+  sock.ev.on('messages.upsert', ({ messages, type }) => {
+    if (type !== 'notify') return;
+    for (const m of messages) {
+      const jid = m.key.remoteJid;
+      if (!jid || m.key.fromMe || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
+      const msg = m.message || {};
+      const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption
+        || msg.documentMessage?.caption || msg.videoMessage?.caption || '';
+      let kind = 'text', fileName = null;
+      if (msg.documentMessage) { kind = 'document'; fileName = msg.documentMessage.fileName; }
+      else if (msg.imageMessage) kind = 'image';
+      else if (msg.audioMessage) kind = 'audio';
+      else if (msg.videoMessage) kind = 'video';
+      if (!text && kind === 'text') continue;
+      const { conversation } = inbox.upsertContact(jid, { name: m.pushName });
+      inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'in', kind, body: text || `[${kind}]`, fileName });
+      inbox.notify(conversation.assigned_to, `New message from ${m.pushName || jid.split('@')[0]}`, text || `[${kind}]`);
+    }
+  });
+
+  sock.ev.on('messages.update', (updates) => {
+    for (const { key, update } of updates) {
+      if (key.fromMe && update.status !== undefined) inbox.updateStatusByWaId(key.id, STATUS[update.status] || 'sent');
+    }
+  });
+}
+
+async function logout() {
+  try { await sock?.logout(); } catch { /* ignore */ }
+  fs.rmSync(authDir, { recursive: true, force: true });
+  setState({ status: 'disconnected', qr: null, me: null });
+}
+
+async function checkNumber(jid) {
+  try { const [r] = await sock.onWhatsApp(jid); return !!r?.exists; } catch { return true; }
+}
+
+/**
+ * Send a message and record it in the inbox + wallet.
+ * opts: { phone|jid, text, document: {buffer, fileName, docType, docRef}, image: Buffer, contactName, ledger, userId }
+ */
+async function send(opts) {
+  if (state.status !== 'connected' || !sock) throw new Error('WhatsApp is not connected. Scan the QR code first.');
+  const jid = opts.jid || inbox.jidFromPhone(opts.phone);
+  if (!jid) throw new Error('Invalid phone number');
+  const kind = opts.document ? 'document' : 'text';
+  if (!wallet.canAfford(kind)) throw new Error(`Insufficient wallet balance (₹${wallet.balance().toFixed(2)}). Please recharge.`);
+  if (!(await checkNumber(jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
+
+  const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
+  const msg = inbox.addMessage({
+    conversationId: conversation.id, direction: 'out', kind, body: opts.text || '',
+    fileName: opts.document?.fileName, docType: opts.document?.docType, docRef: opts.document?.docRef, sentBy: opts.userId,
+  });
+  try {
+    let res;
+    if (opts.document) {
+      res = await sock.sendMessage(jid, {
+        document: opts.document.buffer, mimetype: 'application/pdf',
+        fileName: opts.document.fileName, caption: opts.text || '',
+      });
+    } else {
+      res = await sock.sendMessage(jid, { text: opts.text });
+    }
+    if (opts.image) await sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
+    require('./db').prepare('UPDATE messages SET wa_id=?, status=? WHERE id=?').run(res.key.id, 'sent', msg.id);
+    const w = wallet.debit(kind, msg.id, opts.userId);
+    inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
+    inbox.emit('wallet', { balance: w.balance });
+    if (w.low) inbox.notify(null, 'Low wallet balance', `Balance is ₹${w.balance}. Recharge to keep sending.`);
+    return { ...msg, wa_id: res.key.id, status: 'sent', cost: w.amount, balance: w.balance };
+  } catch (e) {
+    require('./db').prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
+    inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' });
+    throw e;
+  }
+}
+
+module.exports = { start, logout, send, getState: () => state };

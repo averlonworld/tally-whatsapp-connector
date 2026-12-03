@@ -1,0 +1,61 @@
+;; ============================================================================
+;;  Tally WhatsApp Connector - TDL add-on for TallyPrime / Tally.ERP 9
+;;  Adds "Send on WhatsApp" (Alt+W) buttons to vouchers and reports.
+;;  Load: TallyPrime > F1 Help > TDLs & Add-ons > Manage Local TDLs >
+;;        Load TDL on Startup = Yes, List of TDL files = <path>\WhatsAppConnector.tdl
+;;  The connector service (npm start) must be running on the same PC.
+;; ============================================================================
+
+[System: Formula]
+    WACBaseURL      : "http://localhost:3500"
+    WACSendURL      : @@WACBaseURL + "/tally/send"
+    WACVoucherURL   : @@WACSendURL + "?docType=voucher&number=" + $VoucherNumber
+    WACLedgerURL    : @@WACSendURL + "?docType=ledger&ledger=" + ##LedgerName
+    WACBalSheetURL  : @@WACSendURL + "?docType=balance-sheet"
+    WACProfitURL    : @@WACSendURL + "?docType=profit-loss"
+
+;; ---------- Voucher screens (Sales Invoice, Purchase Order, Sales Order, etc.)
+[#Form: Voucher]
+    Add : Button : WAC Send Voucher
+
+[#Form: Invoice]
+    Add : Button : WAC Send Voucher
+
+[Button: WAC Send Voucher]
+    Key     : Alt + W
+    Title   : "WhatsApp"
+    Action  : Browse URL : @@WACVoucherURL
+
+;; ---------- Ledger statement (Display > Account Books > Ledger)
+[#Form: Ledger Vouchers]
+    Add : Button : WAC Send Ledger
+
+[Button: WAC Send Ledger]
+    Key     : Alt + W
+    Title   : "WhatsApp"
+    Action  : Browse URL : @@WACLedgerURL
+
+;; ---------- Balance Sheet
+[#Form: Balance Sheet]
+    Add : Button : WAC Send BalSheet
+
+[Button: WAC Send BalSheet]
+    Key     : Alt + W
+    Title   : "WhatsApp"
+    Action  : Browse URL : @@WACBalSheetURL
+
+;; ---------- Profit & Loss
+[#Form: Profit and Loss]
+    Add : Button : WAC Send PL
+
+[Button: WAC Send PL]
+    Key     : Alt + W
+    Title   : "WhatsApp"
+    Action  : Browse URL : @@WACProfitURL
+
+;; ---------- Gateway menu: open inbox / dashboard inside Tally workflow
+[#Menu: Gateway of Tally]
+    Add : Key Item : At End : "WhatsApp Inbox" : W : Call : WACOpenDashboard
+
+[Function: WACOpenDashboard]
+    00 : Browse URL : @@WACBaseURL + "/#inbox"
