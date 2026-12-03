@@ -21,10 +21,10 @@ function upsertContact(jid, { name, ledger, type } = {}) {
   return { contact: c, conversation: conv };
 }
 
-function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, status, sentBy }) {
-  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,status,sent_by)
-    VALUES (?,?,?,?,?,?,?,?,?,?)`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
-    docType || null, docRef || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null);
+function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, status, sentBy, meta, party }) {
+  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,status,sent_by,meta,party)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
+    docType || null, docRef || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null, meta ? JSON.stringify(meta) : null, party || null);
   const preview = kind === 'document' ? `📄 ${fileName || 'Document'}` : (body || '').slice(0, 120);
   db.prepare(`UPDATE conversations SET last_message=?, last_at=CURRENT_TIMESTAMP,
     unread = unread + ?, status = CASE WHEN ?='in' THEN 'open' ELSE status END WHERE id=?`)

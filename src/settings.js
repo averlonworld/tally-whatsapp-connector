@@ -1,0 +1,55 @@
+/** Runtime settings editable from the dashboard (stored in SQLite, defaults from .env) */
+const db = require('./db');
+const config = require('./config');
+
+const DEFAULTS = {
+  business: {
+    name: config.business.name, gstin: config.business.gstin, address: '', phone: '', email: '',
+    upiId: config.business.upiId, upiName: config.business.upiName, bankDetails: '', logo: '',
+    footer: 'Thank you for your business!',
+  },
+  tally: { url: config.tally.url, company: config.tally.company },
+  pricing: { text: config.pricing.text, document: config.pricing.document, lowBalance: config.pricing.lowBalance },
+  templates: {
+    invoice: 'Dear {party},\n\nThank you for your business! 🙏\nPlease find attached *{type} {number}* dated {date} for *{amount}*.\n{payment}\n\nRegards,\n{business}',
+    salesOrder: 'Dear {party},\n\nWe confirm your order *{number}* dated {date} for *{amount}*. The order confirmation is attached.\n\nRegards,\n{business}',
+    purchaseOrder: 'Dear {party},\n\nPlease find attached our Purchase Order *{number}* dated {date} for *{amount}*.\nKindly confirm and share the expected delivery date.\n\nRegards,\n{business}',
+    receipt: 'Dear {party},\n\nWe have received your payment of *{amount}* (Receipt {number}, {date}). Thank you! 🙏\n\nRegards,\n{business}',
+    voucher: 'Dear {party},\n\nPlease find attached {type} *{number}* dated {date} for *{amount}*.\n\nRegards,\n{business}',
+    ledger: 'Dear {party},\n\nPlease find attached your account statement{period}.\nClosing balance: *{balance}*\n{payment}\n\nRegards,\n{business}',
+    reminder: 'Dear {party},\n\nThis is a gentle reminder that *{amount}* is outstanding on your account.\n{bills}\n{payment}\n\nPlease ignore if already paid. 🙏\n\nRegards,\n{business}',
+    report: 'Please find attached the {report} of {business}{period}.',
+  },
+  quickReplies: [
+    'Thank you! We have received your message and will get back to you shortly.',
+    'Your order has been dispatched. 🚚',
+    'Payment received, thank you! 🙏',
+    'Please share your GSTIN and billing address.',
+    'Our office hours are 10 AM – 7 PM, Monday to Saturday.',
+  ],
+  automation: {
+    autoSend: false, autoSendTypes: ['Sales'], pollMinutes: 5, includePayment: true,
+    receiptThanks: true,
+    reminders: false, reminderHour: 10, reminderEveryDays: 7, reminderMinAmount: 1000, reminderAttachStatement: true,
+  },
+};
+
+function get(key) {
+  const row = db.prepare('SELECT value FROM settings WHERE key=?').get(key);
+  const val = row ? JSON.parse(row.value) : undefined;
+  const def = DEFAULTS[key];
+  if (def && !Array.isArray(def) && typeof def === 'object') return { ...def, ...(val || {}) };
+  return val === undefined ? def : val;
+}
+
+function set(key, value) {
+  db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value')
+    .run(key, JSON.stringify(value));
+  return get(key);
+}
+
+const all = () => Object.fromEntries(Object.keys(DEFAULTS).map((k) => [k, get(k)]));
+const raw = (key) => db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value;
+const setRaw = (key, v) => db.prepare('INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, v);
+
+module.exports = { get, set, all, raw, setRaw, DEFAULTS };

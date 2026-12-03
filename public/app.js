@@ -1,229 +1,807 @@
-/* Tally WhatsApp Connector — dashboard SPA (vanilla JS) */
+/* Tally WhatsApp Connector — dashboard (vanilla JS, no build step) */
+'use strict';
 const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-let token = localStorage.getItem('token'); let me = JSON.parse(localStorage.getItem('me') || 'null');
-let socket, waState = {}, users = [], currentConv = null, page = 'dashboard';
+const inr0 = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const isoToday = () => new Date().toISOString().slice(0, 10);
+const daysAgo = (n) => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10);
+const parseTs = (t) => (t ? new Date(String(t).includes('T') ? t : String(t).replace(' ', 'T') + 'Z') : null);
+const fmtDate = (d) => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? d : x.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); };
+function ago(t) {
+  const d = parseTs(t); if (!d) return ''; const s = (Date.now() - d) / 1000;
+  if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + 'm ago'; if (s < 86400) return Math.floor(s / 3600) + 'h ago';
+  if (s < 7 * 86400) return Math.floor(s / 86400) + 'd ago'; return d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' });
+}
+const timeOf = (t) => parseTs(t)?.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) || '';
+const waFmt = (s) => esc(s).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/_([^_\n]+)_/g, '<i>$1</i>').replace(/~([^~\n]+)~/g, '<s>$1</s>')
+  .replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+const COLORS = ['#00a884', '#3b82f6', '#a855f7', '#f59e0b', '#ef4444', '#14b8a6', '#ec4899', '#6366f1'];
+const avatar = (name, size = 34) => { const n = String(name || '?'); const c = COLORS[[...n].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
+  const ini = n.replace(/[^a-zA-Z0-9 ]/g, '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]).join('').toUpperCase() || '#';
+  return `<div class="av" style="background:${c};width:${size}px;height:${size}px;font-size:${size * 0.38}px">${ini}</div>`; };
 
-function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), 4000); }
+const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4z"/><path d="M22 2 11 13"/>',
+  inbox: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>',
+  zap: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+  wallet: '<path d="M20 7V5a2 2 0 0 0-2-2H5a2 2 0 0 0 0 4h15v13H5a2 2 0 0 1-2-2V5"/><path d="M16 13h.01"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  settings: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  bell: '<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/>',
+  file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>',
+  alert: '<circle cx="12" cy="12" r="10"/><path d="M12 8v4M12 16h.01"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>', x: '<path d="M18 6 6 18M6 6l12 12"/>',
+  search: '<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>', refresh: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>', logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>', sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  phone: '<rect x="6" y="2" width="12" height="20" rx="2"/><path d="M11 18h2"/>', rupee: '<path d="M6 3h12M6 8h12M6 13l8.5 8M6 13h3a5 5 0 0 0 0-10"/>',
+  book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5z"/><path d="M4 19.5V22h16"/>', chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', menu: '<path d="M3 6h18M3 12h18M3 18h18"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>', link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
+  paperclip: '<path d="m21.4 11-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', store: '<path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8"/>',
+};
+const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
+
+let token = null, me = null;
+try { token = localStorage.getItem('token'); me = JSON.parse(localStorage.getItem('me') || 'null'); } catch { /* storage blocked */ }
+let socket, waState = {}, tallyState = null, users = [], appSettings = {}, page = 'home';
+
+/* ---------- UI primitives ---------- */
+function toast(msg, type = '') {
+  const t = document.createElement('div'); t.className = 'toast ' + type;
+  t.innerHTML = (type === 'ok' ? ic('check') : type === 'err' ? ic('alert') : ic('info')) + `<span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(t); setTimeout(() => t.remove(), type === 'err' ? 6000 : 3500);
+}
+function modal({ title, body, foot = '', wide = false, onClose }) {
+  const ov = document.createElement('div'); ov.className = 'ov';
+  ov.innerHTML = `<div class="modal ${wide ? 'wide' : ''}"><div class="modal-h"><h3>${title}</h3><button class="ghost" data-x>${ic('x')}</button></div>
+    <div class="modal-b">${body}</div>${foot ? `<div class="modal-f">${foot}</div>` : ''}</div>`;
+  const close = () => { ov.remove(); onClose && onClose(); document.removeEventListener('keydown', onKey); };
+  const onKey = (e) => e.key === 'Escape' && close();
+  ov.addEventListener('mousedown', (e) => e.target === ov && close()); $('[data-x]', ov).onclick = close;
+  document.addEventListener('keydown', onKey); document.body.appendChild(ov);
+  return { el: ov, close };
+}
+function confirmBox(title, text, okLabel = 'Confirm', danger = false) {
+  return new Promise((resolve) => {
+    const m = modal({ title, body: `<p style="margin:0;line-height:1.5">${text}</p>`, foot: `<button class="sec" data-n>Cancel</button><button class="${danger ? 'danger' : ''}" data-y>${okLabel}</button>`, onClose: () => resolve(false) });
+    $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = () => { resolve(true); m.el.remove(); };
+  });
+}
+function promptBox(title, label, value = '', placeholder = '') {
+  return new Promise((resolve) => {
+    const m = modal({ title, body: `<label class="f">${label}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
+    const inp = $('#pb', m.el); inp.focus(); inp.select();
+    const ok = () => { resolve(inp.value.trim()); m.el.remove(); };
+    $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = ok; inp.onkeydown = (e) => e.key === 'Enter' && ok();
+  });
+}
+function popover(anchor, html) {
+  $$('.pop').forEach((p) => p.remove());
+  const p = document.createElement('div'); p.className = 'pop'; p.innerHTML = html; document.body.appendChild(p);
+  const r = anchor.getBoundingClientRect(); const pw = Math.max(240, p.offsetWidth);
+  p.style.left = Math.max(8, Math.min(window.innerWidth - pw - 8, r.right - pw)) + 'px';
+  const below = r.bottom + 6 + p.offsetHeight < window.innerHeight; p.style.top = (below ? r.bottom + 6 : r.top - p.offsetHeight - 6) + 'px';
+  const close = () => { p.remove(); document.removeEventListener('mousedown', h); document.removeEventListener('keydown', k); };
+  const h = (e) => { if (!p.contains(e.target)) close(); }; const k = (e) => e.key === 'Escape' && close();
+  setTimeout(() => { document.addEventListener('mousedown', h); document.addEventListener('keydown', k); }, 0);
+  return p;
+}
+const loading = (rows = 4) => Array(rows).fill('<div class="skel"></div>').join('');
+const empty = (icon, title, sub = '', action = '') => `<div class="empty">${ic(icon)}<div style="font-weight:600;color:var(--ink2)">${title}</div><div style="margin:4px 0 12px">${sub}</div>${action}</div>`;
+const statusPill = (s) => !s ? '<span class="pill">Not sent</span>' : ({ pending: '<span class="pill">🕓 Sending</span>', sent: '<span class="pill blue">✓ Sent</span>', delivered: '<span class="pill ok">✓✓ Delivered</span>', read: '<span class="pill ok" style="color:#0b8fd6">✓✓ Read</span>', failed: '<span class="pill bad">Failed</span>', received: '<span class="pill">Received</span>' }[s] || `<span class="pill">${esc(s)}</span>`);
+const tick = (s) => ({ pending: '🕓', sent: '✓', delivered: '✓✓', read: '<span style="color:#53bdeb">✓✓</span>', failed: '<span style="color:var(--red)">⚠</span>' }[s] || '');
+const isAdmin = () => me?.role === 'admin';
+
 async function api(path, opts = {}) {
   const res = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
-  if (res.status === 401) { logout(); throw new Error('Session expired'); }
+  if (res.status === 401 && path !== '/auth/login') { logout(); throw new Error('Session expired, please log in again'); }
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.blob();
   if (!res.ok) throw new Error(data.error || 'Request failed');
   return data;
 }
-function logout() { localStorage.clear(); token = null; location.hash = ''; showLogin(); }
-function showLogin() { $('#app').classList.add('hidden'); $('#login').classList.remove('hidden'); }
-$('#lbtn').onclick = async () => {
-  const res = await fetch('/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: $('#lemail').value, password: $('#lpass').value }) });
-  const d = await res.json(); if (!res.ok) return ($('#lerr').textContent = d.error);
-  token = d.token; me = d.user; localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); boot();
-};
-$('#lpass').onkeydown = (e) => e.key === 'Enter' && $('#lbtn').click();
-$('#logout').onclick = (e) => { e.preventDefault(); logout(); };
+function logout() { try { localStorage.removeItem('token'); localStorage.removeItem('me'); } catch { /* */ } token = null; socket?.disconnect(); renderLogin(); }
+function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch { /* */ } }
 
-function boot() {
-  $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
-  $('#whoami').textContent = `${me.name} (${me.role})`;
+/* ---------- Login ---------- */
+function renderLogin() {
+  $('#root').innerHTML = `<div class="login-wrap"><div class="login-art">
+    <div class="logo" style="padding:0;margin-bottom:28px"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small style="color:#c9f1e5">Connector</small></div></div>
+    <h1>Send invoices, statements & reminders from Tally to WhatsApp, in one click.</h1>
+    <ul style="list-style:none;padding:0;font-size:15px">
+      <li>${ic('check')} Use your own WhatsApp number</li><li>${ic('check')} Payment links & UPI QR on every invoice</li>
+      <li>${ic('check')} Auto-send invoices & payment reminders</li><li>${ic('check')} Shared team inbox with delivery tracking</li></ul></div>
+    <div class="login-form"><div class="card"><h2>Welcome back</h2><p class="mut" style="margin-top:0">Sign in to your connector</p>
+      <label class="f">Email</label><input id="lemail" value="admin@local" autocomplete="username">
+      <label class="f">Password</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••••">
+      <button id="lbtn" style="width:100%;margin-top:18px;padding:11px">Sign in</button><p id="lerr" style="color:var(--red);min-height:18px"></p>
+      <p class="hint">First time? Default login is <b>admin@local</b> / <b>admin123</b>. Change it in Team after signing in.</p></div></div></div>`;
+  const go = async () => {
+    $('#lbtn').disabled = true; $('#lerr').textContent = '';
+    try {
+      const d = await api('/auth/login', { method: 'POST', body: { email: $('#lemail').value.trim(), password: $('#lpass').value } });
+      token = d.token; me = d.user; try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); } catch { /* */ }
+      boot();
+    } catch (e) { $('#lerr').textContent = e.message; $('#lbtn').disabled = false; }
+  };
+  $('#lbtn').onclick = go; $('#lpass').onkeydown = (e) => e.key === 'Enter' && go(); $('#lpass').focus();
+}
+
+/* ---------- Shell ---------- */
+const NAV = [
+  ['home', 'Home', 'home'], ['send', 'Send from Tally', 'send'], ['inbox', 'Inbox', 'inbox'], ['history', 'Sent History', 'history'],
+  ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['wallet', 'Wallet', 'wallet'], ['team', 'Team', 'users'], ['settings', 'Settings', 'settings'],
+];
+const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], send: ['Send from Tally', 'Share invoices, statements, reminders & reports'], inbox: ['Inbox', 'Customer & supplier conversations'],
+  history: ['Sent History', 'Every message and document sent, with delivery status'], automation: ['Automation', 'Let the connector work for you'], wallet: ['Wallet', 'Messaging balance & usage'],
+  team: ['Team', 'Users, roles & workload'], settings: ['Settings', 'Business profile, templates & Tally connection'] };
+
+function renderShell() {
+  $('#root').innerHTML = `<div class="app"><aside class="side" id="side">
+    <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>Connector</small></div></div>
+    <nav class="nav">${NAV.map(([k, l, i]) => k === '-' ? `<div class="sec-l">${l}</div>` : `<a href="#${k}" data-p="${k}">${ic(i)}<span>${l}</span>${k === 'inbox' ? '<span class="badge hidden" id="unreadBadge"></span>' : ''}</a>`).join('')}</nav>
+    <div class="me">${avatar(me.name)}<div class="grow" style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(me.name)}</div><div class="mut" style="font-size:12px">${me.role === 'admin' ? 'Administrator' : 'Agent'}</div></div>
+      <button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
+    <div class="content"><header class="top"><button class="ghost menu-btn" id="menuBtn">${ic('menu')}</button>
+      <div class="grow" style="min-width:0"><h1 id="pgTitle"></h1><div class="sub" id="pgSub"></div></div>
+      <span class="chip" id="waChip" title="WhatsApp"><span class="dot"></span><span class="lbl">WhatsApp</span></span>
+      <span class="chip" id="tallyChip" title="Tally"><span class="dot"></span><span class="lbl">Tally</span></span>
+      <span class="chip" id="walletChip" title="Wallet">${ic('wallet')}<span id="walletAmt">—</span></span>
+      <button class="ghost" id="bellBtn" style="position:relative">${ic('bell')}<span class="badge hidden" id="notifBadge" style="position:absolute;top:0;right:0;font-size:10px;padding:0 5px"></span></button>
+      <button class="ghost" id="themeBtn" title="Toggle dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
+    </header><main class="main" id="main"></main></div></div>`;
+  $('#logoutBtn').onclick = logout;
+  $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
+  $('#themeBtn').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); $('#themeBtn').innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
+  $('#walletChip').onclick = () => (location.hash = 'wallet');
+  $('#waChip').onclick = () => (location.hash = 'home');
+  $('#tallyChip').onclick = () => (location.hash = 'settings?tab=tally');
+  $('#bellBtn').onclick = showNotifications;
+}
+
+function paintChips() {
+  const w = $('#waChip'); if (!w) return;
+  const ws = waState.status; $('.dot', w).className = 'dot ' + (ws === 'connected' ? 'ok' : ws === 'qr' ? 'warn' : 'bad');
+  $('.lbl', w).textContent = ws === 'connected' ? 'WhatsApp' : ws === 'qr' ? 'Scan QR' : 'WhatsApp offline';
+  const t = $('#tallyChip'); const ts = tallyState;
+  $('.dot', t).className = 'dot ' + (!ts ? '' : ts.connected ? 'ok' : 'bad');
+  $('.lbl', t).textContent = !ts ? 'Tally' : ts.connected ? (ts.mock ? 'Tally (demo)' : 'Tally') : 'Tally offline';
+  t.title = ts?.connected ? ts.company : ts?.error || '';
+}
+
+async function boot() {
+  renderShell();
   socket = io({ auth: { token } });
-  socket.on('wa-state', (s) => { waState = s; if (page === 'dashboard') renderWA(); });
-  socket.on('message', (m) => { refreshBadges(); if (page === 'inbox') { loadConvs(); if (currentConv === m.conversation_id) appendMsg(m); } if (m.direction === 'in') toast('New WhatsApp message: ' + (m.body || '').slice(0, 60)); });
-  socket.on('status', (s) => { const el = document.querySelector(`[data-mid="${s.id}"] .st`); if (el) el.innerHTML = tick(s.status); });
-  socket.on('wallet', (w) => ($('#walletMini').textContent = 'Wallet: ' + inr(w.balance)));
+  socket.on('wa-state', (s) => { waState = s; paintChips(); if (page === 'home') renderWACard(); });
+  socket.on('message', (m) => { refreshBadges(); window.onMessage && window.onMessage(m); if (m.direction === 'in' && page !== 'inbox') toast('New message: ' + (m.body || '').slice(0, 60)); });
+  socket.on('status', (s) => { $$(`[data-mid="${s.id}"] .st`).forEach((el) => (el.innerHTML = tick(s.status))); window.onStatus && window.onStatus(s); });
+  socket.on('wallet', (w) => ($('#walletAmt').textContent = inr(w.balance)));
   socket.on('notification', () => refreshBadges());
-  socket.on('conversation', () => page === 'inbox' && loadConvs());
-  api('/users').then((u) => (users = u));
+  socket.on('conversation', () => window.onConversation && window.onConversation());
+  try { [users, appSettings] = await Promise.all([api('/users'), api('/settings')]); } catch { /* */ }
+  api('/wa/state').then((s) => { waState = s; paintChips(); });
+  checkTally();
   refreshBadges(); route();
 }
+async function checkTally() { try { tallyState = await api('/tally/status'); } catch { tallyState = { connected: false }; } paintChips(); return tallyState; }
 async function refreshBadges() {
-  const s = await api('/stats'); const n = await api('/notifications');
-  const ub = $('#unreadBadge'); ub.textContent = s.unread; ub.classList.toggle('hidden', !s.unread);
-  const un = n.filter((x) => !x.read).length; const nb = $('#notifBadge'); nb.textContent = un; nb.classList.toggle('hidden', !un);
-  $('#walletMini').textContent = 'Wallet: ' + inr(s.balance);
-}
-window.onhashchange = route;
-function route() {
-  page = (location.hash || '#dashboard').slice(1).split('?')[0];
-  document.querySelectorAll('.side a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === page));
-  ({ dashboard, send, inbox, wallet, team, notifications }[page] || dashboard)();
-}
-
-/* ---------- Dashboard ---------- */
-async function dashboard() {
-  $('#main').innerHTML = `<h2>Dashboard</h2>
-  <div class="grid" id="stats"></div>
-  <div class="grid" style="margin-top:16px"><div class="card" id="wa"></div><div class="card" id="tallyCard"><h3>Tally</h3><p class="mut">Checking…</p></div></div>`;
-  const s = await api('/stats');
-  const st = Object.fromEntries(s.delivery.map((d) => [d.status, d.n]));
-  $('#stats').innerHTML = [['Messages sent today', s.sentToday], ['Documents today', s.docsToday], ['Open chats', s.openChats], ['Unread', s.unread], ['Wallet balance', inr(s.balance)],
-    ['Delivered / Read', `${st.delivered || 0} / ${st.read || 0}`], ['Failed', st.failed || 0]].map(([k, v]) => `<div class="card stat"><span>${k}</span><b>${v}</b></div>`).join('');
-  waState = await api('/wa/state'); renderWA();
-  const t = await api('/tally/status');
-  $('#tallyCard').innerHTML = `<h3>Tally</h3>${t.connected ? `<span class="pill ok">Connected</span> <b>${esc(t.company)}</b>${t.mock ? ' <span class="pill">Demo data</span>' : ''}` : `<span class="pill bad">Not reachable</span><p class="mut">${esc(t.error)}</p><p>Enable Tally XML server: <b>F1 Help → Settings → Connectivity → Client/Server: Both, Port 9000</b>.</p>`}`;
-}
-function renderWA() {
-  const el = $('#wa'); if (!el) return; const s = waState;
-  if (s.status === 'connected') el.innerHTML = `<h3>WhatsApp</h3><span class="pill ok">Connected</span><p>Linked as <b>${esc(s.me?.name || '')}</b> (+${esc((s.me?.id || '').split(':')[0].split('@')[0])})</p>${me.role === 'admin' ? '<button class="danger" id="walo">Disconnect / Switch number</button>' : ''}`;
-  else if (s.status === 'qr') el.innerHTML = `<h3>Link your WhatsApp</h3><div class="qr"><img src="${s.qr}" alt="QR"></div><ol class="mut"><li>Open WhatsApp on your phone</li><li>Tap <b>Menu ⋮ / Settings → Linked devices</b></li><li>Tap <b>Link a device</b> and scan this code</li></ol>`;
-  else el.innerHTML = `<h3>WhatsApp</h3><span class="pill">${esc(s.status || 'starting')}…</span><p class="mut">${s.error ? 'Cannot reach WhatsApp: ' + esc(s.error) + ' — check internet. Retrying…' : 'Generating QR code…'}</p>`;
-  const b = $('#walo'); if (b) b.onclick = async () => { if (confirm('Disconnect this WhatsApp number?')) await api('/wa/logout', { method: 'POST' }); };
-}
-
-/* ---------- Share Documents ---------- */
-const VTYPES = ['Sales', 'Sales Order', 'Purchase Order', 'Purchase', 'Credit Note', 'Debit Note', 'Receipt'];
-async function send() {
-  const params = new URLSearchParams(location.hash.split('?')[1] || '');
-  const tab = params.get('tab') || 'voucher';
-  $('#main').innerHTML = `<h2>Share Documents from Tally</h2>
-  <div class="tabs">${[['voucher', 'Invoices / Orders'], ['ledger', 'Ledger Statement'], ['balance-sheet', 'Balance Sheet'], ['profit-loss', 'Profit & Loss']].map(([k, l]) => `<button data-t="${k}" class="${k === tab ? 'on' : ''}">${l}</button>`).join('')}</div>
-  <div class="card" id="pane"></div>`;
-  document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => (location.hash = 'send?tab=' + b.dataset.t)));
-  const pane = $('#pane');
-  if (tab === 'voucher') {
-    pane.innerHTML = `<div class="row"><div><label>Voucher type</label><select id="vt">${VTYPES.map((t) => `<option>${t}</option>`).join('')}</select></div>
-      <div><label>From</label><input type="date" id="vf"></div><div><label>To</label><input type="date" id="vto"></div><div style="flex:0"><button id="vload">Load</button></div></div>
-      <div id="vlist" style="margin-top:12px"></div>`;
-    const load = async () => {
-      $('#vlist').innerHTML = '<p class="mut">Loading from Tally…</p>';
-      try {
-        const vs = await api(`/tally/vouchers?type=${encodeURIComponent($('#vt').value)}&from=${$('#vf').value}&to=${$('#vto').value}`);
-        $('#vlist').innerHTML = vs.length ? `<table><tr><th>Date</th><th>No</th><th>Party</th><th>Amount</th><th></th></tr>${vs.map((v) => `<tr><td>${v.date}</td><td>${esc(v.number)}</td><td>${esc(v.party)}</td><td>${inr(v.total)}</td>
-          <td><button class="sendv" data-n="${esc(v.number)}" data-t="${esc(v.type)}">Send on WhatsApp</button></td></tr>`).join('')}</table>` : '<p class="mut">No vouchers found.</p>';
-        document.querySelectorAll('.sendv').forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.n, voucherType: b.dataset.t })));
-      } catch (e) { $('#vlist').innerHTML = `<p class="pill bad">${esc(e.message)}</p>`; }
-    };
-    $('#vload').onclick = load; load();
-  } else if (tab === 'ledger') {
-    pane.innerHTML = `<div class="row"><div><label>Party ledger</label><input id="lq" placeholder="Search ledger…"></div><div><label>From</label><input type="date" id="lf"></div><div><label>To</label><input type="date" id="lt"></div></div><div id="llist" style="margin-top:12px"><p class="mut">Loading ledgers…</p></div>`;
-    let ledgers = [];
-    try { ledgers = (await api('/tally/ledgers')).filter((l) => /debtor|creditor/i.test(l.group) || l.phone); } catch (e) { $('#llist').innerHTML = `<p class="pill bad">${esc(e.message)}</p>`; return; }
-    const draw = () => {
-      const q = $('#lq').value.toLowerCase(); const list = ledgers.filter((l) => l.name.toLowerCase().includes(q)).slice(0, 200);
-      $('#llist').innerHTML = `<table><tr><th>Ledger</th><th>Group</th><th>Mobile</th><th>Closing</th><th></th></tr>${list.map((l) => `<tr><td>${esc(l.name)}</td><td>${esc(l.group)}</td><td>${esc(l.phone) || '<span class="mut">—</span>'}</td>
-        <td>${inr(Math.abs(l.closingBalance))} ${l.closingBalance < 0 ? 'Dr' : 'Cr'}</td><td><button class="sendl" data-l="${esc(l.name)}">Send statement</button></td></tr>`).join('')}</table>`;
-      document.querySelectorAll('.sendl').forEach((b) => (b.onclick = () => openSend({ docType: 'ledger', ledger: b.dataset.l, from: $('#lf').value, to: $('#lt').value })));
-    };
-    $('#lq').oninput = draw; draw();
-  } else {
-    const pl = tab === 'profit-loss';
-    pane.innerHTML = `<div class="row">${pl ? '<div><label>From</label><input type="date" id="rf"></div>' : ''}<div><label>${pl ? 'To' : 'As on'}</label><input type="date" id="rt"></div>
-      <div><label>Send to (mobile with country code)</label><input id="rp" placeholder="9198XXXXXXXX"></div><div style="flex:0"><button id="rgo">Preview & Send</button></div></div>`;
-    $('#rgo').onclick = () => openSend({ docType: tab, from: pl ? $('#rf').value : '', to: $('#rt').value, phone: $('#rp').value });
-  }
-}
-
-async function openSend(req) {
-  const qs = new URLSearchParams(Object.entries(req).filter(([, v]) => v)).toString();
-  const ov = document.createElement('div');
-  ov.style = 'position:fixed;inset:0;background:#0007;display:flex;align-items:center;justify-content:center;z-index:5';
-  ov.innerHTML = `<div class="card" style="width:min(560px,95vw);max-height:92vh;overflow:auto"><h3>Send on WhatsApp</h3><p class="mut">Preparing document…</p></div>`;
-  document.body.appendChild(ov); ov.onclick = (e) => e.target === ov && ov.remove();
   try {
-    const d = await api('/documents/draft?' + qs);
-    const box = ov.firstElementChild;
-    box.innerHTML = `<h3>Send on WhatsApp</h3><p>📄 <b>${esc(d.fileName)}</b> ${d.party ? '→ ' + esc(d.party) : ''}</p>
-      <label>WhatsApp number (with country code)</label><input id="sp" value="${esc(req.phone || d.phone)}" placeholder="9198XXXXXXXX">
-      <label>Message</label><textarea id="sm" rows="8">${esc(d.text)}</textarea>
-      ${['voucher', 'ledger'].includes(req.docType) ? '<label><input type="checkbox" id="spay" checked style="width:auto"> Include payment link & UPI QR code</label>' : ''}
-      <div class="row" style="margin-top:12px"><button class="sec" id="sprev">Preview PDF</button><button id="sgo">Send</button><button class="sec" id="sx">Cancel</button></div>`;
-    $('#sx', box).onclick = () => ov.remove();
-    const payload = () => ({ ...req, phone: $('#sp', box).value, message: $('#sm', box).value, includePayment: $('#spay', box) ? $('#spay', box).checked : false });
-    $('#sprev', box).onclick = async () => { const p = payload(); const b = await api('/documents/preview?' + new URLSearchParams({ ...req, includePayment: p.includePayment })); window.open(URL.createObjectURL(b)); };
-    $('#sgo', box).onclick = async (e) => {
-      e.target.disabled = true; e.target.textContent = 'Sending…';
-      try { const r = await api('/share', { method: 'POST', body: payload() }); toast(`Sent ✓ (cost ${inr(r.cost)}, balance ${inr(r.balance)})`); ov.remove(); refreshBadges(); if (window.onSent) window.onSent(); }
-      catch (err) { toast('❌ ' + err.message); e.target.disabled = false; e.target.textContent = 'Send'; }
-    };
-  } catch (e) { ov.firstElementChild.innerHTML = `<h3>Error</h3><p>${esc(e.message)}</p><button class="sec" onclick="this.closest('div[style]').remove()">Close</button>`; }
+    const [s, n] = await Promise.all([api('/stats'), api('/notifications')]);
+    const ub = $('#unreadBadge'); if (ub) { ub.textContent = s.unread; ub.classList.toggle('hidden', !s.unread); }
+    const un = n.filter((x) => !x.read).length; const nb = $('#notifBadge'); if (nb) { nb.textContent = un; nb.classList.toggle('hidden', !un); }
+    $('#walletAmt').textContent = inr(s.balance);
+    $('#walletChip').style.color = s.balance < (appSettings.pricing?.lowBalance || 50) ? 'var(--red)' : '';
+  } catch { /* */ }
 }
-
-/* ---------- Inbox ---------- */
-let convFilter = 'all', convStatus = 'open';
-function tick(s) { return { pending: '🕓', sent: '✓', delivered: '✓✓', read: '<span style="color:#34b7f1">✓✓</span>', failed: '<span style="color:red">⚠ failed</span>' }[s] || ''; }
-async function inbox() {
-  $('#main').innerHTML = `<div class="inbox" id="ibx"><div class="clist">
-    <div style="padding:10px;display:grid;gap:6px"><input id="cq" placeholder="Search name / number / ledger">
-      <div class="row"><select id="cf"><option value="all">All chats</option><option value="mine">Assigned to me</option><option value="unassigned">Unassigned</option></select>
-      <select id="cs"><option value="open">Open</option><option value="closed">Closed</option><option value="all">Any status</option></select></div>
-      <button id="newchat" class="sec">+ New chat</button></div><div class="items" id="convs"></div></div>
-    <div class="chat" id="chat"><div class="msgs"><p class="mut" style="text-align:center;margin-top:30vh">Select a conversation</p></div></div></div>`;
-  $('#cf').value = convFilter; $('#cs').value = convStatus;
-  $('#cf').onchange = () => { convFilter = $('#cf').value; loadConvs(); };
-  $('#cs').onchange = () => { convStatus = $('#cs').value; loadConvs(); };
-  $('#cq').oninput = loadConvs;
-  $('#newchat').onclick = async () => { const phone = prompt('WhatsApp number with country code (e.g. 919876543210)'); if (!phone) return; const text = prompt('Message'); if (!text) return;
-    try { const m = await api('/messages/send', { method: 'POST', body: { phone, text } }); await loadConvs(); openConv(m.conversation_id); } catch (e) { toast('❌ ' + e.message); } };
-  await loadConvs(); if (currentConv) openConv(currentConv);
-}
-async function loadConvs() {
-  const el = $('#convs'); if (!el) return;
-  const list = await api(`/conversations?filter=${convFilter}&status=${convStatus}&q=${encodeURIComponent($('#cq')?.value || '')}`);
-  el.innerHTML = list.map((c) => `<div class="citem ${c.id === currentConv ? 'on' : ''}" data-id="${c.id}"><div class="t"><b>${esc(c.name || c.ledger || '+' + c.phone)}</b>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
-    <small>${esc(c.last_message || '')}</small><small>${c.assignee ? '👤 ' + esc(c.assignee) : 'Unassigned'} · ${esc(c.last_at || '')}</small></div>`).join('') || '<p class="mut" style="padding:12px">No conversations</p>';
-  el.querySelectorAll('.citem').forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
-}
-function appendMsg(m) {
-  const box = $('#msgs'); if (!box) return;
-  const div = document.createElement('div'); div.className = 'bub ' + (m.direction === 'out' ? 'out' : ''); div.dataset.mid = m.id;
-  div.innerHTML = `${m.kind === 'document' ? `<div>📄 <b>${esc(m.file_name)}</b></div>` : ''}${esc(m.body)}<div class="meta">${m.sender ? esc(m.sender) + ' · ' : ''}${esc(m.created_at || 'now')}${m.cost ? ' · ' + inr(m.cost) : ''} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
-  box.appendChild(div); box.scrollTop = box.scrollHeight;
-}
-async function openConv(id) {
-  currentConv = id; $('#ibx')?.classList.add('open');
-  const convs = await api(`/conversations?filter=all&status=all`); const c = convs.find((x) => x.id === id); if (!c) return;
-  $('#chat').innerHTML = `<div class="hd"><button class="sec" id="back" style="padding:4px 8px">←</button><div style="flex:1"><b>${esc(c.name || '+' + c.phone)}</b><div class="mut" style="font-size:12px">+${esc(c.phone)}${c.ledger ? ' · Ledger: ' + esc(c.ledger) : ''}</div></div>
-    <select id="asg" style="width:160px"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
-    <button class="sec" id="ledbtn" title="Send ledger statement">📒 Ledger</button>
-    <button class="sec" id="cls">${c.status === 'open' ? 'Close' : 'Reopen'}</button></div>
-    <div class="msgs" id="msgs"></div><div class="compose"><textarea id="txt" rows="2" placeholder="Type a reply…"></textarea><button id="snd">Send</button></div>`;
-  $('#back').onclick = () => $('#ibx').classList.remove('open');
-  $('#asg').onchange = async () => { await api(`/conversations/${id}/assign`, { method: 'POST', body: { userId: Number($('#asg').value) || null } }); toast('Assigned'); loadConvs(); };
-  $('#cls').onclick = async () => { await api(`/conversations/${id}/status`, { method: 'POST', body: { status: c.status === 'open' ? 'closed' : 'open' } }); loadConvs(); openConv(id); };
-  $('#ledbtn').onclick = () => { const l = c.ledger || prompt('Tally ledger name for this contact'); if (l) { window.onSent = () => openConv(id); openSend({ docType: 'ledger', ledger: l, phone: c.phone }); } };
-  const sendTxt = async () => { const text = $('#txt').value.trim(); if (!text) return; $('#txt').value = '';
-    try { await api('/messages/send', { method: 'POST', body: { conversationId: id, text } }); } catch (e) { toast('❌ ' + e.message); } };
-  $('#snd').onclick = sendTxt; $('#txt').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTxt(); } };
-  (await api(`/conversations/${id}/messages`)).forEach(appendMsg);
-  loadConvs(); refreshBadges();
-}
-
-/* ---------- Wallet ---------- */
-async function wallet() {
-  const w = await api('/wallet');
-  const max = Math.max(1, ...w.usage.map((u) => u.spent));
-  $('#main').innerHTML = `<h2>Wallet & Usage</h2>
-  <div class="grid"><div class="card stat"><span>Current balance</span><b style="color:${w.balance < w.pricing.lowBalance ? 'var(--red)' : 'inherit'}">${inr(w.balance)}</b></div>
-    <div class="card stat"><span>Text message</span><b>${inr(w.pricing.text)}</b></div><div class="card stat"><span>Document message</span><b>${inr(w.pricing.document)}</b></div>
-    ${w.byKind.map((k) => `<div class="card stat"><span>${esc(k.kind)} sent</span><b>${k.count}</b><span>${inr(k.cost)}</span></div>`).join('')}</div>
-  ${me.role === 'admin' ? `<div class="card"><h3>Recharge wallet</h3><div class="row"><div><label>Amount (₹)</label><input id="ramt" type="number" value="500"></div><div><label>Reference / note</label><input id="rnote" placeholder="UPI txn id"></div><div style="flex:0"><button id="rgo">Recharge</button></div></div>
-    <div class="row" style="margin-top:8px">${[100, 500, 1000, 5000].map((a) => `<button class="sec qa" data-a="${a}" style="flex:0">+₹${a}</button>`).join('')}</div></div>` : ''}
-  <div class="card"><h3>Last 30 days spend</h3>${w.usage.length ? w.usage.map((u) => `<div style="display:flex;gap:8px;align-items:center;margin:3px 0"><span style="width:90px" class="mut">${u.day}</span><div style="height:14px;background:var(--g2);border-radius:3px;width:${(u.spent / max) * 60}%"></div><span>${inr(u.spent)} · ${u.messages} msgs</span></div>`).join('') : '<p class="mut">No usage yet.</p>'}</div>
-  <div class="card"><h3>Transactions</h3><table><tr><th>Date</th><th>Type</th><th>Note</th><th>Amount</th><th>Balance</th></tr>${w.transactions.map((t) => `<tr><td>${t.created_at}</td><td><span class="pill ${t.type === 'credit' ? 'ok' : ''}">${t.type}</span></td><td>${esc(t.note)}</td><td>${t.type === 'credit' ? '+' : '-'}${inr(t.amount)}</td><td>${inr(t.balance_after)}</td></tr>`).join('')}</table></div>`;
-  document.querySelectorAll('.qa').forEach((b) => (b.onclick = () => ($('#ramt').value = b.dataset.a)));
-  const rg = $('#rgo'); if (rg) rg.onclick = async () => { try { await api('/wallet/recharge', { method: 'POST', body: { amount: Number($('#ramt').value), note: $('#rnote').value || 'Wallet recharge' } }); toast('Wallet recharged'); wallet(); refreshBadges(); } catch (e) { toast('❌ ' + e.message); } };
-}
-
-/* ---------- Team ---------- */
-async function team() {
-  users = await api('/users');
-  $('#main').innerHTML = `<h2>Team Management</h2>
-  ${me.role === 'admin' ? `<div class="card"><h3>Add team member</h3><div class="row"><div><label>Name</label><input id="un"></div><div><label>Email</label><input id="ue"></div><div><label>Password</label><input id="up" type="password"></div>
-    <div><label>Role</label><select id="ur"><option value="agent">Agent</option><option value="admin">Admin</option></select></div><div style="flex:0"><button id="uadd">Add</button></div></div></div>` : ''}
-  <div class="card"><table><tr><th>Name</th><th>Email</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr>
-  ${users.map((u) => `<tr><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${u.role}</td><td>${u.open_chats}</td><td>${u.sent}</td><td><span class="pill ${u.active ? 'ok' : 'bad'}">${u.active ? 'Active' : 'Disabled'}</span></td>
-    <td>${me.role === 'admin' && u.id !== me.id ? `<button class="sec tog" data-id="${u.id}" data-a="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button> <button class="sec rst" data-id="${u.id}">Reset password</button>` : ''}</td></tr>`).join('')}</table></div>`;
-  const add = $('#uadd'); if (add) add.onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); toast('User added'); team(); } catch (e) { toast('❌ ' + e.message); } };
-  document.querySelectorAll('.tog').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.id, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); team(); }));
-  document.querySelectorAll('.rst').forEach((b) => (b.onclick = async () => { const p = prompt('New password'); if (p) { await api('/users/' + b.dataset.id, { method: 'PATCH', body: { password: p } }); toast('Password updated'); } }));
-}
-
-/* ---------- Notifications ---------- */
-async function notifications() {
+async function showNotifications() {
   const n = await api('/notifications');
-  $('#main').innerHTML = `<h2>Notifications</h2><div class="card">${n.map((x) => `<div style="padding:8px 0;border-bottom:1px solid var(--bd)">${x.read ? '' : '🟢 '}<b>${esc(x.title)}</b><div class="mut">${esc(x.body)} · ${x.created_at}</div></div>`).join('') || '<p class="mut">No notifications</p>'}</div>`;
+  const p = popover($('#bellBtn'), `<div style="padding:12px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Notifications</div>` +
+    (n.map((x) => `<div class="it">${x.read ? '' : '<span class="dot ok" style="display:inline-block;margin-right:6px"></span>'}<b>${esc(x.title)}</b><div class="mut" style="font-size:12.5px">${esc(x.body)}</div><div class="mut" style="font-size:11px">${ago(x.created_at)}</div></div>`).join('') || '<div class="it mut">You are all caught up 🎉</div>'));
+  p.style.width = '340px';
   await api('/notifications/read', { method: 'POST' }); refreshBadges();
 }
 
-if (token && me) boot(); else showLogin();
+window.onhashchange = route;
+function route() {
+  $$('.pop').forEach((x) => x.remove());
+  if (!$('#pgTitle')) return;
+  const [p, qs] = (location.hash.slice(1) || 'home').split('?');
+  page = TITLES[p] ? p : 'home';
+  window.onMessage = window.onStatus = window.onConversation = null;
+  $$('.nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === page));
+  $('#side')?.classList.remove('open');
+  $('#pgTitle').textContent = TITLES[page][0]; $('#pgSub').textContent = TITLES[page][1];
+  const params = new URLSearchParams(qs || '');
+  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, wallet: pageWallet, team: pageTeam, settings: pageSettings }[page])(params);
+}
+
+/* ---------- Home ---------- */
+async function pageHome() {
+  $('#main').innerHTML = `<div id="onb"></div><div class="grid g5" id="kpis">${Array(5).fill(`<div class="card">${loading(2)}</div>`).join('')}</div>
+    <div class="grid g2" style="margin-top:16px;align-items:start"><div><div class="card" id="waCard">${loading(3)}</div><div class="card" id="tallyCard">${loading(2)}</div></div>
+    <div><div class="card"><div class="card-h"><h3>Quick actions</h3></div><div class="grid g2" id="qa"></div></div><div class="card" id="recent">${loading(4)}</div></div></div>`;
+  $('#qa').innerHTML = [
+    ['file', 'Send invoices', 'Share today\'s sales invoices', 'send?tab=vouchers'], ['rupee', 'Payment reminders', 'Chase outstanding dues', 'send?tab=outstanding'],
+    ['book', 'Ledger statements', 'Send account statements', 'send?tab=statements'], ['chart', 'Financial reports', 'Balance Sheet, P&L', 'send?tab=reports'],
+  ].map(([i, t, s, h]) => `<a class="qa" href="#${h}" style="text-decoration:none"><span class="ic">${ic(i)}</span>${t}<small>${s}</small></a>`).join('');
+  renderWACard();
+  const s = await api('/stats');
+  const kp = [['send', 'Sent today', s.sentToday], ['file', 'Documents today', s.docsToday], ['inbox', 'Unread chats', s.unread], ['rupee', 'Reminders (7 days)', s.remindersWeek], ['wallet', 'Wallet balance', inr(s.balance)]];
+  $('#kpis').innerHTML = kp.map(([i, l, v]) => `<div class="card kpi"><div class="ic">${ic(i)}</div><div><span>${l}</span><b>${v}</b></div></div>`).join('');
+  const o = s.onboarding; const steps = [
+    ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp, null],
+    ['Add your business details', 'Name, GSTIN, UPI ID & logo for documents', o.business, ['Open settings', '#settings']],
+    ['Recharge your wallet', 'Add balance to start sending', o.wallet, ['Recharge', '#wallet']],
+    ['Install the Tally add-on', 'Adds a WhatsApp (Alt+W) button inside Tally', o.tdl, ['How to install', 'tdl']],
+    ['Send your first document', 'Share an invoice from Tally', o.firstSend, ['Send now', '#send']],
+  ];
+  const done = steps.filter((x) => x[2]).length;
+  if (done < steps.length) {
+    $('#onb').innerHTML = `<div class="card" style="margin-bottom:16px"><div class="card-h"><h3>Get started</h3><span class="mut">${done} of ${steps.length} done</span><div class="grow"></div><div class="progress" style="width:180px"><div style="width:${done / steps.length * 100}%"></div></div></div>
+      <div class="steps">${steps.map(([t, d, ok, a], i) => `<div class="step ${ok ? 'done' : ''}"><div class="n">${ok ? '✓' : i + 1}</div><div class="grow"><div class="t" style="font-weight:600">${t}</div><div class="mut" style="font-size:12.5px">${d}</div></div>${!ok && a ? (a[1] === 'tdl' ? `<button class="sec sm" data-tdl>${a[0]}</button>` : `<a class="btn sec sm" href="${a[1]}">${a[0]}</a>`) : ''}</div>`).join('')}</div></div>`;
+    $('[data-tdl]')?.addEventListener('click', showTdlHelp);
+  }
+  $('#recent').innerHTML = `<div class="card-h"><h3>Recent activity</h3><div class="grow"></div><a href="#history" style="font-size:13px">View all</a></div>` +
+    (s.recent.length ? s.recent.map((r) => `<div class="list-item"><div class="ic" style="color:var(--brand-d)">${ic(r.doc_type ? 'file' : 'inbox')}</div><div class="grow" style="min-width:0"><div style="font-weight:600">${esc(r.party || '')}</div>
+      <div class="mut" style="font-size:12.5px">${esc(docLabel(r.doc_type))}${r.doc_ref ? ' · ' + esc(r.doc_ref) : ''} · ${ago(r.created_at)}</div></div>${statusPill(r.status)}</div>`).join('') : empty('send', 'Nothing sent yet', 'Documents you send will appear here.'));
+  const t = await checkTally();
+  $('#tallyCard').innerHTML = `<div class="card-h"><h3>Tally</h3><div class="grow"></div>${t.connected ? '<span class="pill ok">● Connected</span>' : '<span class="pill bad">● Not connected</span>'}</div>` +
+    (t.connected ? `<div class="kv"><span>Company</span><b>${esc(t.company)}</b></div>${t.mock ? '<p class="hint">Running with demo data (TALLY_MOCK=true).</p>' : ''}`
+      : `<p class="mut" style="margin-top:0">${esc(t.error || '')}</p><ol style="padding-left:18px;line-height:1.8;margin:0"><li>Open TallyPrime and load your company</li><li>Press <b>F1 → Settings → Connectivity</b></li><li>Set <b>TallyPrime acts as: Both</b>, Port <b>9000</b></li></ol><button class="sec sm" id="retryTally" style="margin-top:10px">${ic('refresh')} Retry</button>`);
+  $('#retryTally')?.addEventListener('click', pageHome);
+}
+const docLabel = (t) => ({ voucher: 'Invoice / Voucher', ledger: 'Ledger statement', reminder: 'Payment reminder', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss' }[t] || 'Message');
+
+function renderWACard() {
+  const el = $('#waCard'); if (!el) return; const s = waState;
+  if (s.status === 'connected') {
+    const num = (s.me?.id || '').split(':')[0].split('@')[0];
+    el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill ok">● Connected</span></div>
+      <div style="display:flex;gap:12px;align-items:center">${avatar(s.me?.name || num, 46)}<div class="grow"><div style="font-weight:700">${esc(s.me?.name || 'Your WhatsApp')}</div><div class="mut">+${esc(num)}</div></div>
+      ${isAdmin() ? `<button class="sec sm" id="walo">Switch number</button>` : ''}</div>`;
+    $('#walo')?.addEventListener('click', async () => { if (await confirmBox('Disconnect WhatsApp?', 'This logs out the linked number. You can scan again with any number.', 'Disconnect', true)) { await api('/wa/logout', { method: 'POST' }); toast('Disconnected'); } });
+  } else if (s.status === 'qr') {
+    el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill warn">Waiting for scan</span></div>
+      <div class="qr-box"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on your phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b></li><li>Tap <b>Linked devices → Link a device</b></li><li>Point your phone at this code</li></ol></div>
+      <p class="hint">Works with WhatsApp and WhatsApp Business. Your phone does not need to stay online after linking.</p>`;
+  } else {
+    el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
+      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Check your internet. Retrying…' : 'Preparing QR code…'}</span></div>`;
+  }
+}
+function showTdlHelp() {
+  modal({ title: 'Install the Tally add-on', wide: false, body: `<ol style="padding-left:18px;line-height:1.9;margin-top:0">
+    <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code></li>
+    <li>In TallyPrime press <b>F1 (Help) → TDLs & Add-ons</b></li><li>Choose <b>Manage Local TDLs</b>, set <b>Load TDL files on startup = Yes</b></li>
+    <li>In <b>List of TDL files</b>, enter the full path of the file and press Enter, then save</li></ol>
+    <div class="card" style="background:var(--brand-l);border:0"><b>Where you'll find the WhatsApp button</b><ul style="margin:6px 0 0;padding-left:18px;line-height:1.8">
+    <li>Any voucher (Sales, Purchase Order, Receipt…) → <b>Alt+W</b></li><li>Ledger statement & Ledger outstandings → <b>Alt+W</b> (statement) / <b>Alt+R</b> (reminder)</li>
+    <li>Balance Sheet & Profit and Loss → <b>Alt+W</b></li><li>Gateway of Tally → <b>WhatsApp Inbox</b> and <b>WhatsApp Outstanding</b></li></ul></div>
+    <p class="hint">Keep this connector running on the same computer as Tally.</p>`, onClose: () => page === 'home' && pageHome() });
+}
+
+/* ---------- Send from Tally ---------- */
+const VTYPES = ['Sales', 'Sales Order', 'Purchase Order', 'Purchase', 'Receipt', 'Credit Note', 'Debit Note', 'Delivery Note'];
+const PRESETS = { today: ['Today', () => [isoToday(), isoToday()]], week: ['7 days', () => [daysAgo(6), isoToday()]], month: ['This month', () => [isoToday().slice(0, 8) + '01', isoToday()]], all: ['All', () => ['', '']] };
+
+function pageSend(params) {
+  const tab = params.get('tab') || 'vouchers';
+  const T = [['vouchers', 'file', 'Invoices & Orders'], ['outstanding', 'rupee', 'Outstanding & Reminders'], ['statements', 'book', 'Ledger Statements'], ['reports', 'chart', 'Financial Reports']];
+  $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#send?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="pane"></div>`;
+  ({ vouchers: tabVouchers, outstanding: tabOutstanding, statements: tabStatements, reports: tabReports }[tab] || tabVouchers)(params);
+}
+
+function selectable(container, onChange) {
+  const all = $('[data-all]', container); const boxes = () => $$('[data-sel]', container);
+  const upd = () => { const sel = boxes().filter((b) => b.checked); if (all) all.checked = sel.length && sel.length === boxes().length; onChange(sel.map((b) => b.dataset.sel)); };
+  all && (all.onchange = () => { boxes().forEach((b) => (b.checked = all.checked)); upd(); });
+  boxes().forEach((b) => (b.onchange = upd)); upd();
+}
+function bulkBar(el, n, label, onClick) {
+  el.innerHTML = n ? `<div class="bulk"><b>${n} selected</b><div class="grow"></div><button id="bulkGo">${ic('send')} ${label}</button></div>` : '';
+  if (n) $('#bulkGo').onclick = onClick;
+}
+
+async function tabVouchers(params) {
+  const st = { type: params.get('type') || 'Sales', preset: 'month', from: '', to: '', q: '', sent: 'all' };
+  [st.from, st.to] = PRESETS.month[1]();
+  $('#pane').innerHTML = `<div class="card"><div class="row">
+      <div class="f1" style="max-width:200px"><label class="f">Voucher type</label><select id="vt">${VTYPES.map((t) => `<option ${t === st.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div><label class="f">Period</label><div class="seg" id="preset">${Object.entries(PRESETS).map(([k, [l]]) => `<button data-k="${k}" class="${k === st.preset ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+      <div class="f1" style="max-width:150px"><label class="f">From</label><input type="date" id="vf" value="${st.from}"></div><div class="f1" style="max-width:150px"><label class="f">To</label><input type="date" id="vto" value="${st.to}"></div>
+      <div class="f1"><label class="f">Search</label><input id="vq" placeholder="Party or voucher no."></div>
+      <div><label class="f">Show</label><div class="seg" id="sentF"><button data-k="all" class="on">All</button><button data-k="unsent">Not sent</button></div></div>
+    </div></div><div class="card p0" style="margin-top:16px"><div id="vlist" style="padding:18px">${loading()}</div></div><div id="vbulk"></div>`;
+  let data = [];
+  const load = async () => {
+    $('#vlist').innerHTML = `<div style="padding:18px">${loading()}</div>`;
+    try { data = await api(`/tally/vouchers?type=${encodeURIComponent(st.type)}&from=${st.from}&to=${st.to}`); draw(); }
+    catch (e) { $('#vlist').innerHTML = empty('alert', 'Could not load from Tally', esc(e.message), `<button class="sec" onclick="location.reload()">${ic('refresh')} Retry</button>`); }
+  };
+  const draw = () => {
+    const q = st.q.toLowerCase();
+    const list = data.filter((v) => (!q || (v.party + ' ' + v.number).toLowerCase().includes(q)) && (st.sent === 'all' || !v.sent));
+    if (!list.length) { $('#vlist').innerHTML = empty('file', 'No vouchers found', 'Try another voucher type or period.'); bulkBar($('#vbulk'), 0); return; }
+    const total = list.reduce((s, v) => s + v.total, 0);
+    $('#vlist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Date</th><th>Voucher</th><th>Party</th><th class="right">Amount</th><th>WhatsApp</th><th></th></tr></thead><tbody>
+      ${list.map((v) => `<tr><td><input type="checkbox" data-sel="${esc(v.number)}"></td><td class="nowrap">${fmtDate(v.date)}</td><td><b>${esc(v.number)}</b><div class="mut" style="font-size:12px">${esc(v.type)}</div></td>
+        <td>${esc(v.party)}</td><td class="amt">${inr(v.total)}</td><td>${statusPill(v.sent?.status)}${v.sent ? `<div class="mut" style="font-size:11px">${ago(v.sent.at)}</div>` : ''}</td>
+        <td class="right nowrap"><button class="ghost sm" data-pv="${esc(v.number)}" title="Preview PDF">${ic('eye')}</button> <button class="sm ${v.sent ? 'sec' : ''}" data-send="${esc(v.number)}">${ic('send')} ${v.sent ? 'Resend' : 'Send'}</button></td></tr>`).join('')}
+      </tbody></table></div><div style="padding:10px 14px;display:flex;justify-content:space-between" class="mut"><span>${list.length} vouchers</span><b>Total ${inr(total)}</b></div>`;
+    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.send, voucherType: st.type }, load)));
+    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: 'voucher', number: b.dataset.pv, voucherType: st.type })));
+    selectable($('#vlist'), (sel) => bulkBar($('#vbulk'), sel.length, `Send ${sel.length} on WhatsApp`, () =>
+      bulkSend(sel.map((n) => { const v = data.find((x) => x.number === n); return { label: `${v.number} · ${v.party}`, req: { docType: 'voucher', number: n, voucherType: st.type } }; }), load)));
+  };
+  $('#vt').onchange = () => { st.type = $('#vt').value; load(); };
+  $$('#preset button').forEach((b) => (b.onclick = () => { $$('#preset button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); [st.from, st.to] = PRESETS[b.dataset.k][1](); $('#vf').value = st.from; $('#vto').value = st.to; load(); }));
+  $('#vf').onchange = $('#vto').onchange = () => { st.from = $('#vf').value; st.to = $('#vto').value; $$('#preset button').forEach((x) => x.classList.remove('on')); load(); };
+  $('#vq').oninput = () => { st.q = $('#vq').value; draw(); };
+  $$('#sentF button').forEach((b) => (b.onclick = () => { $$('#sentF button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); st.sent = b.dataset.k; draw(); }));
+  load();
+}
+
+async function tabOutstanding() {
+  $('#pane').innerHTML = `<div class="grid g3" id="osum">${Array(3).fill(`<div class="card">${loading(2)}</div>`).join('')}</div>
+    <div class="card p0" style="margin-top:16px"><div style="padding:14px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--bd)">
+      <input id="oq" placeholder="Search party…" style="max-width:260px"><div class="seg" id="oflt"><button data-k="all" class="on">All</button><button data-k="overdue">Overdue</button><button data-k="30">30+ days</button><button data-k="nophone">No number</button></div>
+      <div class="grow"></div><a href="#automation" class="mut" style="font-size:13px">${ic('zap')} Automate reminders</a></div><div id="olist" style="padding:18px">${loading()}</div></div><div id="obulk"></div>`;
+  let data = []; let flt = 'all';
+  const load = async () => {
+    try { data = await api('/tally/outstanding'); } catch (e) { $('#olist').innerHTML = empty('alert', 'Could not load outstanding from Tally', esc(e.message)); $('#osum').innerHTML = ''; return; }
+    const total = data.reduce((s, o) => s + o.amount, 0), overdue = data.filter((o) => o.maxOverdue > 0), od30 = data.filter((o) => o.maxOverdue > 30);
+    $('#osum').innerHTML = [['rupee', 'Total receivable', inr0(total), `${data.length} parties`], ['clock', 'Overdue', inr0(overdue.reduce((s, o) => s + o.amount, 0)), `${overdue.length} parties`], ['alert', 'Overdue 30+ days', inr0(od30.reduce((s, o) => s + o.amount, 0)), `${od30.length} parties`]]
+      .map(([i, l, v, s], n) => `<div class="card kpi"><div class="ic" style="${n === 2 ? 'background:var(--red-l);color:var(--red)' : n === 1 ? 'background:var(--amber-l);color:#b7791f' : ''}">${ic(i)}</div><div><span>${l}</span><b>${v}</b><span>${s}</span></div></div>`).join('');
+    draw();
+  };
+  const age = (d) => !d ? '<span class="pill">—</span>' : d > 60 ? `<span class="pill bad">${d} days</span>` : d > 30 ? `<span class="pill warn">${d} days</span>` : `<span class="pill blue">${d} days</span>`;
+  const draw = () => {
+    const q = $('#oq').value.toLowerCase();
+    const list = data.filter((o) => (!q || o.party.toLowerCase().includes(q)) && (flt === 'all' || (flt === 'overdue' && o.maxOverdue > 0) || (flt === '30' && o.maxOverdue > 30) || (flt === 'nophone' && !o.phone)));
+    if (!list.length) { $('#olist').innerHTML = empty('check', data.length ? 'No parties match' : 'No outstanding receivables 🎉', ''); bulkBar($('#obulk'), 0); return; }
+    $('#olist').style.padding = '0';
+    $('#olist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Party</th><th>WhatsApp no.</th><th>Pending bills</th><th>Oldest overdue</th><th class="right">Outstanding</th><th>Last reminder</th><th></th></tr></thead><tbody>
+      ${list.map((o) => `<tr><td><input type="checkbox" data-sel="${esc(o.party)}"></td><td><div style="display:flex;gap:10px;align-items:center">${avatar(o.party, 30)}<b>${esc(o.party)}</b></div></td>
+        <td>${o.phone ? '+' + esc(o.phone) : `<button class="ghost sm" data-ph="${esc(o.party)}" style="color:var(--brand-d)">${ic('plus')} Add number</button>`}</td>
+        <td>${o.bills.length ? `<span title="${esc(o.bills.map((b) => `${b.ref}: ${inr(b.amount)}`).join('\n'))}">${o.bills.length} bill${o.bills.length > 1 ? 's' : ''}</span>` : '<span class="mut">—</span>'}</td>
+        <td>${age(o.maxOverdue)}</td><td class="amt">${inr(o.amount)}</td><td>${o.lastReminder ? `${statusPill(o.lastReminder.status)}<div class="mut" style="font-size:11px">${ago(o.lastReminder.at)}</div>` : '<span class="mut">Never</span>'}</td>
+        <td class="right nowrap"><button class="ghost sm" data-chat="${esc(o.party)}" title="Open chat">${ic('inbox')}</button> <button class="sec sm" data-st="${esc(o.party)}" title="Send statement">${ic('book')}</button> <button class="sm" data-rem="${esc(o.party)}">${ic('send')} Remind</button></td></tr>`).join('')}
+      </tbody></table></div>`;
+    $$('[data-rem]').forEach((b) => (b.onclick = () => openSend({ docType: 'reminder', ledger: b.dataset.rem }, load)));
+    $$('[data-st]').forEach((b) => (b.onclick = () => openSend({ docType: 'ledger', ledger: b.dataset.st }, load)));
+    $$('[data-chat]').forEach((b) => (b.onclick = () => (location.hash = 'inbox?ledger=' + encodeURIComponent(b.dataset.chat))));
+    $$('[data-ph]').forEach((b) => (b.onclick = async () => { const p = await promptBox('WhatsApp number for ' + b.dataset.ph, 'Mobile number with country code', '91', '919876543210'); if (p) { await api('/ledger-phone', { method: 'POST', body: { ledger: b.dataset.ph, phone: p } }); toast('Number saved', 'ok'); load(); } }));
+    selectable($('#olist'), (sel) => bulkBar($('#obulk'), sel.length, `Send ${sel.length} payment reminder${sel.length > 1 ? 's' : ''}`, () => bulkSend(sel.map((p) => ({ label: p, req: { docType: 'reminder', ledger: p } })), load)));
+  };
+  $('#oq').oninput = draw;
+  $$('#oflt button').forEach((b) => (b.onclick = () => { $$('#oflt button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); flt = b.dataset.k; draw(); }));
+  load();
+}
+
+async function tabStatements() {
+  $('#pane').innerHTML = `<div class="card"><div class="row"><div class="f1"><label class="f">Search party</label><input id="lq" placeholder="Name…"></div>
+      <div><label class="f">Group</label><div class="seg" id="lg"><button data-k="all" class="on">All</button><button data-k="debtors">Customers</button><button data-k="creditors">Suppliers</button></div></div>
+      <div class="f1" style="max-width:160px"><label class="f">From</label><input type="date" id="lf"></div><div class="f1" style="max-width:160px"><label class="f">To</label><input type="date" id="lt"></div></div>
+      <p class="hint">Leave dates empty to use the current financial year in Tally.</p></div>
+    <div class="card p0" style="margin-top:16px"><div id="llist" style="padding:18px">${loading()}</div></div><div id="lbulk"></div>`;
+  let data = []; let grp = 'all';
+  try { data = await api('/tally/parties'); } catch (e) { $('#llist').innerHTML = empty('alert', 'Could not load ledgers from Tally', esc(e.message)); return; }
+  const range = () => ({ from: $('#lf').value, to: $('#lt').value });
+  const draw = () => {
+    const q = $('#lq').value.toLowerCase();
+    const list = data.filter((l) => l.name.toLowerCase().includes(q) && (grp === 'all' || new RegExp(grp, 'i').test(l.primaryGroup || l.group))).slice(0, 300);
+    if (!list.length) { $('#llist').innerHTML = empty('book', 'No parties found'); bulkBar($('#lbulk'), 0); return; }
+    $('#llist').style.padding = '0';
+    $('#llist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Party</th><th>Group</th><th>WhatsApp no.</th><th class="right">Closing balance</th><th>Last sent</th><th></th></tr></thead><tbody>
+      ${list.map((l) => `<tr><td><input type="checkbox" data-sel="${esc(l.name)}"></td><td><div style="display:flex;gap:10px;align-items:center">${avatar(l.name, 30)}<b>${esc(l.name)}</b></div></td><td class="mut">${esc(l.group)}</td>
+        <td>${l.phone ? '+' + esc(l.phone) : '<span class="mut">—</span>'}</td><td class="amt">${inr(Math.abs(l.closingBalance))} <span class="mut">${l.closingBalance < 0 ? 'Dr' : 'Cr'}</span></td>
+        <td>${l.sent ? statusPill(l.sent.status) + `<div class="mut" style="font-size:11px">${ago(l.sent.at)}</div>` : '<span class="mut">—</span>'}</td>
+        <td class="right nowrap"><button class="ghost sm" data-pv="${esc(l.name)}">${ic('eye')}</button> <button class="sm" data-send="${esc(l.name)}">${ic('send')} Send</button></td></tr>`).join('')}</tbody></table></div>`;
+    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: 'ledger', ledger: b.dataset.send, ...range() })));
+    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: 'ledger', ledger: b.dataset.pv, ...range() })));
+    selectable($('#llist'), (sel) => bulkBar($('#lbulk'), sel.length, `Send ${sel.length} statement${sel.length > 1 ? 's' : ''}`, () => bulkSend(sel.map((n) => ({ label: n, req: { docType: 'ledger', ledger: n, ...range() } })))));
+  };
+  $('#lq').oninput = draw;
+  $$('#lg button').forEach((b) => (b.onclick = () => { $$('#lg button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); grp = b.dataset.k; draw(); }));
+  draw();
+}
+
+function tabReports() {
+  const card = (k, title, desc, icon, from) => `<div class="card"><div class="auto-card"><div class="ic">${ic(icon)}</div><div class="grow"><h3>${title}</h3><p class="mut" style="margin:0">${desc}</p>
+    <div class="row" style="margin-top:6px">${from ? `<div class="f1"><label class="f">From</label><input type="date" id="${k}f"></div>` : ''}<div class="f1"><label class="f">${from ? 'To' : 'As on'}</label><input type="date" id="${k}t" value="${isoToday()}"></div></div>
+    <label class="f">Send to (WhatsApp number)</label><input id="${k}p" placeholder="Mobile with country code, e.g. 919876543210">
+    <div class="row" style="margin-top:14px"><button class="sec" data-pv="${k}">${ic('eye')} Preview</button><button data-go="${k}">${ic('send')} Send on WhatsApp</button></div></div></div></div>`;
+  $('#pane').innerHTML = `<div class="grid g2">${card('balance-sheet', 'Balance Sheet', 'Assets & liabilities as on a date. Great for your CA, partners or bank.', 'chart', false)}${card('profit-loss', 'Profit & Loss', 'Income, expenses and net profit for a period.', 'rupee', true)}</div>`;
+  const req = (k) => ({ docType: k, from: $(`#${k}f`)?.value || '', to: $(`#${k}t`).value, phone: $(`#${k}p`).value });
+  $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf(req(b.dataset.pv))));
+  $$('[data-go]').forEach((b) => (b.onclick = () => openSend(req(b.dataset.go))));
+}
+
+async function previewPdf(req) {
+  const w = window.open('', '_blank'); if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Preparing PDF…</p>');
+  try { const blob = await api('/documents/preview?' + new URLSearchParams(Object.entries(req).filter(([, v]) => v !== '' && v !== undefined))); const url = URL.createObjectURL(blob); if (w) w.location = url; else window.open(url); }
+  catch (e) { w && w.close(); toast(e.message, 'err'); }
+}
+
+/** Send dialog with WhatsApp-style live preview */
+async function openSend(req, onDone) {
+  const m = modal({ title: `${ic('send')} Send on WhatsApp`, wide: true, body: loading(6) });
+  const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v !== undefined && v !== null));
+  try {
+    const d = await api('/documents/draft?' + new URLSearchParams(clean(req)));
+    const pricing = appSettings.pricing || { text: 0.1, document: 0.25 };
+    const hasPay = ['voucher', 'ledger', 'reminder'].includes(req.docType);
+    const isRem = req.docType === 'reminder';
+    $('.modal-b', m.el).innerHTML = `<div class="grid g2" style="gap:20px">
+      <div><div style="display:flex;gap:10px;align-items:center;padding:12px;border:1px solid var(--bd);border-radius:10px">${ic('file')}<div class="grow"><b>${esc(d.fileName)}</b><div class="mut" style="font-size:12.5px">${esc(d.party || '')}</div></div><button class="ghost sm" id="sprev">${ic('eye')} View</button></div>
+        <label class="f">WhatsApp number</label><input id="sp" value="${esc(req.phone || d.phone)}" placeholder="919876543210">
+        <div class="hint">${d.phone ? 'From the party ledger in Tally.' : 'Not found in Tally. It will be remembered for next time.'} Include the country code (91 for India).</div>
+        <label class="f">Message</label><textarea id="sm" rows="10">${esc(d.text)}</textarea>
+        <div class="hint">Formatting: *bold*  _italic_  ~strike~</div>
+        ${hasPay ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="spay" checked> Include payment link & UPI QR</label>` : ''}
+        ${isRem ? `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="satt" ${appSettings.automation?.reminderAttachStatement !== false ? 'checked' : ''}> Attach ledger statement PDF</label>` : ''}
+      </div><div><label class="f" style="margin-top:0">Preview</label><div class="wa-prev" id="wprev"></div></div></div>`;
+    $('.modal', m.el).insertAdjacentHTML('beforeend', `<div class="modal-f"><span class="mut grow" id="scost"></span><button class="sec" data-c>Cancel</button><button id="sgo">${ic('send')} Send</button></div>`);
+    const attach = () => !isRem || $('#satt')?.checked;
+    const paint = () => {
+      $('#wprev').innerHTML = `<div class="bub out">${attach() ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(d.fileName)}</b><div class="mut" style="font-size:11px">PDF document</div></div></div>` : ''}${waFmt($('#sm').value)}<div class="meta">${timeOf(new Date().toISOString())} ✓✓</div></div>`;
+      $('#scost').textContent = `Cost ${inr(attach() ? pricing.document : pricing.text)} · Balance ${$('#walletAmt').textContent}`;
+    };
+    $('#sm').oninput = paint; $('#satt') && ($('#satt').onchange = paint); paint();
+    const payload = () => ({ ...req, phone: $('#sp').value.replace(/[^0-9]/g, ''), message: $('#sm').value, includePayment: $('#spay') ? $('#spay').checked : false, ...(isRem ? { attachStatement: $('#satt').checked } : {}) });
+    $('#sprev').onclick = () => { const p = payload(); previewPdf({ ...req, includePayment: p.includePayment }); };
+    $('[data-c]', m.el).onclick = () => m.close();
+    $('#sgo').onclick = async (e) => {
+      const p = payload(); if (!p.phone) return toast('Enter a WhatsApp number', 'err');
+      e.currentTarget.disabled = true; e.currentTarget.innerHTML = '<span class="spin"></span> Sending…';
+      try { await api('/share', { method: 'POST', body: p }); toast(`Sent to ${d.party || '+' + p.phone}`, 'ok'); m.close(); refreshBadges(); onDone && onDone(); }
+      catch (err) { toast(err.message, 'err'); $('#sgo').disabled = false; $('#sgo').innerHTML = `${ic('send')} Send`; }
+    };
+  } catch (e) { $('.modal-b', m.el).innerHTML = empty('alert', 'Could not prepare document', esc(e.message)); }
+}
+
+/** Sequential bulk send with a live progress list */
+async function bulkSend(items, onDone) {
+  if (!items.length) return;
+  const cost = (appSettings.pricing?.document || 0.25) * items.length;
+  if (!await confirmBox(`Send ${items.length} message${items.length > 1 ? 's' : ''}?`, `Each recipient gets their own document and message from your templates. Estimated cost <b>${inr(cost)}</b>.`, 'Send all')) return;
+  const m = modal({ title: 'Sending…', body: `<div class="progress"><div id="bp" style="width:0"></div></div><p class="mut" id="bt">Starting…</p><div id="bl" style="max-height:340px;overflow:auto"></div>`, foot: '<button class="sec" data-stop>Stop</button>' });
+  let stop = false, ok = 0, fail = 0; $('[data-stop]', m.el).onclick = () => { stop = true; };
+  $('#bl').innerHTML = items.map((it, i) => `<div class="list-item" id="bi${i}"><span class="mut">🕓</span><span class="grow">${esc(it.label)}</span><span class="mut" style="font-size:12px">Waiting</span></div>`).join('');
+  for (let i = 0; i < items.length && !stop; i++) {
+    const row = $('#bi' + i); row.firstElementChild.innerHTML = '<span class="spin" style="color:var(--brand)"></span>';
+    try { await api('/share', { method: 'POST', body: items[i].req }); ok++; row.firstElementChild.innerHTML = '✅'; row.lastElementChild.textContent = 'Sent'; }
+    catch (e) { fail++; row.firstElementChild.innerHTML = '⚠️'; row.lastElementChild.innerHTML = `<span style="color:var(--red)">${esc(e.message)}</span>`; }
+    $('#bp').style.width = ((i + 1) / items.length * 100) + '%'; $('#bt').textContent = `${i + 1} of ${items.length} · ${ok} sent · ${fail} failed`;
+    if (i < items.length - 1) await sleep(1500); // gentle pacing protects your number
+  }
+  $('h3', m.el).textContent = stop ? 'Stopped' : 'Done'; $('[data-stop]', m.el).textContent = 'Close'; $('[data-stop]', m.el).onclick = () => m.close();
+  toast(`${ok} sent${fail ? `, ${fail} failed` : ''}`, fail ? 'err' : 'ok'); refreshBadges(); onDone && onDone();
+}
+
+/* ---------- Inbox ---------- */
+const ib = { filter: 'all', status: 'open', q: '', current: null, convs: [] };
+async function pageInbox(params) {
+  $('#main').innerHTML = `<div class="inbox" id="ibx"><div class="clist">
+      <div style="padding:12px;display:grid;gap:8px;border-bottom:1px solid var(--bd)">
+        <div style="display:flex;gap:8px"><div style="position:relative;flex:1"><input id="cq" placeholder="Search name, number, ledger" style="padding-left:32px"><span style="position:absolute;left:9px;top:9px;color:var(--mut)">${ic('search')}</span></div>
+          <button class="sec" id="newchat" title="New chat">${ic('plus')}</button></div>
+        <div style="display:flex;gap:8px"><div class="seg grow" id="cf">${[['all', 'All'], ['mine', 'Mine'], ['unassigned', 'Unassigned']].map(([k, l]) => `<button data-k="${k}" class="${k === ib.filter ? 'on' : ''}" style="flex:1">${l}</button>`).join('')}</div>
+          <select id="cs" style="width:96px;padding:5px 8px"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></div></div>
+      <div class="items" id="convs">${loading(6)}</div></div>
+    <div class="chat" id="chat"><div class="msgs" style="display:grid;place-items:center">${empty('inbox', 'Select a conversation', 'Customer replies to your invoices and reminders appear here.')}</div></div>
+    <div class="profile hidden" id="prof"></div></div>`;
+  $('#cs').value = ib.status;
+  $$('#cf button').forEach((b) => (b.onclick = () => { $$('#cf button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); ib.filter = b.dataset.k; loadConvs(); }));
+  $('#cs').onchange = () => { ib.status = $('#cs').value; loadConvs(); };
+  let t; $('#cq').oninput = () => { clearTimeout(t); t = setTimeout(() => { ib.q = $('#cq').value; loadConvs(); }, 250); };
+  $('#newchat').onclick = newChat;
+  window.onMessage = (msg) => { loadConvs(); if (ib.current === msg.conversation_id) { appendMsg(msg); if (msg.direction === 'in') api(`/conversations/${msg.conversation_id}/messages`).catch(() => {}); } };
+  window.onConversation = loadConvs;
+  await loadConvs();
+  const ledger = params.get('ledger');
+  if (ledger) {
+    const r = await api('/conversations/by-ledger?ledger=' + encodeURIComponent(ledger));
+    if (r.id) { ib.status = 'all'; $('#cs').value = 'all'; await loadConvs(); openConv(r.id); }
+    else { const p = await promptBox(`WhatsApp number for ${ledger}`, 'No mobile number in Tally for this ledger. Enter one (with country code):', '91'); if (p) { const c = await api('/conversations/start', { method: 'POST', body: { phone: p, name: ledger, ledger } }); await loadConvs(); openConv(c.id); } }
+  } else if (ib.current) openConv(ib.current);
+}
+async function newChat() {
+  const m = modal({ title: 'New conversation', body: `<label class="f">WhatsApp number</label><input id="ncp" placeholder="919876543210"><label class="f">Name (optional)</label><input id="ncn" placeholder="Customer name">
+    <label class="f">Link to Tally ledger (optional)</label><input id="ncl" placeholder="Exact ledger name" list="ncll"><datalist id="ncll"></datalist>`, foot: '<button class="sec" data-c>Cancel</button><button data-ok>Start chat</button>' });
+  api('/tally/parties').then((ls) => { $('#ncll').innerHTML = ls.map((l) => `<option value="${esc(l.name)}">`).join(''); $('#ncl').oninput = () => { const l = ls.find((x) => x.name === $('#ncl').value); if (l?.phone && !$('#ncp').value) $('#ncp').value = l.phone; if (l && !$('#ncn').value) $('#ncn').value = l.name; }; }).catch(() => {});
+  $('[data-c]', m.el).onclick = () => m.close();
+  $('[data-ok]', m.el).onclick = async () => { try { const c = await api('/conversations/start', { method: 'POST', body: { phone: $('#ncp').value, name: $('#ncn').value, ledger: $('#ncl').value } }); m.close(); await loadConvs(); openConv(c.id); } catch (e) { toast(e.message, 'err'); } };
+}
+async function loadConvs() {
+  const el = $('#convs'); if (!el) return;
+  ib.convs = await api(`/conversations?filter=${ib.filter}&status=${ib.status}&q=${encodeURIComponent(ib.q)}`);
+  el.innerHTML = ib.convs.map((c) => { const name = c.name || c.ledger || '+' + c.phone; return `<div class="citem ${c.id === ib.current ? 'on' : ''}" data-id="${c.id}">${avatar(name, 42)}<div class="b">
+    <div class="t"><b>${esc(name)}</b><span class="mut" style="font-size:11.5px;${c.unread ? 'color:var(--brand-d);font-weight:700' : ''}">${ago(c.last_at)}</span></div>
+    <div class="t"><small style="flex:1">${esc(c.last_message || '')}</small>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
+    <small>${c.assignee ? '👤 ' + esc(c.assignee) : '<span style="color:var(--amber)">Unassigned</span>'}${c.ledger ? ' · 📒 ' + esc(c.ledger) : ''}</small></div></div>`; }).join('')
+    || empty('inbox', 'No conversations', ib.filter === 'mine' ? 'Nothing assigned to you.' : 'Send a document or start a new chat.');
+  $$('.citem', el).forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
+}
+let lastDay = '';
+function appendMsg(m) {
+  const box = $('#msgs'); if (!box) return;
+  const d = parseTs(m.created_at) || new Date(); const day = d.toDateString();
+  if (day !== lastDay) { lastDay = day; const isToday = day === new Date().toDateString(); box.insertAdjacentHTML('beforeend', `<div class="day"><span>${isToday ? 'Today' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`); }
+  const div = document.createElement('div'); div.className = 'bub ' + (m.direction === 'out' ? 'out' : ''); div.dataset.mid = m.id;
+  div.innerHTML = `${m.kind === 'document' ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(m.file_name)}</b><div class="mut" style="font-size:11px">${esc(docLabel(m.doc_type))}</div></div></div>` : ''}${m.kind === 'image' ? '📷 ' : ''}${waFmt(m.body)}
+    <div class="meta">${m.direction === 'out' && m.sender ? esc(m.sender) + ' · ' : ''}${m.direction === 'out' && !m.sent_by && m.meta ? '⚡ auto · ' : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
+  box.appendChild(div); box.scrollTop = box.scrollHeight;
+}
+async function openConv(id) {
+  ib.current = id; $('#ibx')?.classList.add('open'); $$('.citem').forEach((x) => x.classList.toggle('on', Number(x.dataset.id) === id));
+  let c = ib.convs.find((x) => x.id === id);
+  if (!c) { c = (await api('/conversations?filter=all&status=all')).find((x) => x.id === id); } if (!c) return;
+  const name = c.name || c.ledger || '+' + c.phone;
+  $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${avatar(name, 38)}<div class="grow" style="min-width:0"><b>${esc(name)}</b><div class="mut" style="font-size:12px">+${esc(c.phone)}</div></div>
+      <select id="asg" style="width:150px;padding:6px 8px" title="Assign to"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>👤 ${esc(u.name)}</option>`).join('')}</select>
+      <button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button><button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button></div>
+    <div class="msgs" id="msgs"></div>
+    <div class="compose"><button class="ghost" id="qrBtn" title="Quick replies">${ic('zap')}</button><button class="ghost" id="attBtn" title="Send from Tally">${ic('paperclip')}</button>
+      <textarea id="txt" rows="1" placeholder="Type a message"></textarea><button id="snd">${ic('send')}</button></div>`;
+  $('#back').onclick = () => $('#ibx').classList.remove('open');
+  $('#asg').onchange = async () => { await api(`/conversations/${id}/assign`, { method: 'POST', body: { userId: Number($('#asg').value) || null } }); toast('Conversation assigned', 'ok'); loadConvs(); };
+  $('#cls').onclick = async () => { await api(`/conversations/${id}/status`, { method: 'POST', body: { status: c.status === 'open' ? 'closed' : 'open' } }); toast(c.status === 'open' ? 'Conversation closed' : 'Reopened', 'ok'); c.status = c.status === 'open' ? 'closed' : 'open'; await loadConvs(); openConv(id); };
+  $('#profBtn').onclick = () => { $('#prof').classList.toggle('hidden'); $('#prof').classList.toggle('show'); };
+  const txt = $('#txt'); txt.oninput = () => { txt.style.height = 'auto'; txt.style.height = Math.min(140, txt.scrollHeight) + 'px'; };
+  const sendTxt = async () => { const text = txt.value.trim(); if (!text) return; txt.value = ''; txt.style.height = 'auto';
+    try { await api('/messages/send', { method: 'POST', body: { conversationId: id, text } }); } catch (e) { toast(e.message, 'err'); txt.value = text; } };
+  $('#snd').onclick = sendTxt; txt.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTxt(); } };
+  $('#qrBtn').onclick = () => { const p = popover($('#qrBtn'), `<div style="padding:10px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Quick replies</div>` + (appSettings.quickReplies || []).map((q, i) => `<div class="it" data-q="${i}">${esc(q)}</div>`).join('') + `<div class="it mut" data-edit>${ic('settings')} Manage quick replies</div>`);
+    $$('[data-q]', p).forEach((x) => (x.onclick = () => { txt.value = appSettings.quickReplies[x.dataset.q]; txt.focus(); txt.oninput(); p.remove(); }));
+    $('[data-edit]', p).onclick = () => { p.remove(); location.hash = 'settings?tab=quick'; }; };
+  $('#attBtn').onclick = () => tallyMenu(c, id);
+  lastDay = '';
+  (await api(`/conversations/${id}/messages`)).forEach(appendMsg);
+  loadConvs(); refreshBadges(); loadProfile(id, c);
+}
+function tallyMenu(c, id) {
+  const p = popover($('#attBtn'), `<div style="padding:10px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Send from Tally</div>
+    <div class="it" data-a="ledger">${ic('book')} Ledger statement</div><div class="it" data-a="reminder">${ic('rupee')} Payment reminder</div><div class="it" data-a="voucher">${ic('file')} Invoice / voucher…</div>`);
+  $$('[data-a]', p).forEach((x) => (x.onclick = async () => {
+    p.remove();
+    const ledger = c.ledger || await pickLedger(id);
+    if (!ledger) return;
+    if (x.dataset.a === 'voucher') return pickVoucher(ledger, c.phone, id);
+    openSend({ docType: x.dataset.a, ledger, phone: c.phone }, () => openConv(id));
+  }));
+}
+async function pickLedger(convId) {
+  const ls = await api('/tally/parties').catch(() => []);
+  return new Promise((resolve) => {
+    const m = modal({ title: 'Link this chat to a Tally ledger', body: `<input id="plq" placeholder="Search ledger…"><div id="pll" style="max-height:340px;overflow:auto;margin-top:8px"></div>`, onClose: () => resolve(null) });
+    const draw = () => { const q = $('#plq').value.toLowerCase(); $('#pll').innerHTML = ls.filter((l) => l.name.toLowerCase().includes(q)).slice(0, 80).map((l) => `<div class="list-item" style="cursor:pointer" data-l="${esc(l.name)}">${avatar(l.name, 28)}<span class="grow">${esc(l.name)}</span><span class="mut">${esc(l.group)}</span></div>`).join('') || '<p class="mut">No ledgers</p>';
+      $$('[data-l]', m.el).forEach((x) => (x.onclick = async () => { await api(`/conversations/${convId}/link`, { method: 'POST', body: { ledger: x.dataset.l } }); toast('Linked to ' + x.dataset.l, 'ok'); resolve(x.dataset.l); m.el.remove(); loadConvs(); loadProfile(convId); })); };
+    $('#plq').oninput = draw; draw(); $('#plq').focus();
+  });
+}
+async function pickVoucher(ledger, phone, convId) {
+  const m = modal({ title: `Vouchers of ${esc(ledger)}`, body: loading(4) });
+  const vs = await api('/tally/vouchers?party=' + encodeURIComponent(ledger)).catch((e) => { $('.modal-b', m.el).innerHTML = esc(e.message); return null; });
+  if (!vs) return;
+  $('.modal-b', m.el).innerHTML = vs.length ? vs.slice(0, 50).map((v) => `<div class="list-item"><div class="grow"><b>${esc(v.number)}</b> <span class="mut">${esc(v.type)} · ${fmtDate(v.date)}</span></div><b>${inr(v.total)}</b><button class="sm" data-n="${esc(v.number)}" data-t="${esc(v.type)}">Send</button></div>`).join('') : empty('file', 'No vouchers for this party');
+  $$('[data-n]', m.el).forEach((b) => (b.onclick = () => { m.close(); openSend({ docType: 'voucher', number: b.dataset.n, voucherType: b.dataset.t, phone }, () => openConv(convId)); }));
+}
+async function loadProfile(id, c) {
+  const el = $('#prof'); if (!el) return;
+  el.innerHTML = loading(6);
+  if (window.innerWidth > 1200) el.classList.remove('hidden');
+  const p = await api(`/conversations/${id}/profile`).catch((e) => ({ error: e.message }));
+  if (p.error) { el.innerHTML = `<p class="mut">${esc(p.error)}</p>`; return; }
+  const name = p.contact.name || p.contact.ledger || '+' + p.contact.phone;
+  const bal = p.ledger?.closingBalance;
+  el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">+${esc(p.contact.phone)}</div>
+      ${p.contact.ledger ? `<span class="pill ok" style="margin-top:6px">📒 ${esc(p.contact.ledger)}</span>` : `<button class="sec sm" id="linkL" style="margin-top:8px">${ic('link')} Link Tally ledger</button>`}</div>
+    ${p.tallyError ? `<div class="sec"><span class="pill bad">Tally: ${esc(p.tallyError)}</span></div>` : ''}
+    ${p.ledger ? `<div class="sec"><div class="mut" style="font-size:12px">Closing balance</div><div class="big-bal" style="color:${bal < 0 ? 'var(--red)' : 'var(--brand-d)'}">${inr(Math.abs(bal))} <span style="font-size:14px">${bal < 0 ? 'Dr' : 'Cr'}</span></div>
+      <div class="mut" style="font-size:12px">${bal < 0 ? 'Receivable from party' : bal > 0 ? 'Payable to party' : 'Settled'}</div>
+      ${p.ledger.gstin ? `<div class="kv"><span>GSTIN</span><b>${esc(p.ledger.gstin)}</b></div>` : ''}${p.ledger.group ? `<div class="kv"><span>Group</span><b>${esc(p.ledger.group)}</b></div>` : ''}
+      <div class="grid g2" style="gap:8px;margin-top:10px"><button class="sec sm" data-act="ledger">${ic('book')} Statement</button><button class="sm" data-act="reminder" ${bal < 0 ? '' : 'disabled'}>${ic('rupee')} Remind</button></div></div>` : ''}
+    ${p.outstanding?.bills?.length ? `<div class="sec"><b>Pending bills</b>${p.outstanding.bills.map((b) => `<div class="kv"><span>${esc(b.ref)} · ${fmtDate(b.date)}${b.overdueDays ? ` <span class="pill ${b.overdueDays > 30 ? 'bad' : 'warn'}">${b.overdueDays}d</span>` : ''}</span><b>${inr(b.amount)}</b></div>`).join('')}</div>` : ''}
+    ${p.vouchers?.length ? `<div class="sec"><b>Recent vouchers</b>${p.vouchers.map((v) => `<div class="list-item" style="padding:7px 0"><div class="grow"><div style="font-weight:600;font-size:13px">${esc(v.number)}</div><div class="mut" style="font-size:11.5px">${esc(v.type)} · ${fmtDate(v.date)} · ${inr(v.total)}</div></div>
+      ${v.sent ? `<span title="${esc(v.sent.status)}">${tick(v.sent.status) || '✓'}</span>` : ''}<button class="ghost sm" data-v="${esc(v.number)}" data-t="${esc(v.type)}" title="Send">${ic('send')}</button></div>`).join('')}</div>` : ''}
+    <div class="sec"><div class="kv"><span>Messages</span><b>${p.stats.total}</b></div><div class="kv"><span>Documents sent</span><b>${p.stats.docs || 0}</b></div></div>`;
+  $('#linkL')?.addEventListener('click', () => pickLedger(id));
+  $$('[data-act]', el).forEach((b) => (b.onclick = () => openSend({ docType: b.dataset.act, ledger: p.contact.ledger, phone: p.contact.phone }, () => openConv(id))));
+  $$('[data-v]', el).forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.v, voucherType: b.dataset.t, phone: p.contact.phone }, () => openConv(id))));
+}
+
+/* ---------- Sent History ---------- */
+async function pageHistory() {
+  $('#main').innerHTML = `<div class="card"><div class="row"><div class="f1"><label class="f">Search</label><input id="hq" placeholder="Party, number, voucher…"></div>
+    <div class="f1" style="max-width:200px"><label class="f">Type</label><select id="ht"><option value="">All types</option><option value="voucher">Invoices / vouchers</option><option value="reminder">Payment reminders</option><option value="ledger">Ledger statements</option><option value="balance-sheet">Balance Sheet</option><option value="profit-loss">Profit & Loss</option><option value="text">Chat messages</option></select></div>
+    <div class="f1" style="max-width:170px"><label class="f">Status</label><select id="hs"><option value="">Any status</option><option value="read">Read</option><option value="delivered">Delivered</option><option value="sent">Sent</option><option value="failed">Failed</option></select></div></div></div>
+    <div class="card p0" style="margin-top:16px" id="hlist">${loading()}</div>`;
+  const load = async () => {
+    const rows = await api(`/history?q=${encodeURIComponent($('#hq').value)}&docType=${$('#ht').value}&status=${$('#hs').value}`);
+    $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>What</th><th>Status</th><th>By</th><th class="right">Cost</th><th></th></tr></thead><tbody>
+      ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
+        <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
+        <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
+        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td><td class="amt">${inr(r.cost)}</td>
+        <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : empty('history', 'Nothing here yet', 'Messages and documents you send will be listed with live delivery status.');
+    $$('[data-chat]').forEach((b) => (b.onclick = () => { ib.current = Number(b.dataset.chat); ib.status = 'all'; location.hash = 'inbox'; }));
+    $$('[data-re]').forEach((b) => (b.onclick = async () => { if (!await confirmBox('Resend this document?', 'It will be regenerated with the latest data from Tally and sent again.', 'Resend')) return;
+      b.disabled = true; try { await api(`/history/${b.dataset.re}/resend`, { method: 'POST' }); toast('Resent', 'ok'); load(); } catch (e) { toast(e.message, 'err'); b.disabled = false; } }));
+  };
+  let t; $('#hq').oninput = () => { clearTimeout(t); t = setTimeout(load, 250); }; $('#ht').onchange = $('#hs').onchange = load;
+  window.onStatus = () => { clearTimeout(t); t = setTimeout(load, 800); };
+  load();
+}
+
+/* ---------- Automation ---------- */
+async function pageAutomation() {
+  const st = await api('/automation/status'); const a = st.settings;
+  const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}><span></span></label>`;
+  $('#main').innerHTML = `${isAdmin() ? '' : '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change automation.</div>'}
+  <div class="card"><div class="auto-card"><div class="ic">${ic('file')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Auto-send new invoices</h3>${sw('aSend', a.autoSend)}</div>
+    <p class="mut" style="margin:4px 0 0">When you save a voucher in Tally, it is sent to the party on WhatsApp automatically, with PDF and payment link.</p>
+    <div id="aSendOpts" style="${a.autoSend ? '' : 'opacity:.5'}"><label class="f">Voucher types</label><div style="display:flex;gap:14px;flex-wrap:wrap">${VTYPES.filter((t) => t !== 'Receipt').map((t) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="aType" value="${t}" ${a.autoSendTypes.includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+    <div class="row"><div class="f1" style="max-width:220px"><label class="f">Check Tally every</label><select id="aPoll">${[1, 2, 5, 10, 15, 30].map((n) => `<option value="${n}" ${n === Number(a.pollMinutes) ? 'selected' : ''}>${n} minute${n > 1 ? 's' : ''}</option>`).join('')}</select></div>
+    <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="aPay" ${a.includePayment ? 'checked' : ''}> Include payment link & UPI QR</label></div></div>
+    <div class="hint">Last check: ${st.lastPoll ? ago(st.lastPoll) + ' · ' + esc(st.lastPollResult) : 'not yet'} · Only vouchers created after you switch this on are sent.</div></div></div></div>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('check')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Thank-you on payment received</h3>${sw('aThanks', a.receiptThanks)}</div>
+    <p class="mut" style="margin:4px 0 0">When a Receipt voucher is entered in Tally, the party gets a thank-you message confirming the amount. Builds trust and reduces "did you get my payment?" calls.</p></div></div></div>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('rupee')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Automatic payment reminders</h3>${sw('aRem', a.reminders)}</div>
+    <p class="mut" style="margin:4px 0 0">Every day, parties with overdue bills get a polite reminder with outstanding amount, bill list and a payment link.</p>
+    <div class="row" id="aRemOpts" style="${a.reminders ? '' : 'opacity:.5'}"><div class="f1"><label class="f">Send at</label><select id="aHour">${Array.from({ length: 14 }, (_, i) => i + 8).map((h) => `<option value="${h}" ${h === Number(a.reminderHour) ? 'selected' : ''}>${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'PM' : 'AM'}</option>`).join('')}</select></div>
+      <div class="f1"><label class="f">Repeat every</label><select id="aEvery">${[3, 5, 7, 10, 15, 30].map((n) => `<option value="${n}" ${n === Number(a.reminderEveryDays) ? 'selected' : ''}>${n} days</option>`).join('')}</select></div>
+      <div class="f1"><label class="f">Minimum outstanding (₹)</label><input type="number" id="aMin" value="${a.reminderMinAmount}"></div>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="aAtt" ${a.reminderAttachStatement ? 'checked' : ''}> Attach statement PDF</label></div>
+    <div class="hint">Last run: ${st.lastReminderRun ? ago(st.lastReminderRun) + ' · ' + esc(st.lastReminderResult) : 'not yet'}</div></div></div></div>
+  ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button>
+    <a class="btn sec" href="#settings?tab=templates">${ic('file')} Edit message templates</a></div>` : ''}`;
+  ['aSend', 'aRem'].forEach((id) => $('#' + id)?.addEventListener('change', () => { $(id === 'aSend' ? '#aSendOpts' : '#aRemOpts').style.opacity = $('#' + id).checked ? 1 : 0.5; }));
+  if (!isAdmin()) return;
+  $('#aSave').onclick = async () => {
+    const body = { autoSend: $('#aSend').checked, autoSendTypes: $$('.aType').filter((x) => x.checked).map((x) => x.value), pollMinutes: Number($('#aPoll').value), includePayment: $('#aPay').checked,
+      receiptThanks: $('#aThanks').checked, reminders: $('#aRem').checked, reminderHour: Number($('#aHour').value), reminderEveryDays: Number($('#aEvery').value), reminderMinAmount: Number($('#aMin').value), reminderAttachStatement: $('#aAtt').checked };
+    try { appSettings.automation = await api('/settings/automation', { method: 'PUT', body }); toast('Automation saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#aPollNow').onclick = async (e) => { e.currentTarget.disabled = true; try { const r = await api('/automation/poll', { method: 'POST' }); toast(r.skipped || `${r.sent} new document(s) sent`, r.errors?.length ? 'err' : 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
+  $('#aRemNow').onclick = async () => { if (!await confirmBox('Send reminders now?', 'All parties matching your reminder rules (overdue, above minimum amount, not reminded recently) will get a reminder.', 'Send reminders')) return;
+    try { const r = await api('/automation/reminders', { method: 'POST' }); toast(r.skipped || `${r.sent} reminder(s) sent`, 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
+}
+
+/* ---------- Wallet ---------- */
+async function pageWallet() {
+  const w = await api('/wallet');
+  const days = Array.from({ length: 30 }, (_, i) => daysAgo(29 - i)); const map = Object.fromEntries(w.usage.map((u) => [u.day, u])); const max = Math.max(0.01, ...w.usage.map((u) => u.spent));
+  const spent30 = w.usage.reduce((s, u) => s + u.spent, 0), msgs30 = w.usage.reduce((s, u) => s + u.messages, 0);
+  const low = w.balance < Number(w.pricing.lowBalance);
+  const estimate = Math.floor(w.balance / Number(w.pricing.document || 1));
+  $('#main').innerHTML = `<div class="grid g3"><div class="card wallet-hero"><div class="mut">Available balance</div><div class="big-bal" style="font-size:34px">${inr(w.balance)}</div>
+      <div class="mut">≈ ${estimate.toLocaleString('en-IN')} documents · ${low ? '⚠ Low balance' : 'Healthy'}</div></div>
+    <div class="card kpi"><div class="ic">${ic('chart')}</div><div><span>Spent (30 days)</span><b>${inr(spent30)}</b><span>${msgs30} messages</span></div></div>
+    <div class="card kpi"><div class="ic">${ic('rupee')}</div><div><span>Pricing</span><b style="font-size:16px">${inr(w.pricing.text)} text</b><span>${inr(w.pricing.document)} per document</span></div></div></div>
+  ${isAdmin() ? `<div class="card"><div class="card-h"><h3>Recharge wallet</h3></div><div class="row"><div class="seg" id="qamt">${[100, 500, 1000, 2000, 5000].map((a) => `<button data-a="${a}" class="${a === 500 ? 'on' : ''}">₹${a.toLocaleString('en-IN')}</button>`).join('')}</div>
+    <div class="f1" style="max-width:160px"><label class="f">Amount (₹)</label><input id="ramt" type="number" value="500"></div><div class="f1"><label class="f">Reference (UPI / bank txn id)</label><input id="rnote" placeholder="Optional"></div><button id="rgo">${ic('plus')} Add balance</button></div></div>` : ''}
+  <div class="card"><div class="card-h"><h3>Daily spend</h3><span class="mut">last 30 days</span></div><div class="bars">${days.map((d) => `<div style="height:${(map[d]?.spent || 0) / max * 100}%" data-t="${fmtDate(d)}: ${inr(map[d]?.spent || 0)} · ${map[d]?.messages || 0} msgs"></div>`).join('')}</div>
+    <div style="display:flex;justify-content:space-between" class="mut"><small>${fmtDate(days[0])}</small><small>Today</small></div></div>
+  <div class="card p0"><div style="padding:16px 18px"><h3>Transactions</h3></div>${w.transactions.length ? `<div class="tbl-wrap" style="max-height:420px"><table class="tbl"><thead><tr><th>Date</th><th>Description</th><th class="right">Amount</th><th class="right">Balance</th></tr></thead><tbody>
+    ${w.transactions.map((t) => `<tr><td class="nowrap">${parseTs(t.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</td><td>${t.type === 'credit' ? '<span class="pill ok">Recharge</span> ' : ''}${esc(t.note)}</td>
+      <td class="amt" style="color:${t.type === 'credit' ? 'var(--brand-d)' : 'var(--ink)'}">${t.type === 'credit' ? '+' : '−'}${inr(t.amount)}</td><td class="amt">${inr(t.balance_after)}</td></tr>`).join('')}</tbody></table></div>` : empty('wallet', 'No transactions yet')}</div>`;
+  $$('#qamt button').forEach((b) => (b.onclick = () => { $$('#qamt button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); $('#ramt').value = b.dataset.a; }));
+  $('#rgo')?.addEventListener('click', async () => { try { await api('/wallet/recharge', { method: 'POST', body: { amount: Number($('#ramt').value), note: $('#rnote').value ? 'Recharge · ' + $('#rnote').value : 'Wallet recharge' } }); toast('Balance added', 'ok'); refreshBadges(); pageWallet(); } catch (e) { toast(e.message, 'err'); } });
+}
+
+/* ---------- Team ---------- */
+async function pageTeam() {
+  users = await api('/users');
+  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
+    <table class="tbl"><thead><tr><th>Member</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr></thead><tbody>
+    ${users.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name)}<div><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="pill">You</span>' : ''}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
+      <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${u.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Disabled</span>'}</td>
+      <td class="right nowrap">${isAdmin() || u.id === me.id ? `<button class="ghost sm" data-pw="${u.id}">Change password</button>` : ''}${isAdmin() && u.id !== me.id ? ` <button class="ghost sm" data-role="${u.id}" data-r="${u.role === 'admin' ? 'agent' : 'admin'}">Make ${u.role === 'admin' ? 'agent' : 'admin'}</button> <button class="sec sm" data-tog="${u.id}" data-a="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button>` : ''}</td></tr>`).join('')}
+    </tbody></table></div>
+    <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including wallet recharge, automation, settings, team and switching the WhatsApp number.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents, reply to chats, see unassigned chats and chats assigned to them.</p></div></div></div>`;
+  $('#uadd')?.addEventListener('click', () => {
+    const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un"><label class="f">Email (login)</label><input id="ue" type="email"><label class="f">Password</label><input id="up" type="password">
+      <label class="f">Role</label><select id="ur"><option value="agent">Agent: chats & sending</option><option value="admin">Admin: full access</option></select>`, foot: '<button class="sec" data-c>Cancel</button><button data-ok>Add member</button>' });
+    $('[data-c]', m.el).onclick = () => m.close();
+    $('[data-ok]', m.el).onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); m.close(); toast('Member added', 'ok'); pageTeam(); } catch (e) { toast(e.message, 'err'); } };
+  });
+  $$('[data-tog]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); pageTeam(); }));
+  $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
+  $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (min 6 characters)'); if (!p) return; if (p.length < 6) return toast('Password too short', 'err');
+    try { await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); toast('Password updated', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
+}
+
+/* ---------- Settings ---------- */
+const TPL = { invoice: ['Sales invoice', 'Sent with Sales vouchers'], salesOrder: ['Sales order', 'Order confirmation to customers'], purchaseOrder: ['Purchase order', 'Sent to suppliers'],
+  receipt: ['Payment received', 'Thank-you on Receipt vouchers'], voucher: ['Other vouchers', 'Credit/Debit notes, Purchase, etc.'], ledger: ['Ledger statement', 'Account statement'], reminder: ['Payment reminder', 'Outstanding reminder'], report: ['Reports', 'Balance Sheet / P&L'] };
+const TPL_VARS = { invoice: ['party', 'type', 'number', 'date', 'amount', 'payment', 'business'], salesOrder: ['party', 'number', 'date', 'amount', 'payment', 'business'], purchaseOrder: ['party', 'number', 'date', 'amount', 'business'],
+  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'payment', 'business'], report: ['report', 'period', 'business'] };
+const SAMPLE = { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr', period: ' for 01 Apr 2026 to 03 Dec 2026', report: 'Balance Sheet',
+  bills: 'Pending bills:\n• INV-087 (10 Oct 2026) – ₹15,000.00 – *24 days overdue*', payment: '💳 Pay online: https://rzp.io/l/demo\n📱 UPI: *yourname@upi* (or scan the QR code in the PDF)' };
+const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m)).replace(/\n{3,}/g, '\n\n').trim();
+
+async function pageSettings(params) {
+  const tab = params.get('tab') || 'business';
+  appSettings = await api('/settings');
+  const T = [['business', 'store', 'Business profile'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
+  $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
+  const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
+  const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
+  const P = $('#spane');
+  if (tab === 'business') {
+    const b = appSettings.business;
+    const f = (id, label, ph = '', hint = '') => `<div><label class="f">${label}</label><input id="b_${id}" value="${esc(b[id])}" placeholder="${ph}">${hint ? `<div class="hint">${hint}</div>` : ''}</div>`;
+    P.innerHTML = `${ro}<div class="grid g2" style="align-items:start"><div class="card"><h3>Business details</h3><p class="mut" style="margin-top:0">Printed on every PDF and used in messages.</p>
+      <div style="display:flex;gap:16px;align-items:center"><label class="logo-up" id="logoBox">${b.logo ? `<img src="${b.logo}">` : `${ic('plus')}<br>Upload logo`}<input type="file" accept="image/png,image/jpeg" id="logoIn" hidden></label>
+        <div class="grow"><div class="hint">PNG or JPG, ideally square, under 500 KB.</div>${b.logo ? '<button class="ghost sm" id="logoRm">Remove logo</button>' : ''}</div></div>
+      <div class="grid g2" style="gap:0 12px">${f('name', 'Business name', 'My Business Pvt Ltd')}${f('gstin', 'GSTIN', '27ABCDE1234F1Z5')}${f('phone', 'Phone', '+91 98765 43210')}${f('email', 'Email', 'accounts@mybusiness.in')}</div>
+      <label class="f">Address</label><textarea id="b_address" rows="2">${esc(b.address)}</textarea>
+      <label class="f">Footer message on documents</label><input id="b_footer" value="${esc(b.footer)}"></div>
+      <div class="card"><h3>Payments</h3><p class="mut" style="margin-top:0">Customers pay straight from the chat via UPI link & QR code.</p>
+      ${f('upiId', 'UPI ID', 'mybusiness@okhdfcbank', 'A QR code and payment link for the exact amount is added to invoices & reminders.')}${f('upiName', 'Name shown in UPI apps', 'My Business')}
+      <label class="f">Bank details (printed on PDFs)</label><textarea id="b_bankDetails" rows="4" placeholder="Bank: HDFC Bank&#10;A/c: 50200012345678&#10;IFSC: HDFC0001234">${esc(b.bankDetails)}</textarea>
+      <div class="hint">For Razorpay payment links, set RAZORPAY_KEY_ID / SECRET in the .env file.</div></div></div>
+      ${isAdmin() ? `<div style="margin-top:16px"><button id="bSave">${ic('check')} Save business profile</button> <button class="sec" id="bPrev">${ic('eye')} Preview a sample invoice</button></div>` : ''}`;
+    let logo = b.logo;
+    $('#logoIn').onchange = (e) => { const file = e.target.files[0]; if (!file) return; if (file.size > 600000) return toast('Logo must be under 500 KB', 'err');
+      const r = new FileReader(); r.onload = () => { logo = r.result; $('#logoBox').innerHTML = `<img src="${logo}"><input type="file" accept="image/png,image/jpeg" id="logoIn" hidden>`; $('#logoIn').onchange = e.target.onchange; }; r.readAsDataURL(file); };
+    $('#logoRm')?.addEventListener('click', () => { logo = ''; $('#logoBox').innerHTML = `${ic('plus')}<br>Upload logo`; });
+    $('#bSave')?.addEventListener('click', () => { const body = { logo }; ['name', 'gstin', 'phone', 'email', 'address', 'footer', 'upiId', 'upiName', 'bankDetails'].forEach((k) => (body[k] = $('#b_' + k).value.trim())); save('business', body, 'Business profile saved'); });
+    $('#bPrev')?.addEventListener('click', async () => { const v = await api('/tally/vouchers?type=Sales').catch(() => []); if (!v.length) return toast('No Sales voucher in Tally to preview', 'err'); previewPdf({ docType: 'voucher', number: v[0].number, voucherType: 'Sales' }); });
+  } else if (tab === 'templates') {
+    let cur = params.get('t') || 'invoice'; const tpls = { ...appSettings.templates };
+    P.innerHTML = `${ro}<div class="grid" style="grid-template-columns:240px 1fr;align-items:start"><div class="card tpl-list" style="padding:8px">${Object.entries(TPL).map(([k, [l, d]]) => `<a data-k="${k}"><div>${l}</div><div class="mut" style="font-size:11.5px">${d}</div></a>`).join('')}</div>
+      <div class="card"><div class="grid g2" style="gap:20px"><div><h3 id="tTitle"></h3><div class="hint">Click a variable to insert it. Formatting: *bold* _italic_</div><div class="vars" id="tVars"></div>
+        <textarea id="tTxt" rows="14"></textarea>${isAdmin() ? `<div style="margin-top:12px;display:flex;gap:8px"><button id="tSave">${ic('check')} Save templates</button><button class="sec" id="tReset">Reset this template</button></div>` : ''}</div>
+        <div><label class="f" style="margin-top:0">Live preview</label><div class="wa-prev"><div class="bub out" id="tPrev"></div></div></div></div></div></div>`;
+    const DEF = { ...appSettings.templates };
+    const sel = (k) => { cur = k; $$('.tpl-list a').forEach((a) => a.classList.toggle('on', a.dataset.k === k)); $('#tTitle').textContent = TPL[k][0]; $('#tTxt').value = tpls[k] || '';
+      $('#tVars').innerHTML = TPL_VARS[k].map((v) => `<code data-v="${v}">{${v}}</code>`).join(''); $$('#tVars code').forEach((c) => (c.onclick = () => { const ta = $('#tTxt'); const p = ta.selectionStart; ta.value = ta.value.slice(0, p) + `{${c.dataset.v}}` + ta.value.slice(ta.selectionEnd); ta.focus(); ta.selectionStart = ta.selectionEnd = p + c.dataset.v.length + 2; prev(); })); prev(); };
+    const prev = () => { tpls[cur] = $('#tTxt').value; $('#tPrev').innerHTML = waFmt(fillTpl(tpls[cur], { ...SAMPLE, business: appSettings.business.name })) + `<div class="meta">${timeOf(new Date().toISOString())} ✓✓</div>`; };
+    $('#tTxt').oninput = prev; $$('.tpl-list a').forEach((a) => (a.onclick = () => sel(a.dataset.k))); sel(cur);
+    $('#tSave')?.addEventListener('click', () => save('templates', tpls, 'Templates saved'));
+    $('#tReset')?.addEventListener('click', async () => { const all = { ...tpls }; delete all[cur]; appSettings.templates = await api('/settings/templates', { method: 'PUT', body: all }); tpls[cur] = appSettings.templates[cur]; sel(cur); toast('Template reset to default', 'ok'); });
+    void DEF;
+  } else if (tab === 'quick') {
+    let list = [...(appSettings.quickReplies || [])];
+    const draw = () => { P.innerHTML = `${ro}<div class="card"><h3>Quick replies</h3><p class="mut" style="margin-top:0">One-click answers in the inbox (the ⚡ button).</p>
+      ${list.map((q, i) => `<div style="display:flex;gap:8px;margin-bottom:8px"><input data-i="${i}" value="${esc(q)}"><button class="ghost" data-rm="${i}">${ic('x')}</button></div>`).join('')}
+      <button class="sec" id="qAdd">${ic('plus')} Add reply</button> ${isAdmin() ? `<button id="qSave">${ic('check')} Save</button>` : ''}</div>`;
+      $$('[data-i]').forEach((x) => (x.oninput = () => (list[x.dataset.i] = x.value)));
+      $$('[data-rm]').forEach((x) => (x.onclick = () => { list.splice(Number(x.dataset.rm), 1); draw(); }));
+      $('#qAdd').onclick = () => { list.push(''); draw(); $$('[data-i]').pop().focus(); };
+      $('#qSave')?.addEventListener('click', () => save('quickReplies', list.filter((x) => x.trim()), 'Quick replies saved')); };
+    draw();
+  } else if (tab === 'tally') {
+    const t = appSettings.tally;
+    P.innerHTML = `${ro}<div class="grid g2" style="align-items:start"><div class="card"><h3>Tally connection</h3><p class="mut" style="margin-top:0">The connector reads data from TallyPrime's built-in XML server.</p>
+      <label class="f">Tally address</label><input id="tUrl" value="${esc(t.url)}" placeholder="http://localhost:9000"><div class="hint">Use the PC's IP (e.g. http://192.168.1.10:9000) if Tally runs on another computer.</div>
+      <label class="f">Company name</label><input id="tCo" value="${esc(t.company)}" placeholder="Leave empty to use the company open in Tally">
+      <div id="tRes" style="margin-top:12px"></div>
+      <div style="display:flex;gap:8px;margin-top:12px">${isAdmin() ? `<button id="tSave">${ic('check')} Save</button>` : ''}<button class="sec" id="tTest">${ic('refresh')} Test connection</button></div></div>
+      <div class="card"><h3>Enable Tally's XML server</h3><ol style="padding-left:18px;line-height:1.9;margin-top:0"><li>Open TallyPrime → press <b>F1 (Help)</b> → <b>Settings</b> → <b>Connectivity</b></li><li><b>Client/Server configuration</b> → TallyPrime acts as <b>Both</b></li><li>Port <b>9000</b> → save, then restart Tally</li></ol>
+      <h3 style="margin-top:16px">Tally add-on (WhatsApp button)</h3><p class="mut">Adds Alt+W buttons to vouchers, ledgers, outstanding & reports.</p><button class="sec" id="tdlHelp">${ic('download')} Download & install add-on</button></div></div>`;
+    const test = async () => { $('#tRes').innerHTML = '<span class="spin" style="color:var(--brand)"></span> Testing…'; const r = await checkTally();
+      $('#tRes').innerHTML = r.connected ? `<span class="pill ok">✓ Connected to ${esc(r.company)}</span>` : `<span class="pill bad">✗ ${esc(r.error || 'Not reachable')}</span>`; };
+    $('#tTest').onclick = test; $('#tdlHelp').onclick = showTdlHelp;
+    $('#tSave')?.addEventListener('click', async () => { await save('tally', { url: $('#tUrl').value.trim() || 'http://localhost:9000', company: $('#tCo').value.trim() }, 'Tally settings saved'); test(); });
+  } else if (tab === 'pricing') {
+    const p = appSettings.pricing;
+    P.innerHTML = `${ro}<div class="card" style="max-width:560px"><h3>Message pricing</h3><p class="mut" style="margin-top:0">Charged to the wallet on each successful send. Set this to your plan's per-message cost to track spend.</p>
+      <div class="grid g3" style="gap:12px"><div><label class="f">Text message (₹)</label><input type="number" step="0.01" id="pT" value="${p.text}"></div><div><label class="f">Document (₹)</label><input type="number" step="0.01" id="pD" value="${p.document}"></div><div><label class="f">Low balance alert (₹)</label><input type="number" id="pL" value="${p.lowBalance}"></div></div>
+      ${isAdmin() ? `<button id="pSave" style="margin-top:16px">${ic('check')} Save pricing</button>` : ''}</div>`;
+    $('#pSave')?.addEventListener('click', () => save('pricing', { text: Number($('#pT').value), document: Number($('#pD').value), lowBalance: Number($('#pL').value) }, 'Pricing saved'));
+  }
+}
+
+/* ---------- Start ---------- */
+if (token && me) boot(); else renderLogin();

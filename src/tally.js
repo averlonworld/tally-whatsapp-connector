@@ -5,6 +5,8 @@
 const { XMLParser } = require('fast-xml-parser');
 const config = require('./config');
 const mock = require('./tally-mock');
+const settings = require('./settings');
+const tcfg = () => settings.get('tally');
 
 const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, trimValues: true });
 const arr = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
@@ -15,19 +17,21 @@ const tDate = (d) => String(d || '').replace(/-/g, ''); // 2024-04-01 -> 2024040
 const isoDate = (t) => { t = String(t || ''); return t.length === 8 ? `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}` : t; };
 
 async function post(xml) {
-  const res = await fetch(config.tally.url, { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
+  const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 20000);
+  const res = await fetch(tcfg().url, { signal: ctrl.signal, method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
+  clearTimeout(timer);
   if (!res.ok) throw new Error(`Tally responded ${res.status}`);
   const text = (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
   return parser.parse(text);
 }
 
-function collectionRequest(id, type, fetchList, filter, extraVars = {}) {
+function collectionRequest(id, type, fetchList, filter, extraVars = {}, compute = '') {
   const vars = { SVEXPORTFORMAT: '$$SysName:XML', ...extraVars };
-  if (config.tally.company) vars.SVCURRENTCOMPANY = config.tally.company;
+  if (tcfg().company) vars.SVCURRENTCOMPANY = tcfg().company;
   const sv = Object.entries(vars).map(([k, v]) => `<${k}>${esc(v)}</${k}>`).join('');
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>
 <BODY><DESC><STATICVARIABLES>${sv}</STATICVARIABLES><TDL><TDLMESSAGE>
-<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fetchList}</FETCH>${filter ? `<FILTER>${id}Filter</FILTER>` : ''}</COLLECTION>
+<COLLECTION NAME="${id}" ISMODIFY="No"><TYPE>${type}</TYPE><FETCH>${fetchList}</FETCH>${compute ? `<COMPUTE>${esc(compute)}</COMPUTE>` : ''}${filter ? `<FILTER>${id}Filter</FILTER>` : ''}</COLLECTION>
 ${filter ? `<SYSTEM TYPE="Formulae" NAME="${id}Filter">${esc(filter)}</SYSTEM>` : ''}
 </TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
 }
@@ -44,6 +48,7 @@ function mapLedger(l) {
   return {
     name: l.NAME || l['LANGUAGENAME.LIST']?.['NAME.LIST']?.NAME || '',
     group: l.PARENT || '',
+    primaryGroup: l.PRIMARYGRP || l.PARENT || '',
     phone: String(l.LEDGERMOBILE || l.LEDGERPHONE || '').replace(/[^0-9]/g, ''),
     email: l.EMAIL || '',
     gstin: l.PARTYGSTIN || '',
@@ -66,7 +71,7 @@ function mapVoucher(v) {
   const taxes = ledgers.filter((l) => l.name !== party && /gst|tax|cess|vat/i.test(l.name || ''))
     .map((l) => ({ name: l.name, amount: Math.abs(l.amount) }));
   return {
-    date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
+    id: v.MASTERID || '', date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
     narration: v.NARRATION || '', reference: v.REFERENCE || '',
     items, taxes, total: Math.abs(partyEntry ? partyEntry.amount : num(v.AMOUNT)),
   };
@@ -75,7 +80,7 @@ function mapVoucher(v) {
 async function getLedgers() {
   if (config.tally.mock) return mock.ledgers;
   const r = await post(collectionRequest('WALedgers', 'Ledger',
-    'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance'));
+    'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance', '', {}, 'PrimaryGrp : $_PrimaryGroup'));
   return findList(r, 'LEDGER').map(mapLedger);
 }
 
@@ -83,7 +88,7 @@ async function getLedger(name) {
   if (config.tally.mock) return mock.ledgers.find((l) => l.name === name) || null;
   const r = await post(collectionRequest('WALedger', 'Ledger',
     'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance',
-    `$Name = "${tdlStr(name)}"`));
+    `$Name = "${tdlStr(name)}"`, {}, 'PrimaryGrp : $_PrimaryGroup'));
   const l = findList(r, 'LEDGER')[0];
   return l ? mapLedger(l) : null;
 }
@@ -98,15 +103,54 @@ async function getVoucher(number, type) {
   return v ? mapVoucher(v) : null;
 }
 
-async function getVouchers({ type, from, to } = {}) {
-  if (config.tally.mock) return mock.vouchers.filter((v) => !type || v.type === type);
+async function getVouchers({ type, from, to, party } = {}) {
+  if (config.tally.mock) {
+    return mock.vouchers.filter((v) => (!type || v.type === type) && (!party || v.party === party)
+      && (!from || v.date >= from) && (!to || v.date <= to));
+  }
   const vars = {};
   if (from) vars.SVFROMDATE = tDate(from);
   if (to) vars.SVTODATE = tDate(to);
+  const f = [];
+  if (type) f.push(`$VoucherTypeName = "${tdlStr(type)}"`);
+  if (party) f.push(`$PartyLedgerName = "${tdlStr(party)}"`);
   const r = await post(collectionRequest('WAVouchers', 'Voucher',
-    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Amount',
-    type ? `$VoucherTypeName = "${tdlStr(type)}"` : '', vars));
-  return findList(r, 'VOUCHER').map(mapVoucher);
+    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Amount,AllLedgerEntries.*,LedgerEntries.*', f.join(' AND '), vars));
+  return findList(r, 'VOUCHER').map(mapVoucher).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+const today = () => new Date().toISOString().slice(0, 10);
+const daysBetween = (a, b) => Math.floor((new Date(b) - new Date(a)) / 86400000);
+
+function mapBill(b) {
+  const date = isoDate(b.BILLDATE);
+  const credit = parseInt(String(b.BILLCREDITPERIOD || '').replace(/[^0-9]/g, ''), 10) || 0;
+  const due = date ? new Date(new Date(date).getTime() + credit * 86400000).toISOString().slice(0, 10) : '';
+  return { ref: b.NAME, party: b.PARENT, date, dueDate: due, amount: Math.abs(num(b.CLOSINGBALANCE)),
+    overdueDays: due ? Math.max(0, daysBetween(due, today())) : 0 };
+}
+
+async function getBills() {
+  if (config.tally.mock) return mock.bills.map((b) => ({ ...b, overdueDays: Math.max(0, daysBetween(b.dueDate, today())) }));
+  try {
+    const r = await post(collectionRequest('WABills', 'Bills', 'Name,Parent,ClosingBalance,BillDate,BillCreditPeriod', '$$IsDr:$ClosingBalance'));
+    return findList(r, 'BILL').map(mapBill).filter((b) => b.amount > 0);
+  } catch { return []; }
+}
+
+/** Receivables grouped by party: Sundry Debtors with a Dr balance, plus pending bills where available */
+async function getOutstanding() {
+  const [ledgers, bills] = await Promise.all([getLedgers(), getBills()]);
+  const byParty = {};
+  for (const b of bills) (byParty[b.party] = byParty[b.party] || []).push(b);
+  return ledgers
+    .filter((l) => /sundry debtors/i.test(l.primaryGroup || l.group) && l.closingBalance < 0)
+    .map((l) => {
+      const pb = (byParty[l.name] || []).sort((a, b) => a.date.localeCompare(b.date));
+      return { party: l.name, phone: l.phone, group: l.group, amount: -l.closingBalance, bills: pb,
+        maxOverdue: pb.reduce((m, b) => Math.max(m, b.overdueDays), 0) };
+    })
+    .sort((a, b) => b.amount - a.amount);
 }
 
 async function getLedgerStatement(ledger, from, to) {
@@ -168,10 +212,10 @@ async function ping() {
   try {
     const r = await post(collectionRequest('WACompany', 'Company', 'Name'));
     const c = findList(r, 'COMPANY')[0];
-    return { connected: true, mock: false, company: config.tally.company || c?.NAME || '' };
+    return { connected: true, mock: false, company: tcfg().company || c?.NAME || '', url: tcfg().url };
   } catch (e) {
-    return { connected: false, mock: false, error: e.message };
+    return { connected: false, mock: false, url: tcfg().url, error: e.name === 'AbortError' ? 'Timed out' : (e.cause?.code === 'ECONNREFUSED' ? 'Tally is not running or XML port is closed' : e.message) };
   }
 }
 
-module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getLedgerStatement, getBalanceSheet, getProfitLoss };
+module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };

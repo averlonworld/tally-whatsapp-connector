@@ -1,5 +1,6 @@
 const PDFDocument = require('pdfkit');
-const config = require('./config');
+const settings = require('./settings');
+const biz = () => settings.get('business');
 
 const inr = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const drcr = (n) => `${inr(Math.abs(n))} ${n < 0 ? 'Dr' : 'Cr'}`;
@@ -17,8 +18,19 @@ function toBuffer(build) {
 }
 
 function header(doc, title, sub) {
-  doc.fontSize(18).font('Helvetica-Bold').text(config.business.name, { align: 'left' });
-  if (config.business.gstin) doc.fontSize(9).font('Helvetica').text(`GSTIN: ${config.business.gstin}`);
+  const b = biz();
+  const top = doc.y;
+  let textX = 40;
+  if (b.logo && b.logo.startsWith('data:image')) {
+    try { doc.image(Buffer.from(b.logo.split(',')[1], 'base64'), 40, top, { fit: [70, 55] }); textX = 120; } catch { /* bad image */ }
+  }
+  doc.fontSize(18).font('Helvetica-Bold').fillColor('#111').text(b.name, textX, top);
+  doc.fontSize(9).font('Helvetica').fillColor('#444');
+  if (b.address) doc.text(b.address, textX);
+  const line = [b.phone && `Ph: ${b.phone}`, b.email, b.gstin && `GSTIN: ${b.gstin}`].filter(Boolean).join('  |  ');
+  if (line) doc.text(line, textX);
+  doc.fillColor('black');
+  doc.y = Math.max(doc.y, top + 58); doc.x = 40;
   doc.moveDown(0.5).fontSize(14).font('Helvetica-Bold').fillColor('#075E54').text(title).fillColor('black');
   if (sub) doc.fontSize(10).font('Helvetica').text(sub);
   doc.moveTo(40, doc.y + 5).lineTo(555, doc.y + 5).stroke('#cccccc').moveDown(1);
@@ -54,9 +66,16 @@ function footerQR(doc, payment, amount) {
   doc.image(payment.qrPng, 40, y, { width: 110 });
   doc.font('Helvetica-Bold').fontSize(11).text(`Scan to pay ${inr(amount)}`, 165, y + 10);
   doc.font('Helvetica').fontSize(9);
-  if (config.business.upiId) doc.text(`UPI: ${config.business.upiId}`, 165);
+  if (biz().upiId) doc.text(`UPI: ${biz().upiId}`, 165);
   if (payment.url) doc.fillColor('blue').text(payment.url, 165, doc.y, { link: payment.url }).fillColor('black');
   doc.y = y + 120; doc.x = 40;
+}
+
+function footer(doc) {
+  const b = biz();
+  if (b.bankDetails) { doc.moveDown(1).font('Helvetica-Bold').fontSize(9).text('Bank details', 40); doc.font('Helvetica').text(b.bankDetails, 40); }
+  doc.moveDown(1.5).fontSize(9).fillColor('#075E54').text(b.footer || '', 40, doc.y, { align: 'center', width: 515 });
+  doc.fontSize(7).fillColor('#888').text('Computer generated document', { align: 'center', width: 515 }).fillColor('black');
 }
 
 function voucherPdf(v, party, payment) {
@@ -75,9 +94,10 @@ function voucherPdf(v, party, payment) {
       ...v.taxes.map((t) => ['', t.name, '', '', inr(t.amount)]),
       { cells: ['', 'GRAND TOTAL', '', '', inr(v.total)], bold: true },
     ]);
-    if (v.narration) doc.moveDown().fontSize(9).text(`Narration: ${v.narration}`);
+    if (v.narration) doc.moveDown().fontSize(9).text(`Narration: ${v.narration}`, 40);
+    if (!v.items.length && !v.taxes.length) doc.moveDown().fontSize(12).font('Helvetica-Bold').text(`Amount: ${inr(v.total)}`, 40);
     footerQR(doc, payment, v.total);
-    doc.moveDown(2).fontSize(8).fillColor('#666').text('This is a computer generated document shared via Tally WhatsApp Connector.', { align: 'center' });
+    footer(doc);
   });
 }
 
@@ -90,6 +110,7 @@ function ledgerPdf(st, payment, due) {
       { cells: ['', '', '', 'Closing Balance', '', '', drcr(st.closing)], bold: true },
     ]);
     footerQR(doc, payment, due);
+    footer(doc);
   });
 }
 

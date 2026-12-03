@@ -20,7 +20,28 @@ function setState(patch) {
   inbox.emit('wa-state', state);
 }
 
+const DEMO = String(process.env.WA_MOCK).toLowerCase() === 'true';
+function demoSock() {
+  // Simulated WhatsApp for demos/tests: messages "send" instantly and get delivered/read receipts
+  return {
+    user: { id: '919000000000:1@s.whatsapp.net', name: 'Demo Business' },
+    onWhatsApp: async () => [{ exists: true }],
+    logout: async () => {},
+    sendMessage: async () => {
+      const id = 'DEMO' + Date.now() + Math.random().toString(36).slice(2, 7);
+      setTimeout(() => inbox.updateStatusByWaId(id, 'delivered'), 1500);
+      setTimeout(() => inbox.updateStatusByWaId(id, 'read'), 4000);
+      return { key: { id } };
+    },
+  };
+}
+
 async function start() {
+  if (DEMO) {
+    sock = demoSock();
+    setState({ status: 'connected', qr: null, error: null, me: { id: sock.user.id, name: sock.user.name } });
+    return;
+  }
   baileys = baileys || require('@whiskeysockets/baileys');
   const makeWASocket = baileys.default || baileys.makeWASocket;
   const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
@@ -79,6 +100,7 @@ async function start() {
 }
 
 async function logout() {
+  if (DEMO) return;
   try { await sock?.logout(); } catch { /* ignore */ }
   fs.rmSync(authDir, { recursive: true, force: true });
   setState({ status: 'disconnected', qr: null, me: null });
@@ -103,7 +125,8 @@ async function send(opts) {
   const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
   const msg = inbox.addMessage({
     conversationId: conversation.id, direction: 'out', kind, body: opts.text || '',
-    fileName: opts.document?.fileName, docType: opts.document?.docType, docRef: opts.document?.docRef, sentBy: opts.userId,
+    fileName: opts.document?.fileName, docType: opts.document?.docType || opts.docType, docRef: opts.document?.docRef || opts.docRef,
+    sentBy: opts.userId, meta: opts.meta, party: opts.party,
   });
   try {
     let res;
@@ -129,4 +152,4 @@ async function send(opts) {
   }
 }
 
-module.exports = { start, logout, send, getState: () => state };
+module.exports = { start, logout, send, getState: () => state, isConnected: () => state.status === 'connected' };

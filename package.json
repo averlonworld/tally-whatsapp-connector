@@ -6,7 +6,7 @@
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
-    "mock": "TALLY_MOCK=true node src/server.js"
+    "mock": "node -e \"process.env.TALLY_MOCK='true';process.env.WA_MOCK='true';require('./src/server.js')\""
   },
   "engines": { "node": ">=18" },
   "license": "MIT",

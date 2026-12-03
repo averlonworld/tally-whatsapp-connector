@@ -53,7 +53,15 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS ledger_phones (ledger TEXT PRIMARY KEY, phone TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS auto_seen (key TEXT PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS reminders_log (id INTEGER PRIMARY KEY AUTOINCREMENT, party TEXT, amount REAL, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
 `);
+
+// migrations
+const cols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
+if (!cols.includes('meta')) db.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
+if (!cols.includes('party')) db.exec('ALTER TABLE messages ADD COLUMN party TEXT');
 
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   db.prepare('INSERT INTO users (name,email,password,role) VALUES (?,?,?,?)')

@@ -1,10 +1,12 @@
 const QRCode = require('qrcode');
 const config = require('./config');
+const settings = require('./settings');
 const db = require('./db');
 
 function upiLink(amount, note) {
-  if (!config.business.upiId) return null;
-  const p = new URLSearchParams({ pa: config.business.upiId, pn: config.business.upiName, am: Number(amount).toFixed(2), cu: 'INR', tn: note || 'Payment' });
+  const b = settings.get('business');
+  if (!b.upiId) return null;
+  const p = new URLSearchParams({ pa: b.upiId, pn: b.upiName || b.name, am: Number(amount).toFixed(2), cu: 'INR', tn: note || 'Payment' });
   return `upi://pay?${p.toString()}`;
 }
 

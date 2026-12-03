@@ -1,20 +1,34 @@
 ;; ============================================================================
 ;;  Tally WhatsApp Connector - TDL add-on for TallyPrime / Tally.ERP 9
-;;  Adds "Send on WhatsApp" (Alt+W) buttons to vouchers and reports.
-;;  Load: TallyPrime > F1 Help > TDLs & Add-ons > Manage Local TDLs >
-;;        Load TDL on Startup = Yes, List of TDL files = <path>\WhatsAppConnector.tdl
-;;  The connector service (npm start) must be running on the same PC.
+;;
+;;  Adds WhatsApp buttons inside Tally:
+;;    Vouchers (Sales, Purchase Order, Receipt...)  Alt+W  Send voucher PDF
+;;    Ledger Vouchers (ledger statement)            Alt+W  Send statement
+;;                                                  Alt+R  Send payment reminder
+;;    Ledger Outstandings                           Alt+R  Send payment reminder
+;;    Bills Receivable / Group Outstandings         Alt+W  Open reminders screen
+;;    Balance Sheet / Profit & Loss                 Alt+W  Send report
+;;    Ledger master                                 Alt+W  Open WhatsApp chat
+;;    Gateway of Tally                              WhatsApp Inbox / WhatsApp Outstanding
+;;
+;;  Install: F1 Help > TDLs & Add-ons > Manage Local TDLs >
+;;           Load TDL files on startup = Yes, List of TDL files = <full path to this file>
+;;  The connector (npm start / start-windows.bat) must be running on this PC.
 ;; ============================================================================
 
 [System: Formula]
     WACBaseURL      : "http://localhost:3500"
     WACSendURL      : @@WACBaseURL + "/tally/send"
-    WACVoucherURL   : @@WACSendURL + "?docType=voucher&number=" + $VoucherNumber
+    WACVoucherURL   : @@WACSendURL + "?docType=voucher&number=" + $VoucherNumber + "&voucherType=" + $VoucherTypeName
     WACLedgerURL    : @@WACSendURL + "?docType=ledger&ledger=" + ##LedgerName
+    WACReminderURL  : @@WACSendURL + "?docType=reminder&ledger=" + ##LedgerName
     WACBalSheetURL  : @@WACSendURL + "?docType=balance-sheet"
     WACProfitURL    : @@WACSendURL + "?docType=profit-loss"
+    WACChatURL      : @@WACBaseURL + "/tally/chat?ledger=" + $Name
+    WACOutstURL     : @@WACBaseURL + "/tally/outstanding"
+    WACInboxURL     : @@WACBaseURL + "/#inbox"
 
-;; ---------- Voucher screens (Sales Invoice, Purchase Order, Sales Order, etc.)
+;; ---------- Voucher screens
 [#Form: Voucher]
     Add : Button : WAC Send Voucher
 
@@ -28,14 +42,43 @@
 
 ;; ---------- Ledger statement (Display > Account Books > Ledger)
 [#Form: Ledger Vouchers]
-    Add : Button : WAC Send Ledger
+    Add : Button : WAC Send Ledger, WAC Send Reminder
 
 [Button: WAC Send Ledger]
     Key     : Alt + W
-    Title   : "WhatsApp"
+    Title   : "WhatsApp Statement"
     Action  : Browse URL : @@WACLedgerURL
 
-;; ---------- Balance Sheet
+[Button: WAC Send Reminder]
+    Key     : Alt + R
+    Title   : "WhatsApp Reminder"
+    Action  : Browse URL : @@WACReminderURL
+
+;; ---------- Outstanding reports
+[#Form: Ledger Outstandings]
+    Add : Button : WAC Send Reminder
+
+[#Form: Bills Receivable]
+    Add : Button : WAC Open Outstanding
+
+[#Form: Group Outstandings]
+    Add : Button : WAC Open Outstanding
+
+[Button: WAC Open Outstanding]
+    Key     : Alt + W
+    Title   : "WhatsApp Reminders"
+    Action  : Browse URL : @@WACOutstURL
+
+;; ---------- Ledger master: open chat with the party
+[#Form: Ledger]
+    Add : Button : WAC Open Chat
+
+[Button: WAC Open Chat]
+    Key     : Alt + W
+    Title   : "WhatsApp Chat"
+    Action  : Browse URL : @@WACChatURL
+
+;; ---------- Balance Sheet / Profit & Loss
 [#Form: Balance Sheet]
     Add : Button : WAC Send BalSheet
 
@@ -44,7 +87,6 @@
     Title   : "WhatsApp"
     Action  : Browse URL : @@WACBalSheetURL
 
-;; ---------- Profit & Loss
 [#Form: Profit and Loss]
     Add : Button : WAC Send PL
 
@@ -53,9 +95,13 @@
     Title   : "WhatsApp"
     Action  : Browse URL : @@WACProfitURL
 
-;; ---------- Gateway menu: open inbox / dashboard inside Tally workflow
+;; ---------- Gateway of Tally menu items
 [#Menu: Gateway of Tally]
-    Add : Key Item : At End : "WhatsApp Inbox" : W : Call : WACOpenDashboard
+    Add : Key Item : At End : "WhatsApp Inbox"       : H : Call : WACOpenInbox
+    Add : Key Item : At End : "WhatsApp Outstanding" : J : Call : WACOpenOutstanding
 
-[Function: WACOpenDashboard]
-    00 : Browse URL : @@WACBaseURL + "/#inbox"
+[Function: WACOpenInbox]
+    00 : Browse URL : @@WACInboxURL
+
+[Function: WACOpenOutstanding]
+    00 : Browse URL : @@WACOutstURL

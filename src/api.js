@@ -7,6 +7,8 @@ const wa = require('./whatsapp');
 const wallet = require('./wallet');
 const share = require('./share');
 const inbox = require('./inbox');
+const settings = require('./settings');
+const automation = require('./automation');
 
 const r = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
@@ -27,7 +29,31 @@ r.post('/wa/logout', auth.requireAdmin, wrap(async (req, res) => { await wa.logo
 // ---- Tally ----
 r.get('/tally/status', wrap(async (req, res) => res.json(await tally.ping())));
 r.get('/tally/ledgers', wrap(async (req, res) => res.json(await tally.getLedgers())));
-r.get('/tally/vouchers', wrap(async (req, res) => res.json(await tally.getVouchers(req.query))));
+// attach last WhatsApp send status to each Tally record
+function sentInfo(docType, refs) {
+  if (!refs.length) return {};
+  const rows = db.prepare(`SELECT doc_ref, status, created_at FROM messages WHERE direction='out' AND doc_type=? AND doc_ref IN (${refs.map(() => '?').join(',')}) ORDER BY id`).all(docType, ...refs);
+  return Object.fromEntries(rows.map((x) => [x.doc_ref, { status: x.status, at: x.created_at }]));
+}
+r.get('/tally/vouchers', wrap(async (req, res) => {
+  const vs = await tally.getVouchers(req.query);
+  const info = sentInfo('voucher', vs.map((v) => v.number));
+  const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  res.json(vs.map((v) => ({ ...v, sent: info[v.number] || null, hasPhone: undefined, savedPhone: saved[v.party] || null })));
+}));
+r.get('/tally/outstanding', wrap(async (req, res) => {
+  const list = await tally.getOutstanding();
+  const info = sentInfo('reminder', list.map((o) => o.party));
+  const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  res.json(list.map((o) => ({ ...o, phone: o.phone || saved[o.party] || '', lastReminder: info[o.party] || null })));
+}));
+r.get('/tally/parties', wrap(async (req, res) => {
+  const ls = (await tally.getLedgers()).filter((l) => /sundry (debtors|creditors)/i.test(l.primaryGroup || l.group) || l.phone);
+  const info = sentInfo('ledger', ls.map((l) => l.name));
+  const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  res.json(ls.map((l) => ({ ...l, phone: l.phone || saved[l.name] || '', sent: info[l.name] || null })));
+}));
+r.post('/ledger-phone', wrap(async (req, res) => { share.rememberPhone(req.body.ledger, req.body.phone); res.json({ ok: true }); }));
 r.get('/tally/voucher', wrap(async (req, res) => res.json(await tally.getVoucher(req.query.number, req.query.type))));
 
 // ---- Documents ----
@@ -89,6 +115,95 @@ r.post('/messages/send', wrap(async (req, res) => {
   }
   res.json(await wa.send({ jid, phone: req.body.phone, text: req.body.text, userId: req.user.id, contactName: req.body.name }));
 }));
+// ---- History (everything sent) ----
+r.get('/history', (req, res) => {
+  const { q = '', docType = '', status = '', limit = 200 } = req.query;
+  const where = ["m.direction='out'"]; const args = [];
+  if (docType === 'text') where.push('m.doc_type IS NULL');
+  else if (docType) { where.push('m.doc_type=?'); args.push(docType); }
+  if (status) { where.push('m.status=?'); args.push(status); }
+  if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ?)'); args.push(...Array(4).fill(`%${q}%`)); }
+  res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_ref, m.file_name, m.status, m.cost, m.created_at, m.meta IS NOT NULL can_resend,
+    m.conversation_id, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
+    FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
+    WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
+});
+r.post('/history/:id/resend', wrap(async (req, res) => {
+  const m = db.prepare('SELECT m.meta, c.phone FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE m.id=?').get(req.params.id);
+  if (!m?.meta) throw new Error('This message cannot be resent');
+  res.json(await share.share({ ...JSON.parse(m.meta), phone: m.phone }, req.user.id));
+}));
+
+// ---- Contact profile (Tally info beside the chat) ----
+function last10(p) { return String(p || '').replace(/[^0-9]/g, '').slice(-10); }
+r.get('/conversations/:id/profile', wrap(async (req, res) => {
+  const c = db.prepare('SELECT c.* FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
+  if (!c) throw new Error('Not found');
+  let ledger = null, vouchers = [], outstanding = null, tallyError = null;
+  try {
+    if (!c.ledger) {
+      const saved = db.prepare('SELECT ledger, phone FROM ledger_phones').all().find((x) => last10(x.phone) === last10(c.phone));
+      const match = saved ? { name: saved.ledger } : (await tally.getLedgers()).find((l) => l.phone && last10(l.phone) === last10(c.phone));
+      if (match) { db.prepare('UPDATE contacts SET ledger=? WHERE id=?').run(match.name, c.id); c.ledger = match.name; }
+    }
+    if (c.ledger) {
+      ledger = await tally.getLedger(c.ledger);
+      vouchers = (await tally.getVouchers({ party: c.ledger })).slice(0, 8);
+      outstanding = (await tally.getOutstanding()).find((o) => o.party === c.ledger) || null;
+      const info = sentInfo('voucher', vouchers.map((v) => v.number));
+      vouchers = vouchers.map((v) => ({ ...v, sent: info[v.number] || null }));
+    }
+  } catch (e) { tallyError = e.message; }
+  const stats = db.prepare("SELECT COUNT(*) total, SUM(direction='out' AND doc_type IS NOT NULL) docs FROM messages WHERE conversation_id=?").get(req.params.id);
+  res.json({ contact: c, ledger, vouchers, outstanding, stats, tallyError });
+}));
+r.post('/conversations/:id/link', (req, res) => {
+  const c = db.prepare('SELECT contact_id, (SELECT phone FROM contacts WHERE id=contact_id) phone FROM conversations WHERE id=?').get(req.params.id);
+  db.prepare('UPDATE contacts SET ledger=? WHERE id=?').run(req.body.ledger || null, c.contact_id);
+  if (req.body.ledger) share.rememberPhone(req.body.ledger, c.phone);
+  res.json({ ok: true });
+});
+r.get('/conversations/by-ledger', wrap(async (req, res) => {
+  const name = req.query.ledger;
+  const existing = db.prepare('SELECT cv.id FROM contacts c JOIN conversations cv ON cv.contact_id=c.id WHERE c.ledger=?').get(name);
+  if (existing) return res.json({ id: existing.id });
+  const l = await tally.getLedger(name);
+  const phone = l?.phone || share.savedPhone(name);
+  if (!phone) return res.json({ id: null, needsPhone: true, ledger: name });
+  const { conversation } = inbox.upsertContact(inbox.jidFromPhone(phone), { name, ledger: name });
+  res.json({ id: conversation.id });
+}));
+r.post('/conversations/start', wrap(async (req, res) => {
+  const jid = inbox.jidFromPhone(req.body.phone);
+  if (!jid) throw new Error('Enter a valid number');
+  const { conversation } = inbox.upsertContact(jid, { name: req.body.name || null, ledger: req.body.ledger || null });
+  if (req.body.ledger) share.rememberPhone(req.body.ledger, req.body.phone);
+  res.json({ id: conversation.id });
+}));
+
+// ---- Settings ----
+r.get('/settings', (req, res) => res.json(settings.all()));
+r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
+  const key = req.params.key;
+  if (!settings.DEFAULTS[key]) throw new Error('Unknown setting');
+  if (key === 'quickReplies' && req.user.role !== 'admin') throw new Error('Admin only');
+  const before = settings.get('automation');
+  const saved = settings.set(key, req.body);
+  if (key === 'automation' && ((!before.autoSend && saved.autoSend) || (!before.receiptThanks && saved.receiptThanks))) await automation.baseline();
+  res.json(saved);
+}));
+r.get('/templates/preview', wrap(async (req, res) => {
+  const t = settings.get('templates')[req.query.key] || '';
+  res.json({ text: share.fill(t, { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr',
+    payment: '💳 Pay online: https://rzp.io/l/abc\n📱 UPI: *' + (settings.get('business').upiId || 'yourname@upi') + '*', bills: 'Pending bills:\n• INV-087 (10 Oct 2026) – ₹15,000.00 – *24 days overdue*',
+    business: settings.get('business').name, report: 'Balance Sheet', period: ' for Apr 2026 to Dec 2026' }) });
+}));
+
+// ---- Automation ----
+r.get('/automation/status', (req, res) => res.json({ ...automation.status, settings: settings.get('automation') }));
+r.post('/automation/poll', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.pollVouchers({ force: true }))));
+r.post('/automation/reminders', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runReminders({ force: true }))));
+
 r.get('/stats', (req, res) => {
   const s = (sql) => db.prepare(sql).get().n;
   res.json({
@@ -98,6 +213,17 @@ r.get('/stats', (req, res) => {
     unread: s('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
     balance: wallet.balance(),
+    remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
+    recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
+      FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
+      WHERE m.direction='out' ORDER BY m.id DESC LIMIT 8`).all(),
+    onboarding: {
+      whatsapp: wa.isConnected(),
+      business: !!(settings.raw('business')),
+      wallet: wallet.balance() > 0,
+      firstSend: s("SELECT COUNT(*) n FROM messages WHERE direction='out'") > 0,
+      tdl: settings.raw('tdlDownloaded') === 'true',
+    },
   });
 });
 
@@ -128,7 +254,7 @@ r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
     .run(name, email, bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
   res.json({ id: x.lastInsertRowid });
 }));
-r.patch('/users/:id', auth.requireAdmin, wrap(async (req, res) => {
+r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(req.params.id) === req.user.id && Object.keys(req.body).every((k) => k === 'password')) ? next() : res.status(403).json({ error: 'Admin only' })), wrap(async (req, res) => {
   const { name, role, active, password } = req.body;
   if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
   if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);

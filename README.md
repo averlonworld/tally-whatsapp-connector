@@ -1,101 +1,126 @@
 # Tally WhatsApp Connector
 
-Use **your own WhatsApp number inside Tally**. Scan a QR code once, and you can send invoices, orders, ledger statements, balance sheets and P&L reports from Tally to customers and suppliers. Payment links and UPI QR codes go in each document, replies land in a shared team inbox, and every message is charged to a prepaid wallet.
+Use **your own WhatsApp number inside Tally**. Scan a QR code once. After that you can send invoices, orders, ledger statements, payment reminders, Balance Sheets and P&L reports from Tally to customers and suppliers in one click. Each document includes a payment link and UPI QR code, replies come into a shared team inbox, and every message is charged to a prepaid wallet.
 
 ```
-┌──────────────┐  Alt+W button   ┌──────────────────────────┐  linked device  ┌──────────┐
-│  TallyPrime  │ ──(TDL add-on)─▶│  Connector (Node.js)     │ ──────────────▶ │ WhatsApp │
-│  XML :9000   │ ◀──XML export── │  PDF + UPI QR + Inbox    │ ◀── replies ─── │ (yours)  │
-└──────────────┘                 │  Wallet + Team (SQLite)  │                 └──────────┘
-                                 └──────────────────────────┘
+┌──────────────┐  Alt+W / Alt+R   ┌────────────────────────────┐  linked device  ┌──────────┐
+│  TallyPrime  │ ──(TDL add-on)──▶│  Connector (Node.js)       │ ──────────────▶ │ WhatsApp │
+│  XML :9000   │ ◀── live data ── │  PDF · UPI QR · Templates  │ ◀── replies ─── │ (yours)  │
+└──────────────┘                  │  Inbox · Automation · Wallet│                 └──────────┘
+                                  └────────────────────────────┘
 ```
 
-## Features
+## What it does
 
-| Feature | What it does |
-|---|---|
-| **Scan & connect** | Link your WhatsApp as a linked device by scanning a QR code. No Meta Business API approval needed. The session survives restarts. |
-| **Direct document sharing** | Sales invoices, sales orders, purchase orders, purchase, credit and debit notes, receipts, ledger statements, Balance Sheet, Profit & Loss. The connector builds a PDF from live Tally data and sends it with a message. |
-| **From inside Tally** | The TDL add-on adds a **WhatsApp (Alt+W)** button to voucher, ledger, Balance Sheet and P&L screens, plus a *WhatsApp Inbox* item on the Gateway of Tally. |
-| **Payment links & QR** | A UPI `upi://pay` link and a QR code go into each invoice or outstanding-ledger PDF. If you add Razorpay keys, a Razorpay payment link is added too. |
-| **Shared inbox** | Customer replies arrive in real time over WebSockets. You can search, filter (mine, unassigned, open, closed), reply, close or reopen chats, and send a ledger statement from the chat. |
-| **Team management** | Admin and agent roles, user creation, enable/disable, password reset, chat assignment with a notification to the assignee, and per-user workload numbers. |
-| **Delivery tracking** | Each message shows 🕓 pending, ✓ sent, ✓✓ delivered, blue ✓✓ read or ⚠ failed, and updates live. |
-| **Wallet & usage** | Per-message pricing (text vs document) is debited on every send. Sending is blocked when the balance is too low, and a low-balance alert fires. Admins can recharge; the page shows 30-day spend and full transaction history. |
-| **Bulk send** | `POST /api/share/bulk` sends many documents in one call, for example month-end ledger statements. |
+### Inside Tally (TDL add-on)
+| Where in Tally | Key | Action |
+|---|---|---|
+| Any voucher (Sales, Sales Order, Purchase Order, Receipt, Credit Note…) | **Alt+W** | Send the voucher as a PDF with a payment link |
+| Ledger statement (Display → Account Books → Ledger) | **Alt+W** / **Alt+R** | Send the statement / a payment reminder |
+| Ledger Outstandings | **Alt+R** | Send a payment reminder with the list of pending bills |
+| Bills Receivable, Group Outstandings | **Alt+W** | Open the bulk reminders screen |
+| Balance Sheet, Profit & Loss | **Alt+W** | Send the report |
+| Ledger master | **Alt+W** | Open the WhatsApp chat with that party |
+| Gateway of Tally | menu | **WhatsApp Inbox**, **WhatsApp Outstanding** |
 
-## Quick start
+A pop-up opens with the party's number already filled in from the ledger, the message from your template, and a WhatsApp-style preview. Click **Send**.
 
-Requirements: Windows PC with TallyPrime (or ERP 9) and **Node.js 18+**.
+### Dashboard
+- **Home:** setup checklist, today's numbers, WhatsApp QR, Tally status, quick actions and recent activity.
+- **Send from Tally**
+  - *Invoices & Orders:* filter by voucher type and period, see which ones were already sent (✓ / ✓✓ / read), preview the PDF, and send one or many in bulk.
+  - *Outstanding & Reminders:* total, overdue and 30+ days receivables; ageing per party; when each party was last reminded; add missing numbers; send reminders in bulk.
+  - *Ledger Statements:* customers or suppliers, any date range, sent in bulk.
+  - *Financial Reports:* Balance Sheet and P&L, for your CA, partners or bank.
+- **Inbox:** shared team inbox with assign/close, quick replies, and "send from Tally" right inside the chat. A **customer panel** shows the party's Tally balance, pending bills and recent vouchers, with one-click Statement / Remind / Send-voucher buttons. Chats are matched to ledgers automatically by phone number.
+- **Sent History:** every message with live delivery status, filters, and **Resend** (the document is regenerated with the latest Tally data).
+- **Automation**
+  - **Auto-send new invoices:** checks Tally every N minutes and sends newly saved vouchers of the types you choose.
+  - **Thank-you on payment:** when a Receipt is entered, the party gets a confirmation.
+  - **Automatic payment reminders:** a daily run at your chosen time, every N days, above a minimum amount, with an optional statement PDF.
+- **Wallet:** balance, approximate number of documents left, 30-day spend chart, recharge and transaction history. Sending stops when the balance runs out, and you get a low-balance alert.
+- **Team:** admin and agent roles, workload per user, enable/disable users, change passwords.
+- **Settings:** business profile with logo, address, GSTIN, UPI ID and bank details (printed on PDFs); **editable message templates** with variables and a live preview; quick replies; Tally connection with a test button; pricing.
+- Dark mode, phone layout, and the add-on downloads ready-configured.
 
+## Quick start (Windows)
+
+1. Install **Node.js LTS** from https://nodejs.org.
+2. Download or clone this repository and double-click **`start-windows.bat`**. It installs everything on first run and opens the dashboard.
+3. Sign in with `admin@local` / `admin123`, then change the password under **Team**.
+4. Follow the **Get started** checklist on the Home page:
+   - Scan the QR code: WhatsApp → *Settings → Linked devices → Link a device*.
+   - Add your business details and UPI ID (**Settings**).
+   - Recharge the wallet.
+   - In TallyPrime: **F1 → Settings → Connectivity** → TallyPrime acts as **Both**, port **9000**.
+   - Install the add-on: **Settings → Tally connection → Download & install add-on**, then load it in *F1 → TDLs & Add-ons → Manage Local TDLs*.
+5. Open any sales invoice in Tally and press **Alt+W**.
+
+> Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. If a number is missing, type it once in the send window and it is remembered.
+
+### Try it without Tally or a phone
 ```bash
-git clone <this repo> && cd tally-whatsapp-connector
 npm install
-copy .env.example .env      # Linux/mac: cp .env.example .env  → edit business name, UPI ID, etc.
-npm start                   # or: npm run mock  (demo with sample data, no Tally required)
+npm run mock
+```
+`npm run mock` uses sample Tally data and a simulated WhatsApp (messages are "delivered" and "read" automatically), so you can explore every screen.
+
+### Linux / macOS
+```bash
+npm install
+cp .env.example .env
+npm start
 ```
 
-1. Open **http://localhost:3500** and log in with the default `admin@local` / `admin123`. Change it in `.env` before the first run.
-2. On the **Dashboard**, scan the QR code with WhatsApp: *Settings → Linked devices → Link a device*.
-3. Go to **Wallet** and recharge (for example ₹500).
-4. **Enable the Tally XML server**: TallyPrime → *F1 Help → Settings → Connectivity → Client/Server configuration* → TallyPrime acts as **Both**, Port **9000**.
-5. **Load the TDL**: *F1 Help → TDLs & Add-ons → Manage Local TDLs* → Load TDL on startup **Yes** → path to `tdl/WhatsAppConnector.tdl`.
-6. Open any sales invoice in Tally and press **Alt+W**. A send window opens with the customer's mobile number (taken from the ledger's *Mobile No.*), a message and the PDF. Click **Send**.
+## Configuration
 
-> Tip: fill in **Mobile number** (with country code, e.g. `919876543210`) in each party ledger in Tally. A 10-digit number is assumed to be Indian (+91).
-
-## Configuration (`.env`)
+Most settings are edited in the dashboard (**Settings**). `.env` holds startup options:
 
 | Variable | Description |
 |---|---|
-| `PORT` | Connector port (default 3500, must match `WACBaseURL` in the TDL) |
-| `TALLY_URL`, `TALLY_COMPANY` | Tally XML endpoint and company name (blank = the active company) |
-| `TALLY_MOCK` | `true` = use built-in demo data |
-| `BUSINESS_NAME`, `BUSINESS_GSTIN` | Printed on PDFs |
-| `BUSINESS_UPI_ID`, `BUSINESS_UPI_NAME` | Used for UPI links and QR codes |
-| `RAZORPAY_KEY_ID/SECRET` | Optional Razorpay payment links |
-| `COST_TEXT`, `COST_DOCUMENT`, `LOW_BALANCE_ALERT` | Wallet pricing (₹) |
+| `PORT` | Connector port (default 3500). The downloaded add-on uses this port automatically. |
+| `JWT_SECRET` | Change this to a long random string |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, created on the first run |
+| `TALLY_URL`, `TALLY_COMPANY` | Defaults for the Tally connection (editable in Settings) |
+| `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |
+| `RAZORPAY_KEY_ID/SECRET` | Optional Razorpay payment links in addition to UPI |
+| `BUSINESS_*`, `COST_*` | Initial defaults (editable in Settings) |
 
 ## Project structure
-
 ```
 src/
-  server.js      Express + Socket.io bootstrap
-  api.js         REST API (auth, tally, share, inbox, wallet, team, notifications)
-  whatsapp.js    WhatsApp linked-device session (Baileys): QR, send, receive, delivery receipts
-  tally.js       Tally XML-over-HTTP client (vouchers, ledgers, statements, BS, P&L)
-  tally-mock.js  Demo data
-  share.js       Builds a document (PDF + payment) and sends it
-  pdf.js         Invoice / ledger / Balance Sheet / P&L PDF templates
-  payments.js    UPI deep links, QR codes, Razorpay links
-  wallet.js      Balance, debits, recharge, usage analytics
-  inbox.js       Contacts, conversations, messages, notifications, realtime events
-  db.js          SQLite schema (data/connector.db)
-public/          Dashboard (Dashboard, Share Documents, Inbox, Wallet, Team, Notifications) + send.html for Tally
-tdl/             TallyPrime add-on (Alt+W buttons)
+  server.js       Express + Socket.io, Tally entry points (/tally/send, /tally/chat), add-on download
+  api.js          REST API
+  whatsapp.js     Linked-device WhatsApp session (Baileys): QR, send, receive, delivery receipts, demo mode
+  tally.js        Tally XML client: vouchers, ledgers, bills, outstanding, statements, BS, P&L
+  share.js        Builds a document (PDF + payment + template) and sends it
+  automation.js   Auto-send, receipt thanks, scheduled reminders
+  settings.js     Dashboard-editable settings & default templates
+  pdf.js          Invoice / statement / report PDFs (logo, bank details, UPI QR)
+  payments.js     UPI links, QR codes, Razorpay links
+  wallet.js       Balance, debits, recharge, usage
+  inbox.js        Contacts, conversations, messages, notifications
+  db.js           SQLite schema & migrations (data/connector.db)
+public/           Dashboard (index.html, app.js, styles.css) and send.html (the Tally pop-up)
+tdl/              TallyPrime add-on
+start-windows.bat One-click start for Windows
 ```
 
-## API overview
-
-All endpoints except login need `Authorization: Bearer <token>`.
-
-- `POST /api/auth/login` `{email,password}`
-- `GET /api/wa/state` · `POST /api/wa/logout`
-- `GET /api/tally/status|ledgers|vouchers?type=&from=&to=|voucher?number=`
-- `GET /api/documents/preview?docType=voucher&number=INV-101` → PDF
-- `POST /api/share` `{docType: voucher|ledger|balance-sheet|profit-loss, number?, ledger?, from?, to?, phone?, message?, includePayment?}`
-- `POST /api/share/bulk` `{items:[...]}`
-- `GET /api/conversations?filter=all|mine|unassigned&status=open|closed|all` · `GET /api/conversations/:id/messages`
-- `POST /api/conversations/:id/assign` `{userId}` · `POST /api/conversations/:id/status` `{status}`
-- `POST /api/messages/send` `{conversationId|phone, text}`
-- `GET /api/wallet` · `POST /api/wallet/recharge` `{amount, note}` (admin)
-- `GET/POST/PATCH /api/users` (admin) · `GET /api/notifications` · `GET /api/stats`
+## API (all endpoints except login need `Authorization: Bearer <token>`)
+- `POST /api/auth/login`
+- `GET /api/tally/status|vouchers|outstanding|parties|voucher`
+- `GET /api/documents/draft|preview` · `POST /api/share` · `POST /api/share/bulk`
+  - `docType`: `voucher` | `ledger` | `reminder` | `balance-sheet` | `profit-loss`
+- `GET /api/conversations` · `GET /api/conversations/:id/messages|profile` · `POST /api/conversations/:id/assign|status|link` · `POST /api/messages/send`
+- `GET /api/history` · `POST /api/history/:id/resend`
+- `GET /api/settings` · `PUT /api/settings/:key` (business, tally, pricing, templates, quickReplies, automation)
+- `GET /api/automation/status` · `POST /api/automation/poll|reminders`
+- `GET /api/wallet` · `POST /api/wallet/recharge` · `GET/POST/PATCH /api/users` · `GET /api/stats` · `GET /api/notifications`
 
 ## Notes
-
-- WhatsApp is linked through the multi-device protocol (WhatsApp Web), so it uses **your normal WhatsApp or WhatsApp Business app number**. Use it for genuine customer communication only. Bulk unsolicited messaging can get a number banned by WhatsApp.
-- The wallet is an internal prepaid ledger for tracking and controlling messaging cost per business or team. Connect a payment gateway to `POST /api/wallet/recharge` for self-serve top-ups.
-- Data is stored locally in `data/`: the SQLite database and the WhatsApp session. Back it up and keep it private.
+- This uses WhatsApp's multi-device (linked device) protocol with your normal WhatsApp or WhatsApp Business number. It is meant for genuine communication with your own customers. Bulk sends are paced automatically; avoid unsolicited mass messaging, which can get a number banned.
+- The wallet is an internal prepaid ledger for tracking and controlling messaging spend.
+- Everything is stored locally in `data/` (database + WhatsApp session). Back it up and keep it private.
 
 ## License
 MIT

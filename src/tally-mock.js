@@ -2,6 +2,7 @@
 const ledgers = [
   { name: 'Sharma Traders', group: 'Sundry Debtors', phone: '919876543210', email: 'accounts@sharma.in', gstin: '27AAACS1234A1Z5', address: 'MG Road, Pune', openingBalance: -15000, closingBalance: -64560 },
   { name: 'Gupta Enterprises', group: 'Sundry Debtors', phone: '919812345678', email: '', gstin: '', address: 'Karol Bagh, Delhi', openingBalance: 0, closingBalance: -23600 },
+  { name: 'Patel Hardware', group: 'Sundry Debtors', phone: '919898989898', email: '', gstin: '', address: 'CG Road, Ahmedabad', openingBalance: -8200, closingBalance: -18200 },
   { name: 'Mehta Suppliers', group: 'Sundry Creditors', phone: '919900112233', email: 'mehta@supply.in', gstin: '24AABCM9876B1Z2', address: 'Ring Road, Surat', openingBalance: 10000, closingBalance: 69000 },
 ];
 const vouchers = [
@@ -39,4 +40,16 @@ const profitLoss = {
   expenses: [{ name: 'Purchase Accounts', amount: 610000 }, { name: 'Direct Expenses', amount: 45000 }, { name: 'Indirect Expenses', amount: 80840 }],
   netProfit: 121160,
 };
-module.exports = { ledgers, vouchers, ledgerStatement, balanceSheet, profitLoss };
+const bills = [
+  { ref: 'INV-087', party: 'Sharma Traders', date: '2026-10-10', dueDate: '2026-11-09', amount: 15000 },
+  { ref: 'INV-101', party: 'Sharma Traders', date: '2026-11-20', dueDate: '2026-12-20', amount: 49560 },
+  { ref: 'INV-102', party: 'Gupta Enterprises', date: '2026-11-25', dueDate: '2026-11-25', amount: 23600 },
+  { ref: 'INV-079', party: 'Patel Hardware', date: '2026-09-28', dueDate: '2026-10-28', amount: 18200 },
+];
+vouchers.push(
+  { date: '2026-12-01', number: 'RC-14', type: 'Receipt', party: 'Patel Hardware', narration: 'UPI received', reference: '', items: [], taxes: [], total: 10000 },
+  { date: '2026-12-02', number: 'INV-103', type: 'Sales', party: 'Patel Hardware', narration: '', reference: '',
+    items: [{ name: 'MCB 32A', qty: '40 Nos', rate: '250/Nos', amount: 10000 }], taxes: [{ name: 'CGST @9%', amount: 900 }, { name: 'SGST @9%', amount: 900 }], total: 11800 },
+);
+ledgers.forEach((l) => { l.primaryGroup = l.group; });
+module.exports = { bills, ledgers, vouchers, ledgerStatement, balanceSheet, profitLoss };
