@@ -83,7 +83,7 @@ async function build(req) {
     const report = bs ? 'Balance Sheet' : 'Profit & Loss statement';
     return { buffer: await (bs ? pdf.balanceSheetPdf(data) : pdf.profitLossPdf(data)), fileName: bs ? 'Balance_Sheet.pdf' : 'Profit_and_Loss.pdf',
       docRef: bs ? 'Balance Sheet' : 'Profit & Loss', title: report,
-      text: req.message || fill(settings.get('templates').report, { ...base, report, period }) };
+      text: req.message || fill(settings.get('templates').report, { ...base, report, period: bs ? (req.to ? ` as on ${fmtDate(req.to)}` : '') : period }) };
   }
   throw new Error('Unknown document type');
 }
@@ -95,8 +95,8 @@ async function share(req, userId) {
   if (req.phone && doc.partyName && req.phone !== doc.party?.phone) rememberPhone(doc.partyName, req.phone);
   const meta = { ...req, message: undefined, phone: undefined };
   return wa.send({
-    phone, text: doc.text, userId, contactName: doc.partyName, ledger: doc.partyName, contactType: doc.contactType,
-    meta, party: doc.partyName,
+    phone, text: req.note ? `${doc.text}\n\n${req.note}` : doc.text, userId, contactName: doc.partyName || req.recipientName, ledger: doc.partyName || req.recipientName, contactType: doc.contactType,
+    meta, party: doc.partyName || req.recipientName,
     document: doc.buffer ? { buffer: doc.buffer, fileName: doc.fileName, docType: req.docType, docRef: doc.docRef } : null,
     docType: req.docType, docRef: doc.docRef,
   });

@@ -1,107 +1,652 @@
 ;; ============================================================================
-;;  Tally WhatsApp Connector - TDL add-on for TallyPrime / Tally.ERP 9
+;;  Tally WhatsApp Connector - TDL add-on for TallyPrime
 ;;
-;;  Adds WhatsApp buttons inside Tally:
-;;    Vouchers (Sales, Purchase Order, Receipt...)  Alt+W  Send voucher PDF
-;;    Ledger Vouchers (ledger statement)            Alt+W  Send statement
-;;                                                  Alt+R  Send payment reminder
-;;    Ledger Outstandings                           Alt+R  Send payment reminder
-;;    Bills Receivable / Group Outstandings         Alt+W  Open reminders screen
-;;    Balance Sheet / Profit & Loss                 Alt+W  Send report
-;;    Ledger master                                 Alt+W  Open WhatsApp chat
-;;    Gateway of Tally                              WhatsApp Inbox / WhatsApp Outstanding
+;;  Everything happens INSIDE Tally. The add-on talks to the connector service
+;;  running on this computer in the background (HTTP XML) and shows results in
+;;  Tally's own confirmation boxes, message boxes, forms and reports.
 ;;
-;;  Install: F1 Help > TDLs & Add-ons > Manage Local TDLs >
-;;           Load TDL files on startup = Yes, List of TDL files = <full path to this file>
-;;  The connector (npm start / start-windows.bat) must be running on this PC.
+;;  Keys
+;;    Any voucher (Sales, Sales Order, Purchase Order, Receipt, Notes...)
+;;        Alt+W ............ Send this voucher (PDF + payment link) on WhatsApp
+;;    Ledger Vouchers (statement), Ledger master, Ledger Outstandings
+;;        Alt+W ............ Send ledger statement
+;;        Ctrl+Alt+W ....... Send payment reminder
+;;    Group Outstandings / Bills Receivable
+;;        Ctrl+Alt+W ....... Send payment reminder to the selected party
+;;    Balance Sheet / Profit & Loss
+;;        Alt+W ............ Send the report on WhatsApp
+;;    Gateway of Tally
+;;        W : WhatsApp ..... Status, link WhatsApp, outstanding & reminders,
+;;                           messages, sent log, new message, reports
+;;
+;;  Install: F1 (Help) > TDLs & Add-ons > Manage Local TDLs >
+;;           Load TDL files on startup = Yes > List of TDL files = full path of this file
+;;  Keep the connector running on this PC (start-windows.bat).
 ;; ============================================================================
 
+;; ---------------------------------------------------------------- settings
 [System: Formula]
-    WACBaseURL      : "http://localhost:3500"
-    WACSendURL      : @@WACBaseURL + "/tally/send"
-    WACVoucherURL   : @@WACSendURL + "?docType=voucher&number=" + $VoucherNumber + "&voucherType=" + $VoucherTypeName
-    WACLedgerURL    : @@WACSendURL + "?docType=ledger&ledger=" + ##LedgerName
-    WACReminderURL  : @@WACSendURL + "?docType=reminder&ledger=" + ##LedgerName
-    WACBalSheetURL  : @@WACSendURL + "?docType=balance-sheet"
-    WACProfitURL    : @@WACSendURL + "?docType=profit-loss"
-    WACChatURL      : @@WACBaseURL + "/tally/chat?ledger=" + $Name
-    WACOutstURL     : @@WACBaseURL + "/tally/outstanding"
-    WACInboxURL     : @@WACBaseURL + "/#inbox"
+    WACBase : "http://localhost:3500/tdl"
+    ;; Only needed when Tally runs on a different PC from the connector, e.g. "&key=MySecret"
+    WACKey  : ""
 
-;; ---------- Voucher screens
+;; ---------------------------------------------------------------- variables
+[Variable: vWACURL]
+    Type : String
+[Variable: vWACStatus]
+    Type : String
+[Variable: vWACQuestion]
+    Type : String
+[Variable: vWACCode]
+    Type : String
+[Variable: vWACDoc]
+    Type : String
+[Variable: vWACPhone]
+    Type : String
+[Variable: vWACParty]
+    Type : String
+[Variable: vWACNote]
+    Type : String
+
+[System: Variable]
+    vWACURL      : ""
+    vWACStatus   : ""
+    vWACQuestion : ""
+    vWACCode     : ""
+    vWACDoc      : ""
+    vWACPhone    : ""
+    vWACParty    : ""
+    vWACNote     : ""
+
+;; ---------------------------------------------------------------- data from the connector
+[Collection: WAC Response]
+    Data Source     : HTTP XML : ##vWACURL
+    XML Object Path : RESULT : 1 : ENVELOPE
+
+[Collection: WAC Status Coll]
+    Data Source     : HTTP XML : @@WACBase + "/status?t=1" + @@WACKey
+    XML Object Path : RESULT : 1 : ENVELOPE
+
+[Collection: WAC OS Coll]
+    Data Source     : HTTP XML : @@WACBase + "/outstanding?t=1" + @@WACKey
+    XML Object Path : ROW : 1 : ENVELOPE
+
+[Collection: WAC Msg Coll]
+    Data Source     : HTTP XML : @@WACBase + "/messages?t=1" + @@WACKey
+    XML Object Path : ROW : 1 : ENVELOPE
+
+[Collection: WAC Sent Coll]
+    Data Source     : HTTP XML : @@WACBase + "/sent?t=1" + @@WACKey
+    XML Object Path : ROW : 1 : ENVELOPE
+
+[Collection: WAC Contact Coll]
+    Title           : "WhatsApp Contacts"
+    Data Source     : HTTP XML : @@WACBase + "/contacts?t=1" + @@WACKey
+    XML Object Path : ROW : 1 : ENVELOPE
+    Format          : $NAME, 40
+    Format          : $PHONE, 16
+
+;; ---------------------------------------------------------------- core functions
+;; Calls the connector; returns the message and fills vWACStatus / vWACQuestion / vWACCode
+[Function: WACCall]
+    Parameter : pQuery : String
+    Returns   : String
+    Variable  : vMsg   : String
+
+    00 : SET  : vWACURL      : @@WACBase + "/" + ##pQuery + @@WACKey
+    10 : SET  : vWACStatus   : ""
+    20 : SET  : vWACQuestion : ""
+    30 : SET  : vWACCode     : ""
+    40 : SET  : vMsg         : ""
+    50 : WALK COLLECTION : WAC Response
+    60 :   SET : vMsg         : $MESSAGE
+    70 :   SET : vWACStatus   : $STATUS
+    80 :   SET : vWACQuestion : $QUESTION
+    90 :   SET : vWACCode     : $CODE
+   100 : END WALK
+   110 : IF : $$IsEmpty:##vWACStatus
+   120 :   SET : vMsg : "Cannot reach the WhatsApp Connector. Start it on this computer (start-windows.bat) and try again."
+   130 : END IF
+   140 : RETURN : ##vMsg
+
+;; URL-encodes text (party names, voucher numbers, messages) for the request
+[Function: WACEnc]
+    Parameter : pStr  : String
+    Returns   : String
+    Variable  : vOut  : String
+    Variable  : vC    : String
+    Variable  : vI    : Number
+    Variable  : vLen  : Number
+    Variable  : vBase : Number
+
+    00 : SET : vBase : if $$StringPart:"AB":1:1 = "A" then 1 else 0
+    10 : SET : vLen  : $$StringLength:##pStr
+    20 : SET : vI    : 0
+    30 : SET : vOut  : ""
+    40 : WHILE : ##vI < ##vLen
+    50 :   SET : vC   : $$StringPart:##pStr:(##vI + ##vBase):1
+    60 :   SET : vOut : ##vOut + (if $$IsEmpty:##vC OR ##vC = " " then "%20" else if ##vC = "&" then "%26" else if ##vC = "#" then "%23" else if ##vC = "+" then "%2B" else if ##vC = "?" then "%3F" else if ##vC = "=" then "%3D" else if ##vC = "%" then "%25" else ##vC)
+    70 :   INCREMENT : vI
+    80 : END WHILE
+    90 : RETURN : ##vOut
+
+;; Asks for confirmation (with party, number, amount and cost) and sends ##vWACDoc
+[Function: WACAskSend]
+    Variable : vR : String
+
+    00 : SET : vR : $$WACCall:("info?" + ##vWACDoc)
+    10 : IF : ##vWACStatus = "OK"
+    20 :   IF : $$QueryBox:##vWACQuestion:Yes:No
+    30 :     SET : vR : $$WACCall:("send?" + ##vWACDoc)
+    40 :     MSG BOX : (if ##vWACStatus = "OK" then "Sent on WhatsApp" else "WhatsApp") : ##vR
+    50 :   END IF
+    60 : ELSE
+    70 :   MSG BOX : "WhatsApp" : ##vR
+    80 : END IF
+
+;; ---------------------------------------------------------------- vouchers
 [#Form: Voucher]
-    Add : Button : WAC Send Voucher
+    Add : Button : WAC Voucher Btn
 
 [#Form: Invoice]
-    Add : Button : WAC Send Voucher
+    Add : Button : WAC Voucher Btn
 
-[Button: WAC Send Voucher]
-    Key     : Alt + W
-    Title   : "WhatsApp"
-    Action  : Browse URL : @@WACVoucherURL
+[Button: WAC Voucher Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Call : WACSendVoucher
 
-;; ---------- Ledger statement (Display > Account Books > Ledger)
+[Function: WACSendVoucher]
+    00 : SET  : vWACDoc : "doc=voucher&id=" + $$String:$MasterId + "&num=" + $$WACEnc:$VoucherNumber + "&vtype=" + $$WACEnc:$VoucherTypeName
+    10 : CALL : WACAskSend
+
+;; ---------------------------------------------------------------- ledgers & outstanding
+[Function: WACSendLedger]
+    Parameter : pLedger : String
+    Parameter : pDoc    : String
+    00 : SET  : vWACDoc : "doc=" + ##pDoc + "&ledger=" + $$WACEnc:##pLedger + "&lid=" + $$String:($MasterId:Ledger:##pLedger) + "&from=" + $$WACEnc:($$String:##SVFromDate) + "&tdate=" + $$WACEnc:($$String:##SVToDate)
+    10 : CALL : WACAskSend
+
 [#Form: Ledger Vouchers]
-    Add : Button : WAC Send Ledger, WAC Send Reminder
+    Add : Button : WAC LV Statement, WAC LV Reminder
 
-[Button: WAC Send Ledger]
-    Key     : Alt + W
-    Title   : "WhatsApp Statement"
-    Action  : Browse URL : @@WACLedgerURL
+[Button: WAC LV Statement]
+    Key    : Alt + W
+    Title  : "WA Statement"
+    Action : Call : WACSendLedger : ##LedgerName : "ledger"
 
-[Button: WAC Send Reminder]
-    Key     : Alt + R
-    Title   : "WhatsApp Reminder"
-    Action  : Browse URL : @@WACReminderURL
+[Button: WAC LV Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : ##LedgerName : "reminder"
 
-;; ---------- Outstanding reports
 [#Form: Ledger Outstandings]
-    Add : Button : WAC Send Reminder
+    Add : Button : WAC LV Statement, WAC LV Reminder
 
-[#Form: Bills Receivable]
-    Add : Button : WAC Open Outstanding
+[#Form: Ledger]
+    Add : Button : WAC LM Statement, WAC LM Reminder
+
+[Button: WAC LM Statement]
+    Key    : Alt + W
+    Title  : "WA Statement"
+    Action : Call : WACSendLedger : $Name : "ledger"
+
+[Button: WAC LM Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : $Name : "reminder"
 
 [#Form: Group Outstandings]
-    Add : Button : WAC Open Outstanding
+    Add : Button : WAC GO Reminder
 
-[Button: WAC Open Outstanding]
-    Key     : Alt + W
-    Title   : "WhatsApp Reminders"
-    Action  : Browse URL : @@WACOutstURL
+[Button: WAC GO Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : $Name : "reminder"
 
-;; ---------- Ledger master: open chat with the party
-[#Form: Ledger]
-    Add : Button : WAC Open Chat
+[#Form: Bills Receivable]
+    Add : Button : WAC BR Reminder
 
-[Button: WAC Open Chat]
-    Key     : Alt + W
-    Title   : "WhatsApp Chat"
-    Action  : Browse URL : @@WACChatURL
+[Button: WAC BR Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : $Parent : "reminder"
 
-;; ---------- Balance Sheet / Profit & Loss
+;; ---------------------------------------------------------------- Balance Sheet / P&L
 [#Form: Balance Sheet]
-    Add : Button : WAC Send BalSheet
+    Add : Button : WAC BS Btn
 
-[Button: WAC Send BalSheet]
-    Key     : Alt + W
-    Title   : "WhatsApp"
-    Action  : Browse URL : @@WACBalSheetURL
+[Button: WAC BS Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Modify Variables : WAC BS Form
 
 [#Form: Profit and Loss]
-    Add : Button : WAC Send PL
+    Add : Button : WAC PL Btn
 
-[Button: WAC Send PL]
-    Key     : Alt + W
-    Title   : "WhatsApp"
-    Action  : Browse URL : @@WACProfitURL
+[Button: WAC PL Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Modify Variables : WAC PL Form
 
-;; ---------- Gateway of Tally menu items
+[Report: WAC BS Form]
+    Form  : WAC BS Form
+    Title : "Send Balance Sheet on WhatsApp"
+
+[Form: WAC BS Form]
+    Part  : WAC Recipient Part
+    Width : 70% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACSendReport : "balance-sheet"
+
+[Report: WAC PL Form]
+    Form  : WAC PL Form
+    Title : "Send Profit & Loss on WhatsApp"
+
+[Form: WAC PL Form]
+    Part  : WAC Recipient Part
+    Width : 70% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACSendReport : "profit-loss"
+
+[Part: WAC Recipient Part]
+    Lines : WAC RL Help, WAC RL Party, WAC RL Phone
+
+[Line: WAC RL Help]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Choose a party, or type a WhatsApp number (with country code, e.g. 919876543210)."
+
+[Line: WAC RL Party]
+    Fields : Medium Prompt, WAC F Party
+    Local  : Field : Medium Prompt : Info : "Party:"
+
+[Line: WAC RL Phone]
+    Fields : Medium Prompt, WAC F Phone
+    Local  : Field : Medium Prompt : Info : "or Number:"
+
+[Field: WAC Info Field]
+    Use   : Name Field
+    Skip  : Yes
+    Style : Normal
+    Width : 65% Page
+
+[Field: WAC F Party]
+    Use      : Name Field
+    Table    : WAC Contact Coll, Not Applicable
+    Show Table : Always
+    Set As   : ""
+    Modifies : vWACParty
+    Width    : 40% Page
+
+[Field: WAC F Phone]
+    Use      : Name Field
+    Set As   : ""
+    Modifies : vWACPhone
+    Width    : 20% Page
+
+[Function: WACSendReport]
+    Parameter : pDoc : String
+    Variable  : vR   : String
+    00 : SET : vR : $$WACCall:("send?doc=" + ##pDoc + "&to=" + $$WACEnc:##vWACParty + "&phone=" + $$WACEnc:##vWACPhone + "&from=" + $$WACEnc:($$String:##SVFromDate) + "&tdate=" + $$WACEnc:($$String:##SVToDate))
+    10 : MSG BOX : "WhatsApp" : ##vR
+
+;; ---------------------------------------------------------------- Gateway of Tally > WhatsApp
 [#Menu: Gateway of Tally]
-    Add : Key Item : At End : "WhatsApp Inbox"       : H : Call : WACOpenInbox
-    Add : Key Item : At End : "WhatsApp Outstanding" : J : Call : WACOpenOutstanding
+    Add : Key Item : WhatsApp : W : Display : WAC Home
 
-[Function: WACOpenInbox]
-    00 : Browse URL : @@WACInboxURL
+[Report: WAC Home]
+    Form  : WAC Home
+    Title : "WhatsApp Connector"
 
-[Function: WACOpenOutstanding]
-    00 : Browse URL : @@WACOutstURL
+[Form: WAC Home]
+    Part    : WAC Home Part
+    Width   : 80% Page
+    Buttons : WAC B Outstanding, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B SendBS, WAC B SendPL, WAC B Pair
+
+[Part: WAC Home Part]
+    Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Wallet, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Auto, WAC HL Rem, WAC HL Price, WAC HL Blank, WAC HL Help1, WAC HL Help2
+
+[Line: WAC HL Title]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "WhatsApp inside Tally"
+    Local : Field : WAC Info Field : Style  : Large Bold
+    Space Bottom : 1
+
+[Line: WAC HL WA]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "WhatsApp:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$WHATSAPP:1:WAC Status Coll
+[Line: WAC HL Number]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Number:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$NUMBER:1:WAC Status Coll
+[Line: WAC HL Wallet]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Wallet balance:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$WALLET:1:WAC Status Coll
+[Line: WAC HL Tally]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Tally company:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$TALLY:1:WAC Status Coll
+[Line: WAC HL Today]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Sent today:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$SENTTODAY:1:WAC Status Coll
+[Line: WAC HL Unread]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Unread replies:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$UNREAD:1:WAC Status Coll
+[Line: WAC HL Auto]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Auto-send invoices:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$AUTOSEND:1:WAC Status Coll
+[Line: WAC HL Rem]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Auto reminders:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$REMINDERS:1:WAC Status Coll
+[Line: WAC HL Price]
+    Fields : Medium Prompt, WAC HV
+    Local  : Field : Medium Prompt : Info   : "Pricing:"
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$PRICING:1:WAC Status Coll
+[Line: WAC HL Blank]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : " "
+[Line: WAC HL Help1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Alt+W in any voucher, ledger, Balance Sheet or P&L sends it on WhatsApp. Ctrl+Alt+W sends a payment reminder."
+[Line: WAC HL Help2]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "If WhatsApp is not linked, press L (Link WhatsApp) and enter the code on your phone."
+
+[Field: WAC HV]
+    Use   : Name Field
+    Skip  : Yes
+    Style : Normal Bold
+    Width : 50% Page
+
+[Button: WAC B Outstanding]
+    Key    : Alt + O
+    Title  : "Outstanding"
+    Action : Display : WAC Outstanding
+[Button: WAC B Messages]
+    Key    : Alt + M
+    Title  : "Messages"
+    Action : Display : WAC Messages
+[Button: WAC B Sent]
+    Key    : Alt + G
+    Title  : "Sent Log"
+    Action : Display : WAC Sent
+[Button: WAC B NewMsg]
+    Key    : Alt + N
+    Title  : "New Message"
+    Action : Modify Variables : WAC Msg Form
+[Button: WAC B RemindAll]
+    Key    : Alt + E
+    Title  : "Remind All"
+    Action : Call : WACRemindAll
+[Button: WAC B SendBS]
+    Key    : Alt + B
+    Title  : "Send Bal. Sheet"
+    Action : Modify Variables : WAC BS Form
+[Button: WAC B SendPL]
+    Key    : Alt + P
+    Title  : "Send P&L"
+    Action : Modify Variables : WAC PL Form
+[Button: WAC B Pair]
+    Key    : Alt + L
+    Title  : "Link WhatsApp"
+    Action : Modify Variables : WAC Pair Form
+
+;; ---------------------------------------------------------------- Link WhatsApp (phone-number code, no QR)
+[Report: WAC Pair Form]
+    Form  : WAC Pair Form
+    Title : "Link WhatsApp"
+
+[Form: WAC Pair Form]
+    Part  : WAC Pair Part
+    Width : 70% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACDoPair
+
+[Part: WAC Pair Part]
+    Lines : WAC PL1, WAC PL2, WAC PL3
+
+[Line: WAC PL1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Enter the WhatsApp number to use with Tally. You will get an 8-character link code."
+[Line: WAC PL2]
+    Fields : Medium Prompt, WAC F Phone
+    Local  : Field : Medium Prompt : Info : "WhatsApp number:"
+[Line: WAC PL3]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Include country code, e.g. 919876543210. Then accept (Ctrl+A)."
+
+[Function: WACDoPair]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:("pair?phone=" + $$WACEnc:##vWACPhone)
+    10 : IF : ##vWACStatus = "OK"
+    20 :   MSG BOX : ("Link code: " + ##vWACCode) : "On your phone: WhatsApp > Linked devices > Link a device > Link with phone number instead > enter this code."
+    30 : ELSE
+    40 :   MSG BOX : "Link WhatsApp" : ##vR
+    50 : END IF
+
+;; ---------------------------------------------------------------- New message
+[Report: WAC Msg Form]
+    Form  : WAC Msg Form
+    Title : "Send WhatsApp Message"
+
+[Form: WAC Msg Form]
+    Parts : WAC Recipient Part, WAC Msg Part
+    Width : 70% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACDoMessage
+
+[Part: WAC Msg Part]
+    Line : WAC ML Text
+
+[Line: WAC ML Text]
+    Fields : Medium Prompt, WAC F Text
+    Local  : Field : Medium Prompt : Info : "Message:"
+
+[Field: WAC F Text]
+    Use      : Name Field
+    Set As   : ""
+    Modifies : vWACNote
+    Width    : 55% Page
+    Max      : 500
+
+[Function: WACDoMessage]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:("reply?to=" + $$WACEnc:##vWACParty + "&phone=" + $$WACEnc:##vWACPhone + "&text=" + $$WACEnc:##vWACNote)
+    10 : MSG BOX : "WhatsApp" : ##vR
+
+;; ---------------------------------------------------------------- Remind all
+[Function: WACRemindAll]
+    Variable : vR : String
+    00 : IF : $$QueryBox:"Send payment reminders now to all parties with overdue bills (as per your reminder rules)?":Yes:No
+    10 :   SET : vR : $$WACCall:"remind-all?t=1"
+    20 :   MSG BOX : "Payment reminders" : ##vR
+    30 : END IF
+
+;; ---------------------------------------------------------------- Outstanding & reminders report
+[Report: WAC Outstanding]
+    Form  : WAC Outstanding
+    Title : "WhatsApp - Outstanding & Reminders"
+
+[Form: WAC Outstanding]
+    Parts   : WAC OS Head, WAC OS Body
+    Width   : 100% Page
+    Height  : 100% Page
+    Buttons : WAC OS Remind, WAC OS Statement, WAC B RemindAll
+
+[Part: WAC OS Head]
+    Line : WAC OS Title
+
+[Line: WAC OS Title]
+    Use    : WAC OS Row
+    Border : Thin Top Bottom
+    Local  : Field : WAC OS Party   : Set As : "Party"
+    Local  : Field : WAC OS Phone   : Set As : "WhatsApp No."
+    Local  : Field : WAC OS Bills   : Set As : "Bills"
+    Local  : Field : WAC OS Overdue : Set As : "Overdue"
+    Local  : Field : WAC OS Amount  : Set As : "Outstanding"
+    Local  : Field : WAC OS Last    : Set As : "Last Reminder"
+    Local  : Field : Default        : Style  : Normal Bold
+
+[Part: WAC OS Body]
+    Line   : WAC OS Row
+    Repeat : WAC OS Row : WAC OS Coll
+    Scroll : Vertical
+
+[Line: WAC OS Row]
+    Fields : WAC OS Party, WAC OS Phone, WAC OS Bills, WAC OS Overdue, WAC OS Amount, WAC OS Last
+
+[Field: WAC OS Party]
+    Use    : Name Field
+    Set As : $PARTY
+    Width  : 30% Page
+[Field: WAC OS Phone]
+    Use    : Name Field
+    Set As : $PHONE
+    Width  : 15% Page
+[Field: WAC OS Bills]
+    Use    : Name Field
+    Set As : $BILLS
+    Align  : Right
+    Width  : 7% Page
+[Field: WAC OS Overdue]
+    Use    : Name Field
+    Set As : $OVERDUE
+    Align  : Right
+    Width  : 11% Page
+[Field: WAC OS Amount]
+    Use    : Name Field
+    Set As : $AMOUNT
+    Align  : Right
+    Width  : 16% Page
+[Field: WAC OS Last]
+    Use    : Name Field
+    Set As : $LASTREMINDER
+    Align  : Right
+    Width  : 18% Page
+
+[Button: WAC OS Remind]
+    Key    : Alt + W
+    Title  : "Send Reminder"
+    Action : Call : WACRemindLine : $PARTY
+
+[Button: WAC OS Statement]
+    Key    : Alt + S
+    Title  : "Send Statement"
+    Action : Call : WACSendLedger : $PARTY : "ledger"
+
+[Function: WACRemindLine]
+    Parameter : pParty : String
+    00 : SET  : vWACDoc : "doc=reminder&ledger=" + $$WACEnc:##pParty
+    10 : CALL : WACAskSend
+
+;; ---------------------------------------------------------------- Messages (customer replies)
+[Report: WAC Messages]
+    Form  : WAC Messages
+    Title : "WhatsApp - Messages"
+
+[Form: WAC Messages]
+    Parts   : WAC MS Head, WAC MS Body
+    Width   : 100% Page
+    Height  : 100% Page
+    Buttons : WAC B NewMsg
+
+[Part: WAC MS Head]
+    Line : WAC MS Title
+
+[Line: WAC MS Title]
+    Use    : WAC MS Row
+    Border : Thin Top Bottom
+    Local  : Field : WAC MS Time   : Set As : "Time"
+    Local  : Field : WAC MS Party  : Set As : "Party"
+    Local  : Field : WAC MS Dir    : Set As : "In / Out"
+    Local  : Field : WAC MS Text   : Set As : "Message"
+    Local  : Field : WAC MS Status : Set As : "Status"
+    Local  : Field : Default       : Style  : Normal Bold
+
+[Part: WAC MS Body]
+    Line   : WAC MS Row
+    Repeat : WAC MS Row : WAC Msg Coll
+    Scroll : Vertical
+
+[Line: WAC MS Row]
+    Fields : WAC MS Time, WAC MS Party, WAC MS Dir, WAC MS Text, WAC MS Status
+
+[Field: WAC MS Time]
+    Use    : Name Field
+    Set As : $TIME
+    Width  : 13% Page
+[Field: WAC MS Party]
+    Use    : Name Field
+    Set As : $PARTY
+    Width  : 20% Page
+[Field: WAC MS Dir]
+    Use    : Name Field
+    Set As : $DIR
+    Width  : 9% Page
+[Field: WAC MS Text]
+    Use    : Name Field
+    Set As : $TEXT
+    Width  : 46% Page
+[Field: WAC MS Status]
+    Use    : Name Field
+    Set As : $STATUS
+    Width  : 10% Page
+
+;; ---------------------------------------------------------------- Sent log (delivery status)
+[Report: WAC Sent]
+    Form  : WAC Sent
+    Title : "WhatsApp - Sent Log"
+
+[Form: WAC Sent]
+    Parts  : WAC SL Head, WAC SL Body
+    Width  : 100% Page
+    Height : 100% Page
+
+[Part: WAC SL Head]
+    Line : WAC SL Title
+
+[Line: WAC SL Title]
+    Use    : WAC SL Row
+    Border : Thin Top Bottom
+    Local  : Field : WAC SL Time   : Set As : "Time"
+    Local  : Field : WAC SL Party  : Set As : "Party"
+    Local  : Field : WAC SL What   : Set As : "Document / Message"
+    Local  : Field : WAC SL Status : Set As : "Status"
+    Local  : Field : WAC SL Cost   : Set As : "Cost"
+    Local  : Field : Default       : Style  : Normal Bold
+
+[Part: WAC SL Body]
+    Line   : WAC SL Row
+    Repeat : WAC SL Row : WAC Sent Coll
+    Scroll : Vertical
+
+[Line: WAC SL Row]
+    Fields : WAC SL Time, WAC SL Party, WAC SL What, WAC SL Status, WAC SL Cost
+
+[Field: WAC SL Time]
+    Use    : Name Field
+    Set As : $TIME
+    Width  : 14% Page
+[Field: WAC SL Party]
+    Use    : Name Field
+    Set As : $PARTY
+    Width  : 28% Page
+[Field: WAC SL What]
+    Use    : Name Field
+    Set As : $WHAT
+    Width  : 30% Page
+[Field: WAC SL Status]
+    Use    : Name Field
+    Set As : $STATUS
+    Width  : 12% Page
+[Field: WAC SL Cost]
+    Use    : Name Field
+    Set As : $COST
+    Align  : Right
+    Width  : 12% Page

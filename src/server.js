@@ -14,6 +14,7 @@ const app = express();
 const pub = path.join(__dirname, '..', 'public');
 app.use(express.json({ limit: '8mb' }));
 app.use('/api', require('./api'));
+app.use('/tdl', require('./tdl')); // called from inside Tally by the TDL add-on
 
 // Entry points used by the Tally TDL add-on buttons (Alt+W)
 app.get('/tally/send', (req, res) => res.sendFile(path.join(pub, 'send.html')));
@@ -23,7 +24,7 @@ app.get('/tally/outstanding', (req, res) => res.redirect('/#send?tab=outstanding
 // Download the TDL add-on pre-configured with this connector's address
 app.get('/download/tdl', (req, res) => {
   const tdl = fs.readFileSync(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector.tdl'), 'utf8')
-    .replace('"http://localhost:3500"', `"http://localhost:${config.port}"`);
+    .replace(/localhost:3500/g, `localhost:${config.port}`);
   settings.setRaw('tdlDownloaded', 'true');
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tdl"');

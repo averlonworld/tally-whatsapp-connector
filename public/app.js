@@ -270,7 +270,16 @@ function renderWACard() {
   } else if (s.status === 'qr') {
     el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill warn">Waiting for scan</span></div>
       <div class="qr-box"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on your phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b></li><li>Tap <b>Linked devices → Link a device</b></li><li>Point your phone at this code</li></ol></div>
-      <p class="hint">Works with WhatsApp and WhatsApp Business. Your phone does not need to stay online after linking.</p>`;
+      <p class="hint">Works with WhatsApp and WhatsApp Business. Your phone does not need to stay online after linking.
+      <a href="#" id="pairLink">Link with phone number instead</a> (also available inside Tally: Gateway → WhatsApp → Link WhatsApp).</p>`;
+    $('#pairLink').onclick = async (e) => {
+      e.preventDefault();
+      const phone = await promptBox('Link with phone number', 'Your WhatsApp number with country code', '91', '919876543210');
+      if (!phone) return;
+      try { const r = await api('/wa/pair', { method: 'POST', body: { phone } });
+        modal({ title: 'Your link code', body: `<div style="text-align:center;font-size:34px;font-weight:800;letter-spacing:4px;margin:10px 0">${esc(r.code)}</div><p class="mut" style="text-align:center">On your phone: WhatsApp → Linked devices → Link a device → <b>Link with phone number instead</b> → enter this code.</p>` });
+      } catch (err) { toast(err.message, 'err'); }
+    };
   } else {
     el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
       <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Check your internet. Retrying…' : 'Preparing QR code…'}</span></div>`;
@@ -281,10 +290,12 @@ function showTdlHelp() {
     <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code></li>
     <li>In TallyPrime press <b>F1 (Help) → TDLs & Add-ons</b></li><li>Choose <b>Manage Local TDLs</b>, set <b>Load TDL files on startup = Yes</b></li>
     <li>In <b>List of TDL files</b>, enter the full path of the file and press Enter, then save</li></ol>
-    <div class="card" style="background:var(--brand-l);border:0"><b>Where you'll find the WhatsApp button</b><ul style="margin:6px 0 0;padding-left:18px;line-height:1.8">
-    <li>Any voucher (Sales, Purchase Order, Receipt…) → <b>Alt+W</b></li><li>Ledger statement & Ledger outstandings → <b>Alt+W</b> (statement) / <b>Alt+R</b> (reminder)</li>
-    <li>Balance Sheet & Profit and Loss → <b>Alt+W</b></li><li>Gateway of Tally → <b>WhatsApp Inbox</b> and <b>WhatsApp Outstanding</b></li></ul></div>
-    <p class="hint">Keep this connector running on the same computer as Tally.</p>`, onClose: () => page === 'home' && pageHome() });
+    <div class="card" style="background:var(--brand-l);border:0"><b>Everything works inside Tally, with no browser</b><ul style="margin:6px 0 0;padding-left:18px;line-height:1.8">
+    <li>Any voucher (Sales, Purchase Order, Receipt…) → <b>Alt+W</b>: Tally asks "Send … to … ?" and confirms when sent</li>
+    <li>Ledger statement, Ledger master, Ledger Outstandings → <b>Alt+W</b> statement · <b>Ctrl+Alt+W</b> payment reminder</li>
+    <li>Group Outstandings / Bills Receivable → <b>Ctrl+Alt+W</b> reminder · Balance Sheet / P&L → <b>Alt+W</b></li>
+    <li>Gateway of Tally → <b>W: WhatsApp</b>: status & wallet, Link WhatsApp (code, no QR), Outstanding & reminders, Messages, Sent log, New message</li></ul></div>
+    <p class="hint">Keep this connector running in the background on the same computer as Tally.</p>`, onClose: () => page === 'home' && pageHome() });
 }
 
 /* ---------- Send from Tally ---------- */
@@ -537,7 +548,7 @@ function appendMsg(m) {
   if (day !== lastDay) { lastDay = day; const isToday = day === new Date().toDateString(); box.insertAdjacentHTML('beforeend', `<div class="day"><span>${isToday ? 'Today' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`); }
   const div = document.createElement('div'); div.className = 'bub ' + (m.direction === 'out' ? 'out' : ''); div.dataset.mid = m.id;
   div.innerHTML = `${m.kind === 'document' ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(m.file_name)}</b><div class="mut" style="font-size:11px">${esc(docLabel(m.doc_type))}</div></div></div>` : ''}${m.kind === 'image' ? '📷 ' : ''}${waFmt(m.body)}
-    <div class="meta">${m.direction === 'out' && m.sender ? esc(m.sender) + ' · ' : ''}${m.direction === 'out' && !m.sent_by && m.meta ? '⚡ auto · ' : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
+    <div class="meta">${m.direction === 'out' && m.sender ? esc(m.sender) + ' · ' : ''}${m.direction === 'out' && !m.sent_by && m.meta ? (m.meta.includes('"source":"tally"') ? 'from Tally · ' : '⚡ auto · ') : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
   box.appendChild(div); box.scrollTop = box.scrollHeight;
 }
 async function openConv(id) {
@@ -630,7 +641,7 @@ async function pageHistory() {
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
         <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
         <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
-        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td><td class="amt">${inr(r.cost)}</td>
+        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td><td class="amt">${inr(r.cost)}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : empty('history', 'Nothing here yet', 'Messages and documents you send will be listed with live delivery status.');
     $$('[data-chat]').forEach((b) => (b.onclick = () => { ib.current = Number(b.dataset.chat); ib.status = 'all'; location.hash = 'inbox'; }));

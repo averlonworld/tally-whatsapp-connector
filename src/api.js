@@ -24,6 +24,7 @@ r.get('/me', (req, res) => res.json(db.prepare('SELECT id,name,email,role FROM u
 
 // ---- WhatsApp session ----
 r.get('/wa/state', (req, res) => res.json(wa.getState()));
+r.post('/wa/pair', auth.requireAdmin, wrap(async (req, res) => res.json({ code: await wa.pair(req.body.phone) })));
 r.post('/wa/logout', auth.requireAdmin, wrap(async (req, res) => { await wa.logout(); setTimeout(() => wa.start(), 1000); res.json({ ok: true }); }));
 
 // ---- Tally ----
@@ -124,7 +125,7 @@ r.get('/history', (req, res) => {
   if (status) { where.push('m.status=?'); args.push(status); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ?)'); args.push(...Array(4).fill(`%${q}%`)); }
   res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_ref, m.file_name, m.status, m.cost, m.created_at, m.meta IS NOT NULL can_resend,
-    m.conversation_id, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
+    m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
 });

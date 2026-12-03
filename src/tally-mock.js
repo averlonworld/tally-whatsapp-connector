@@ -51,5 +51,6 @@ vouchers.push(
   { date: '2026-12-02', number: 'INV-103', type: 'Sales', party: 'Patel Hardware', narration: '', reference: '',
     items: [{ name: 'MCB 32A', qty: '40 Nos', rate: '250/Nos', amount: 10000 }], taxes: [{ name: 'CGST @9%', amount: 900 }, { name: 'SGST @9%', amount: 900 }], total: 11800 },
 );
-ledgers.forEach((l) => { l.primaryGroup = l.group; });
+ledgers.forEach((l, i) => { l.primaryGroup = l.group; l.id = String(101 + i); });
+vouchers.forEach((v, i) => { v.id = String(5001 + i); });
 module.exports = { bills, ledgers, vouchers, ledgerStatement, balanceSheet, profitLoss };

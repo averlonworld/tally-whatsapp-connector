@@ -103,6 +103,24 @@ async function getVoucher(number, type) {
   return v ? mapVoucher(v) : null;
 }
 
+/** Lookups by Tally MasterID (sent by the TDL add-on: numeric, so no URL-encoding problems) */
+async function getVoucherById(id) {
+  if (config.tally.mock) return mock.vouchers.find((v) => String(v.id) === String(id)) || null;
+  const r = await post(collectionRequest('WAVoucherId', 'Voucher',
+    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
+    `$MasterID = ${Number(id)}`));
+  const v = findList(r, 'VOUCHER')[0];
+  return v ? mapVoucher(v) : null;
+}
+async function getLedgerById(id) {
+  if (config.tally.mock) return mock.ledgers.find((l) => String(l.id) === String(id)) || null;
+  const r = await post(collectionRequest('WALedgerId', 'Ledger',
+    'MasterID,Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance',
+    `$MasterID = ${Number(id)}`, {}, 'PrimaryGrp : $_PrimaryGroup'));
+  const l = findList(r, 'LEDGER')[0];
+  return l ? mapLedger(l) : null;
+}
+
 async function getVouchers({ type, from, to, party } = {}) {
   if (config.tally.mock) {
     return mock.vouchers.filter((v) => (!type || v.type === type) && (!party || v.party === party)
@@ -218,4 +236,4 @@ async function ping() {
   }
 }
 
-module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };

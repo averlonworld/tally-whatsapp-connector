@@ -99,6 +99,18 @@ async function start() {
   });
 }
 
+/** Link with phone number instead of QR: returns an 8-character code to enter on the phone */
+async function pair(phone) {
+  const num = String(phone || '').replace(/[^0-9]/g, '');
+  if (num.length < 11) throw new Error('Enter the WhatsApp number with country code, e.g. 919876543210');
+  if (state.status === 'connected') throw new Error('WhatsApp is already linked');
+  if (DEMO) return 'DEMO-CODE';
+  for (let i = 0; i < 20 && state.status !== 'qr'; i++) await new Promise((r) => setTimeout(r, 500));
+  if (state.status !== 'qr' || !sock?.requestPairingCode) throw new Error('WhatsApp is not ready yet. Check the internet connection and try again.');
+  const code = await sock.requestPairingCode(num);
+  return String(code).replace(/-/g, '').match(/.{1,4}/g).join('-');
+}
+
 async function logout() {
   if (DEMO) return;
   try { await sock?.logout(); } catch { /* ignore */ }
@@ -152,4 +164,4 @@ async function send(opts) {
   }
 }
 
-module.exports = { start, logout, send, getState: () => state, isConnected: () => state.status === 'connected' };
+module.exports = { start, logout, pair, send, getState: () => state, isConnected: () => state.status === 'connected' };
