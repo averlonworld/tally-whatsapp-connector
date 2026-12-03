@@ -22,11 +22,11 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 | **Save a Sales invoice or a Receipt** | Tally asks right away: *"Saved. Send Sales No. INV-101 to Sharma Traders (9198…) on WhatsApp now?"* Yes sends the PDF with a payment link and UPI QR (for receipts, a payment confirmation). Turn off in **F12 Settings**. |
 | Are in **any voucher**, or on a voucher in the **Day Book** | **Alt+W** sends that voucher (invoice, sales/purchase order, receipt, credit/debit note…) |
 | Look at a **Ledger statement** (Display → Account Books → Ledger) or a **Ledger master** | **Alt+W** sends the statement for the period on screen, **Ctrl+Alt+W** sends a payment reminder with pending bills |
-| Chase payments | **Gateway of Tally → W: WhatsApp → Alt+O Receivables**: all debtors with Dr balance and their Mobile No., straight from Tally. **Alt+W** reminds the selected party, **Alt+S** sends a statement, **Alt+E** reminds everyone overdue by your bill-wise rules |
+| Chase payments | **Gateway of Tally → W: WhatsApp → F4 Receivables**: all debtors with Dr balance and their Mobile No., straight from Tally. **Alt+W** reminds the selected party, **Alt+S** sends a statement, **F7** reminds everyone overdue by your bill-wise rules |
 | Clean up master data | **Alt+U Parties without Mobile No.** lists debtors and creditors who can't receive WhatsApp yet |
-| Send reports to your CA, partner or bank | **Alt+B / Alt+P** opens a Tally form to pick a party (list of ledgers with Mobile No.) or type a number |
-| Talk to a customer | **Alt+N New Message**; **Alt+M Messages** shows replies and what you sent |
-| Check what went out | **Alt+G Sent Log**: Sending… / Sent / Delivered / Read / **FAILED (with the reason)**, cost, and source (from Tally / automatic / dashboard) |
+| Send reports to your CA, partner or bank | **Alt+B / F8** opens a Tally form to pick a party (list of ledgers with Mobile No.) or type a number |
+| Talk to a customer | **Alt+N New Message**; **F5 Messages** shows replies and what you sent |
+| Check what went out | **F6 Sent Log**: Sending… / Sent / Delivered / Read / **FAILED (with the reason)**, cost, and source (from Tally / automatic / dashboard) |
 | Set up | **Alt+L Link WhatsApp**: enter your number and get a code to type into WhatsApp. No QR, no browser. The WhatsApp screen also shows linked number, wallet, Tally company, sent today, new replies, queue, failures, last send and automation status. |
 
 **Made for Tally users**

@@ -225,20 +225,31 @@ async function getLedgerStatement(ledger, from, to) {
   return { ledger: info || { name: ledger }, from, to, opening: info?.openingBalance || 0, rows, closing: running };
 }
 
+const isPrimary = (parent) => !parent || /^\W*Primary$/.test(parent);
+
+/**
+ * Primary groups (for BS / P&L) plus stock values. Revenue groups don't include stock, but Tally's P&L
+ * debits Opening Stock and credits Closing Stock (the Stock-in-Hand group, an asset: Dr = negative).
+ */
 async function getGroups(vars) {
-  const r = await post(collectionRequest('WAGroups', 'Group', 'Name,Parent,ClosingBalance,IsRevenue,IsDeemedPositive', '', vars));
-  return findList(r, 'GROUP').map((g) => ({
-    name: g.NAME, parent: g.PARENT || '', amount: num(g.CLOSINGBALANCE),
+  const r = await post(collectionRequest('WAGroups', 'Group', 'Name,Parent,ClosingBalance,OpeningBalance,IsRevenue,IsDeemedPositive', '', vars));
+  const all = findList(r, 'GROUP').map((g) => ({
+    name: g.NAME, parent: g.PARENT || '', amount: num(g.CLOSINGBALANCE), opening: num(g.OPENINGBALANCE),
     revenue: String(g.ISREVENUE).toLowerCase() === 'yes',
-  })).filter((g) => !g.parent || g.parent === 'Primary' || g.parent === '&#4; Primary');
+  }));
+  const stock = all.find((g) => /^stock[- ]in[- ]hand$/i.test(g.name));
+  const primary = all.filter((g) => isPrimary(g.parent));
+  primary.openingStock = stock ? -stock.opening : 0;
+  primary.closingStock = stock ? -stock.amount : 0;
+  return primary;
 }
 
 async function getBalanceSheet(asOn) {
   if (config.tally.mock) return mock.balanceSheet;
   const groups = await getGroups(asOn ? { SVTODATE: tDate(asOn) } : {});
   const bs = groups.filter((g) => !g.revenue && g.amount !== 0);
-  // current period result (income Cr positive, expenses Dr negative) appears as "Profit & Loss A/c", like in Tally
-  const pnl = groups.filter((g) => g.revenue).reduce((s, g) => s + g.amount, 0);
+  // current period result (income Cr positive, expenses Dr negative, stock adjusted) appears as "Profit & Loss A/c", like in Tally
+  const pnl = groups.filter((g) => g.revenue).reduce((s, g) => s + g.amount, 0) + groups.closingStock - groups.openingStock;
   const liabilities = bs.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount }));
   const assets = bs.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount }));
   if (Math.abs(pnl) >= 0.01) (pnl > 0 ? liabilities : assets).push({ name: 'Profit & Loss A/c', amount: Math.abs(pnl) });
@@ -250,9 +261,12 @@ async function getProfitLoss(from, to) {
   const vars = {};
   if (from) vars.SVFROMDATE = tDate(from);
   if (to) vars.SVTODATE = tDate(to);
-  const groups = (await getGroups(vars)).filter((g) => g.revenue && g.amount !== 0);
+  const all = await getGroups(vars);
+  const groups = all.filter((g) => g.revenue && g.amount !== 0);
   const income = groups.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount }));
   const expenses = groups.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount }));
+  if (Math.abs(all.openingStock) >= 0.01) expenses.unshift({ name: 'Opening Stock', amount: all.openingStock });
+  if (Math.abs(all.closingStock) >= 0.01) income.push({ name: 'Closing Stock', amount: all.closingStock });
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return { from, to, income, expenses, netProfit: sum(income) - sum(expenses) };
 }

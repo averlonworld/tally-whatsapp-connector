@@ -31,9 +31,9 @@ Load `tdl\WhatsAppConnector.tdl` (F1 → TDLs & Add-ons → Manage Local TDLs �
 | 3.3 | Press **W** | WhatsApp screen fills in: Linked, number, wallet, your company, sent today… (not "Cannot reach") |
 | 3.4 | **F12** Settings → change "Show a message after sending" to No → Ctrl+A | "Settings saved - Connected…" message. Restart Tally, open F12 again: the setting is still No. Set it back to Yes |
 | 3.5 | **Alt+H** | Shortcuts screen |
-| 3.6 | **Alt+O** Receivables | Debtors with Dr balance and Mobile No.; amounts match Tally |
+| 3.6 | **F4** Receivables | Debtors with Dr balance and Mobile No.; amounts match Tally |
 | 3.7 | On a party with Mobile No. press **Alt+W** | Question "Send a payment reminder to … (balance …) on WhatsApp …?" → Yes → "is being sent" message |
-| 3.8 | **Alt+G** Sent Log (wait ~10 s, re-open) | The reminder shows Read, cost Rs. 0.25, Note "from Tally" |
+| 3.8 | **F6** Sent Log (wait ~10 s, re-open) | The reminder shows Read, cost Rs. 0.25, Note "from Tally" |
 | 3.9 | Same party → **Alt+W** again | Warning "A payment reminder was already sent … Send again?" → No |
 | 3.10 | **Alt+U** | Parties without Mobile No. |
 | 3.11 | Display → Day Book → select a sales voucher → **Alt+W** | Question with voucher number, amount, party, number → Yes → sent |
@@ -44,7 +44,7 @@ Load `tdl\WhatsAppConnector.tdl` (F1 → TDLs & Add-ons → Manage Local TDLs �
 | 3.16 | Create a sales voucher for a party **without** Mobile No. | Saves normally, no question (tip only if switched on in F12) |
 | 3.17 | Display → Account Books → Ledger → a party → **Alt+W** / **Ctrl+Alt+W** | Statement / reminder questions with the ledger balance |
 | 3.18 | Party names with **& , ( ) /** and voucher numbers with **/** | Sent to the right party (check Sent Log / dashboard) |
-| 3.19 | **Alt+B** / **Alt+P** on WhatsApp screen → pick a party from the list → Ctrl+A | "Balance Sheet … is being sent" |
+| 3.19 | **Alt+B** / **F8** on WhatsApp screen → pick a party from the list → Ctrl+A | "Balance Sheet … is being sent" |
 | 3.20 | **Alt+N** → party + message → Ctrl+A | "Message sent" |
 | 3.21 | **Close the connector window**, press Alt+W on a voucher | Clear message "Cannot reach the WhatsApp Connector…"; Tally keeps working |
 | 3.22 | Start the connector again, open dashboard → Wallet empty? (or set pricing high) → Alt+W | "Wallet balance is … Please recharge" before any question |

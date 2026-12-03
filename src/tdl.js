@@ -218,6 +218,8 @@ r.get('/status', (req, res) => {
     LASTSEND: lastText, AUTOSEND: a.autoSend ? `On (${a.autoSendTypes.join(', ')})` : 'Off', REMINDERS: a.reminders ? `On (daily ${a.reminderHour}:00, every ${a.reminderEveryDays} days)` : 'Off',
     PRICING: `Text ${rs(wallet.costFor('text'))} / Document ${rs(wallet.costFor('document'))}`,
   });
+  // Tally is evidently running (it is asking). Recheck soon, once it is free again, instead of waiting for the 60 s timer.
+  if (!tallyState.connected) setTimeout(refreshTally, 3000);
 });
 
 r.get('/pair', async (req, res) => {
