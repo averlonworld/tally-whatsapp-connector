@@ -10,7 +10,12 @@
 ;;   Ledger master ..................... Alt+W   send statement   Ctrl+Alt+W  payment reminder
 ;;   Gateway of Tally > W: WhatsApp .... status, link WhatsApp, receivables & reminders,
 ;;                                       parties without mobile no., messages, sent log,
-;;                                       new message, Balance Sheet / P&L
+;;                                       new message, Balance Sheet / P&L,
+;;                                       F12 Settings, Alt+H Shortcuts, Alt+D Dashboard
+;;
+;;  Friendly by design: warns before sending the same document twice, stops early with
+;;  a clear reason (not linked / wallet empty / no mobile no.), shows amount & number in
+;;  the question, and all options are Yes/No switches in F12 Settings (no file editing).
 ;;
 ;;  Install: F1 (Help) > TDLs & Add-ons > Manage Local TDLs > Load TDL files on startup = Yes
 ;;           > List of TDL files: full path of this file (and optionally the Extras file).
@@ -19,13 +24,16 @@
 ;; ============================================================================
 
 ;; ---------------------------------------------------------------- settings
+;; All options are changed inside Tally: Gateway of Tally > W: WhatsApp > F12 Settings.
+;; They are remembered between Tally sessions (persistent variables below).
 [System: Formula]
-    WACBase       : "http://localhost:3500/tdl"
-    ;; Only when Tally runs on a different PC from the connector, e.g. "&key=MySecret"
-    WACKey        : ""
-    ;; Ask "Send on WhatsApp?" right after saving a Sales or Receipt voucher (Yes / No)
-    WACAskOnSave  : Yes
+    WACHost       : if $$IsEmpty:##vWACHost then "localhost" else ##vWACHost
+    WACBase       : "http://" + @@WACHost + ":" + ##vWACPort + "/tdl"
+    WACDashURL    : "http://" + @@WACHost + ":" + ##vWACPort + "/"
+    WACKey        : if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal
+    WACAskOnSave  : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName)
     WACSaveTypes  : $$IsSales:$VoucherTypeName OR $$IsReceipt:$VoucherTypeName
+    WACOpts       : "&pay=" + (if ##vWACPay then "Yes" else "No") + "&att=" + (if ##vWACAttach then "Yes" else "No")
     WACIsDr       : $$IsDr:$ClosingBalance
     WACHasMobile  : NOT $$IsEmpty:$LedgerMobile
     WACNoMobile   : $$IsEmpty:$LedgerMobile
@@ -51,8 +59,53 @@
     Type : String
 [Variable: vWACSvId]
     Type : String
+[Variable: vWACSvAmt]
+    Type : String
+
+;; ---- settings (persistent: remembered after Tally restarts)
+[Variable: vWACAskSales]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskRcpt]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACConfirm]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACShowDone]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACPay]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAttach]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACNoMobTip]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACHost]
+    Type       : String
+    Persistent : Yes
+[Variable: vWACPort]
+    Type       : String
+    Persistent : Yes
+[Variable: vWACKeyVal]
+    Type       : String
+    Persistent : Yes
 
 [System: Variable]
+    vWACAskSales : Yes
+    vWACAskRcpt  : Yes
+    vWACConfirm  : Yes
+    vWACShowDone : Yes
+    vWACPay      : Yes
+    vWACAttach   : Yes
+    vWACNoMobTip : No
+    vWACHost     : "localhost"
+    vWACPort     : "3500"
+    vWACKeyVal   : ""
+    vWACSvAmt    : ""
     vWACURL     : ""
     vWACStatus  : ""
     vWACCode    : ""
@@ -177,16 +230,44 @@
     Parameter : pLedger : String
     00 : MSG BOX : "WhatsApp" : "No mobile number for " + ##pLedger + ". Alter the ledger, fill Mobile No. (e.g. 919876543210), save, and try again."
 
-;; Confirm in Tally, then queue the send (the connector replies at once and sends in the background)
+;; Check -> (confirm) -> queue.  The connector answers instantly and sends in the background.
+;;   pQuestion : question shown before sending
+;;   pQuery    : what to send
+;;   pCheck    : duplicate / readiness check ("doc=..&ref=..")
+;;   pAsk      : Yes = always ask (used after saving a voucher)
 [Function: WACQueue]
     Parameter : pQuestion : String
     Parameter : pQuery    : String
+    Parameter : pCheck    : String
+    Parameter : pAsk      : Logical
     Variable  : vR        : String
+    Variable  : vQ        : String
+    Variable  : vDup      : Logical
 
-    00 : IF : $$QueryBox:##pQuestion:Yes:No
-    10 :   SET : vR : $$WACCall:("queue?" + ##pQuery)
-    20 :   MSG BOX : (if ##vWACStatus = "OK" then "WhatsApp" else "WhatsApp - not sent") : ##vR
-    30 : END IF
+    00 : SET : vQ   : ##pQuestion
+    10 : SET : vDup : No
+    20 : SET : vR   : $$WACCall:("check?" + ##pCheck)
+    30 : IF : NOT (##vWACStatus = "OK" OR ##vWACStatus = "SENT")
+    40 :   MSG BOX : "WhatsApp - cannot send" : ##vR
+    50 :   RETURN
+    60 : END IF
+    70 : IF : ##vWACStatus = "SENT"
+    80 :   SET : vDup : Yes
+    90 :   SET : vQ   : ##vR + "  Send again?"
+   100 : END IF
+   110 : IF : ##vWACConfirm OR ##pAsk OR ##vDup
+   120 :   IF : NOT $$QueryBox:##vQ:Yes:No
+   130 :     RETURN
+   140 :   END IF
+   150 : END IF
+   160 : SET : vR : $$WACCall:("queue?" + ##pQuery + @@WACOpts)
+   170 : IF : NOT (##vWACStatus = "OK")
+   180 :   MSG BOX : "WhatsApp - not sent" : ##vR
+   190 :   RETURN
+   200 : END IF
+   210 : IF : ##vWACShowDone
+   220 :   MSG BOX : "WhatsApp" : ##vR
+   230 : END IF
 
 ;; ---------------------------------------------------------------- vouchers
 [Function: WACSendVoucher]
@@ -201,14 +282,14 @@
     60 :   CALL : WACNoNumber : $PartyLedgerName
     70 :   RETURN
     80 : END IF
-    90 : CALL : WACQueue : ("Send " + $VoucherTypeName + " No. " + $VoucherNumber + " to " + $PartyLedgerName + " (" + ##vPh + ") on WhatsApp?") : ("doc=voucher&id=" + $$String:$MasterId + "&num=" + $$WACEnc:$VoucherNumber + "&vtype=" + $$WACEnc:$VoucherTypeName + "&party=" + $$WACEnc:$PartyLedgerName + "&phone=" + $$WACEnc:##vPh)
+    90 : CALL : WACQueue : ("Send " + $VoucherTypeName + " No. " + $VoucherNumber + " (" + $$String:$Amount + ") to " + $PartyLedgerName + " on WhatsApp " + ##vPh + "?") : ("doc=voucher&id=" + $$String:$MasterId + "&num=" + $$WACEnc:$VoucherNumber + "&vtype=" + $$WACEnc:$VoucherTypeName + "&party=" + $$WACEnc:$PartyLedgerName + "&phone=" + $$WACEnc:##vPh) : ("doc=voucher&ref=" + $$WACEnc:$VoucherNumber + "&vtype=" + $$WACEnc:$VoucherTypeName) : No
 
 [#Form: Voucher]
     Add : Button : WAC Voucher Btn
-    ;; Ask to send right after saving a Sales / Receipt voucher (turn off: WACAskOnSave : No)
-    On  : Form Accept : @@WACAskOnSave AND @@WACSaveTypes : Call : WACCapture
-    On  : Form Accept : @@WACAskOnSave AND @@WACSaveTypes : Form Accept
-    On  : Form Accept : @@WACAskOnSave AND @@WACSaveTypes : Call : WACAfterSave
+    ;; Ask to send right after saving a Sales / Receipt voucher (switch off in F12 Settings)
+    On  : Form Accept : @@WACAskOnSave : Call : WACCapture
+    On  : Form Accept : @@WACAskOnSave : Form Accept
+    On  : Form Accept : @@WACAskOnSave : Call : WACAfterSave
 
 [Button: WAC Voucher Btn]
     Key    : Alt + W
@@ -220,6 +301,7 @@
     10 : SET : vWACSvType  : $VoucherTypeName
     20 : SET : vWACSvParty : $PartyLedgerName
     30 : SET : vWACSvId    : $$String:$MasterId
+    40 : SET : vWACSvAmt   : $$String:$Amount
 
 [Function: WACAfterSave]
     Variable : vPh : String
@@ -229,10 +311,14 @@
     20 : END IF
     30 : SET : vPh : $$WACPhoneFor:##vWACSvParty
     40 : IF : $$IsEmpty:##vPh
-    50 :   RETURN
-    60 : END IF
-    70 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " to " + ##vWACSvParty + " (" + ##vPh + ") on WhatsApp now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + $$WACEnc:##vWACSvNum + "&vtype=" + $$WACEnc:##vWACSvType + "&party=" + $$WACEnc:##vWACSvParty + "&phone=" + $$WACEnc:##vPh)
-    80 : SET : vWACSvParty : ""
+    50 :   IF : ##vWACNoMobTip
+    60 :     MSG BOX : "WhatsApp tip" : ##vWACSvParty + " has no Mobile No. in the ledger, so this voucher was not offered for WhatsApp. Add it to send next time."
+    70 :   END IF
+    80 :   SET : vWACSvParty : ""
+    90 :   RETURN
+   100 : END IF
+   110 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " (" + ##vWACSvAmt + ") to " + ##vWACSvParty + " on WhatsApp " + ##vPh + " now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + $$WACEnc:##vWACSvNum + "&vtype=" + $$WACEnc:##vWACSvType + "&party=" + $$WACEnc:##vWACSvParty + "&phone=" + $$WACEnc:##vPh) : ("doc=voucher&ref=" + $$WACEnc:##vWACSvNum + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm
+   120 : SET : vWACSvParty : ""
 
 [#Form: Day Book]
     Add : Button : WAC Voucher Btn
@@ -248,7 +334,7 @@
     20 :   CALL : WACNoNumber : ##pLedger
     30 :   RETURN
     40 : END IF
-    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Send a payment reminder" else "Send the ledger statement") + " to " + ##pLedger + " (" + ##vPh + ") on WhatsApp?") : ("doc=" + ##pDoc + "&ledger=" + $$WACEnc:##pLedger + "&lid=" + $$String:($MasterId:Ledger:##pLedger) + "&party=" + $$WACEnc:##pLedger + "&phone=" + $$WACEnc:##vPh + "&from=" + $$WACEnc:($$String:##SVFromDate) + "&tdate=" + $$WACEnc:($$String:##SVToDate))
+    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Send a payment reminder" else "Send the ledger statement") + " to " + ##pLedger + " (balance " + $$String:($ClosingBalance:Ledger:##pLedger) + ") on WhatsApp " + ##vPh + "?") : ("doc=" + ##pDoc + "&ledger=" + $$WACEnc:##pLedger + "&lid=" + $$String:($MasterId:Ledger:##pLedger) + "&party=" + $$WACEnc:##pLedger + "&phone=" + $$WACEnc:##vPh + "&from=" + $$WACEnc:($$String:##SVFromDate) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##pLedger) : No
 
 [#Form: Ledger Vouchers]
     Add : Button : WAC LV Statement, WAC LV Reminder
@@ -287,7 +373,7 @@
 [Form: WAC Home]
     Part    : WAC Home Part
     Width   : 85% Page
-    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B SendBS, WAC B SendPL, WAC B Pair
+    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B SendBS, WAC B SendPL, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
 
 [Part: WAC Home Part]
     Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Wallet, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Price, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
@@ -360,7 +446,7 @@
     Local : Field : WAC Info Field : Set As : "Receivables (Alt+O) - remind parties one by one, or all overdue at once (Alt+E)."
 [Line: WAC HL Help4]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Numbers come from the ledger Mobile No. - Alt+U lists parties without one."
+    Local : Field : WAC Info Field : Set As : "Numbers come from the ledger Mobile No. - Alt+U lists parties without one.   F12 = Settings,  Alt+H = all shortcuts."
 
 [Field: WAC Info Field]
     Use   : Name Field
@@ -409,6 +495,244 @@
     Key    : Alt + L
     Title  : "Link WhatsApp"
     Action : Modify Variables : WAC Pair Form
+
+[Button: WAC B Settings]
+    Key    : F12
+    Title  : "Settings"
+    Action : Modify Variables : WAC Settings
+[Button: WAC B Help]
+    Key    : Alt + H
+    Title  : "Shortcuts"
+    Action : Display : WAC Help
+[Button: WAC B Dash]
+    Key    : Alt + D
+    Title  : "Dashboard"
+    Action : Browse URL : @@WACDashURL
+
+;; ---------------------------------------------------------------- Settings (F12) - Tally-style Yes/No options
+[Report: WAC Settings]
+    Form  : WAC Settings
+    Title : "WhatsApp Settings"
+
+[Form: WAC Settings]
+    Part  : WAC Set Part
+    Width : 75% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACTestConn
+
+[Part: WAC Set Part]
+    Lines : WAC SH1, WAC S1, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+
+[Line: WAC SH1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "When sending"
+    Local : Field : WAC Info Field : Style  : Normal Bold
+[Line: WAC S1]
+    Fields : WAC Prompt, WAC SF Confirm
+    Local  : Field : WAC Prompt : Info : "Ask for confirmation before sending (No = send with one key)"
+[Line: WAC S2]
+    Fields : WAC Prompt, WAC SF Done
+    Local  : Field : WAC Prompt : Info : "Show a message after sending"
+[Line: WAC S3]
+    Fields : WAC Prompt, WAC SF Pay
+    Local  : Field : WAC Prompt : Info : "Include payment link & UPI QR on invoices and reminders"
+[Line: WAC S4]
+    Fields : WAC Prompt, WAC SF Attach
+    Local  : Field : WAC Prompt : Info : "Attach ledger statement PDF with payment reminders"
+
+[Line: WAC SH2]
+    Field        : WAC Info Field
+    Local        : Field : WAC Info Field : Set As : "After saving a voucher"
+    Local        : Field : WAC Info Field : Style  : Normal Bold
+    Space Top    : 1
+[Line: WAC S5]
+    Fields : WAC Prompt, WAC SF AskSales
+    Local  : Field : WAC Prompt : Info : "Offer to send Sales invoices on WhatsApp"
+[Line: WAC S6]
+    Fields : WAC Prompt, WAC SF AskRcpt
+    Local  : Field : WAC Prompt : Info : "Offer to send Receipt confirmations on WhatsApp"
+[Line: WAC S7]
+    Fields : WAC Prompt, WAC SF Tip
+    Local  : Field : WAC Prompt : Info : "Remind me when the party has no Mobile No."
+
+[Line: WAC SH3]
+    Field     : WAC Info Field
+    Local     : Field : WAC Info Field : Set As : "Connection to the WhatsApp Connector"
+    Local     : Field : WAC Info Field : Style  : Normal Bold
+    Space Top : 1
+[Line: WAC S8]
+    Fields : WAC Prompt, WAC SF Host
+    Local  : Field : WAC Prompt : Info : "Computer running the connector (localhost = this PC)"
+[Line: WAC S9]
+    Fields : WAC Prompt, WAC SF Port
+    Local  : Field : WAC Prompt : Info : "Port"
+[Line: WAC S10]
+    Fields : WAC Prompt, WAC SF Key
+    Local  : Field : WAC Prompt : Info : "Access key (only if the connector is on another PC)"
+[Line: WAC SH4]
+    Field     : WAC Info Field
+    Local     : Field : WAC Info Field : Set As : "Accept (Ctrl+A) to save. The connection is tested automatically."
+    Space Top : 1
+
+[Field: WAC Prompt]
+    Use   : Medium Prompt
+    Width : 55% Page
+
+[Field: WAC SF Confirm]
+    Use      : Logical Field
+    Set As   : ##vWACConfirm
+    Modifies : vWACConfirm
+[Field: WAC SF Done]
+    Use      : Logical Field
+    Set As   : ##vWACShowDone
+    Modifies : vWACShowDone
+[Field: WAC SF Pay]
+    Use      : Logical Field
+    Set As   : ##vWACPay
+    Modifies : vWACPay
+[Field: WAC SF Attach]
+    Use      : Logical Field
+    Set As   : ##vWACAttach
+    Modifies : vWACAttach
+[Field: WAC SF AskSales]
+    Use      : Logical Field
+    Set As   : ##vWACAskSales
+    Modifies : vWACAskSales
+[Field: WAC SF AskRcpt]
+    Use      : Logical Field
+    Set As   : ##vWACAskRcpt
+    Modifies : vWACAskRcpt
+[Field: WAC SF Tip]
+    Use      : Logical Field
+    Set As   : ##vWACNoMobTip
+    Modifies : vWACNoMobTip
+[Field: WAC SF Host]
+    Use      : Name Field
+    Set As   : ##vWACHost
+    Modifies : vWACHost
+    Width    : 20% Page
+[Field: WAC SF Port]
+    Use      : Name Field
+    Set As   : ##vWACPort
+    Modifies : vWACPort
+    Width    : 8% Page
+[Field: WAC SF Key]
+    Use      : Name Field
+    Set As   : ##vWACKeyVal
+    Modifies : vWACKeyVal
+    Width    : 20% Page
+
+[Function: WACTestConn]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:"ping?t=1"
+    10 : MSG BOX : (if ##vWACStatus = "OK" then "Settings saved" else "Settings saved - connector not reachable") : (if ##vWACStatus = "OK" then "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + "." else ##vR)
+
+;; ---------------------------------------------------------------- Shortcuts / help (Alt+H)
+[Report: WAC Help]
+    Form  : WAC Help
+    Title : "WhatsApp - Shortcuts & Help"
+
+[Form: WAC Help]
+    Part  : WAC Help Part
+    Width : 90% Page
+
+[Part: WAC Help Part]
+    Lines : WAC HH1, WAC H01, WAC H02, WAC H03, WAC H04, WAC H05, WAC HH2, WAC H06, WAC H07, WAC H08, WAC H09, WAC H10, WAC H11, WAC H12, WAC H13, WAC HH3, WAC H14, WAC H15, WAC H16, WAC H17
+
+[Line: WAC HH1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "In your daily work"
+    Local : Field : WAC Info Field : Style  : Normal Bold
+[Line: WAC H01]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Save Sales / Receipt"
+    Local  : Field : WAC HText : Set As : "Tally offers to send it to the party on WhatsApp (change in F12 Settings)"
+[Line: WAC H02]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+W  (voucher)"
+    Local  : Field : WAC HText : Set As : "In any voucher or on a voucher in Day Book: send it with PDF and payment link"
+[Line: WAC H03]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+W  (ledger)"
+    Local  : Field : WAC HText : Set As : "In Ledger Vouchers (statement) or Ledger master: send the account statement"
+[Line: WAC H04]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Ctrl+Alt+W"
+    Local  : Field : WAC HText : Set As : "In Ledger Vouchers or Ledger master: send a payment reminder with pending bills"
+[Line: WAC H05]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Already sent?"
+    Local  : Field : WAC HText : Set As : "Tally warns you before sending the same voucher, statement or reminder again"
+
+[Line: WAC HH2]
+    Field     : WAC Info Field
+    Local     : Field : WAC Info Field : Set As : "Gateway of Tally > W: WhatsApp"
+    Local     : Field : WAC Info Field : Style  : Normal Bold
+    Space Top : 1
+[Line: WAC H06]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+O"
+    Local  : Field : WAC HText : Set As : "Receivables: Alt+W reminder, Alt+S statement for the selected party; Alt+E remind all overdue"
+[Line: WAC H07]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+U"
+    Local  : Field : WAC HText : Set As : "Parties without Mobile No. (cannot receive WhatsApp until you add it)"
+[Line: WAC H08]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+M"
+    Local  : Field : WAC HText : Set As : "Messages: customer replies and everything sent"
+[Line: WAC H09]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+G"
+    Local  : Field : WAC HText : Set As : "Sent Log: Sending / Sent / Delivered / Read / FAILED with reason"
+[Line: WAC H10]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+N"
+    Local  : Field : WAC HText : Set As : "New message to a party or any number"
+[Line: WAC H11]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+B / Alt+P"
+    Local  : Field : WAC HText : Set As : "Send Balance Sheet / Profit & Loss to your CA, partner or bank"
+[Line: WAC H12]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+L"
+    Local  : Field : WAC HText : Set As : "Link WhatsApp with a code (WhatsApp > Linked devices > Link with phone number instead)"
+[Line: WAC H13]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "F12 / Alt+D"
+    Local  : Field : WAC HText : Set As : "Settings / open the dashboard (wallet recharge, templates, team, automation)"
+
+[Line: WAC HH3]
+    Field     : WAC Info Field
+    Local     : Field : WAC Info Field : Set As : "If something does not work"
+    Local     : Field : WAC Info Field : Style  : Normal Bold
+    Space Top : 1
+[Line: WAC H14]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Cannot reach"
+    Local  : Field : WAC HText : Set As : "Start the connector on this PC (start-windows.bat) and keep its window open"
+[Line: WAC H15]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Not linked"
+    Local  : Field : WAC HText : Set As : "Gateway > W: WhatsApp > Alt+L, enter your number, type the code on your phone"
+[Line: WAC H16]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "No mobile number"
+    Local  : Field : WAC HText : Set As : "Alter the party ledger and fill Mobile No. with country code, e.g. 919876543210"
+[Line: WAC H17]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "FAILED in Sent Log"
+    Local  : Field : WAC HText : Set As : "The Note column shows why, e.g. voucher not saved, wallet empty, number not on WhatsApp"
+
+[Field: WAC HKey]
+    Use   : Name Field
+    Skip  : Yes
+    Style : Normal Bold
+    Width : 22% Page
+[Field: WAC HText]
+    Use   : Name Field
+    Skip  : Yes
+    Width : 66% Page
 
 [Function: WACRemindAll]
     Variable : vR : String

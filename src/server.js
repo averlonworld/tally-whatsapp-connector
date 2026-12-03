@@ -24,7 +24,8 @@ app.get('/tally/outstanding', (req, res) => res.redirect('/#send?tab=outstanding
 // Download the TDL add-on pre-configured with this connector's address
 app.get('/download/tdl', (req, res) => {
   const tdl = fs.readFileSync(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector.tdl'), 'utf8')
-    .replace(/localhost:3500/g, `localhost:${config.port}`);
+    .replace(/localhost:3500/g, `localhost:${config.port}`)
+    .replace(/(vWACPort\s*:\s*)"3500"/, `$1"${config.port}"`);
   settings.setRaw('tdlDownloaded', 'true');
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tdl"');

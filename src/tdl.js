@@ -167,6 +167,34 @@ r.get('/reply', async (req, res) => {
   } catch (e) { fail(res, new Error('Not sent: ' + e.message)); }
 });
 
+/**
+ * Pre-send check (local data only, never calls Tally):
+ *  ERROR -> not ready (WhatsApp not linked / no balance), MESSAGE says what to do
+ *  SENT  -> this document was already sent; MESSAGE describes when and its status
+ *  OK    -> ready, not sent before
+ */
+function ago(t) {
+  const d = ts(t); if (!d) return '';
+  const s = (Date.now() - d) / 1000;
+  if (s < 90) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
+  if (s < 86400) return `${Math.round(s / 3600)} hour(s) ago`; return `${Math.round(s / 86400)} day(s) ago (${when(t)})`;
+}
+r.get('/check', (req, res) => {
+  try {
+    const doc = String(req.query.doc || 'voucher').toLowerCase();
+    checkReady(doc === 'message' ? 'text' : 'document');
+    const ref = String(req.query.ref || '').trim();
+    if (!ref) return ok(res, '');
+    const m = db.prepare(`SELECT m.*, COALESCE(m.party, c.name) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
+      WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' ORDER BY m.id DESC LIMIT 1`).get(doc, ref);
+    const queued = db.prepare("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)").get(doc, ref, ref).n;
+    if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.' });
+    if (!m) return ok(res, '');
+    const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
+    send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.` });
+  } catch (e) { fail(res, e); }
+});
+
 /** WhatsApp number remembered by the connector for a party (when the Tally ledger has none) */
 r.get('/phone', (req, res) => {
   const p = String(req.query.party || '').trim();

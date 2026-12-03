@@ -19,7 +19,7 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 
 | When you… | WhatsApp in Tally |
 |---|---|
-| **Save a Sales invoice or a Receipt** | Tally asks right away: *"Saved. Send Sales No. INV-101 to Sharma Traders (9198…) on WhatsApp now?"* Yes sends the PDF with a payment link and UPI QR (for receipts, a payment confirmation). Turn off with `WACAskOnSave : No`. |
+| **Save a Sales invoice or a Receipt** | Tally asks right away: *"Saved. Send Sales No. INV-101 to Sharma Traders (9198…) on WhatsApp now?"* Yes sends the PDF with a payment link and UPI QR (for receipts, a payment confirmation). Turn off in **F12 Settings**. |
 | Are in **any voucher**, or on a voucher in the **Day Book** | **Alt+W** sends that voucher (invoice, sales/purchase order, receipt, credit/debit note…) |
 | Look at a **Ledger statement** (Display → Account Books → Ledger) or a **Ledger master** | **Alt+W** sends the statement for the period on screen, **Ctrl+Alt+W** sends a payment reminder with pending bills |
 | Chase payments | **Gateway of Tally → W: WhatsApp → Alt+O Receivables**: all debtors with Dr balance and their Mobile No., straight from Tally. **Alt+W** reminds the selected party, **Alt+S** sends a statement, **Alt+E** reminds everyone overdue by your bill-wise rules |
@@ -28,6 +28,18 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 | Talk to a customer | **Alt+N New Message**; **Alt+M Messages** shows replies and what you sent |
 | Check what went out | **Alt+G Sent Log**: Sending… / Sent / Delivered / Read / **FAILED (with the reason)**, cost, and source (from Tally / automatic / dashboard) |
 | Set up | **Alt+L Link WhatsApp**: enter your number and get a code to type into WhatsApp. No QR, no browser. The WhatsApp screen also shows linked number, wallet, Tally company, sent today, new replies, queue, failures, last send and automation status. |
+
+**Made for Tally users**
+- **F12 Settings inside Tally** (Gateway → W: WhatsApp → F12): Yes/No options in a normal Tally configuration screen, remembered after restart. No file editing:
+  - Ask for confirmation before sending (*No* = one-key sending; after saving a voucher it is then sent automatically)
+  - Show a message after sending
+  - Include payment link & UPI QR · Attach statement PDF with reminders
+  - Offer to send after saving Sales / Receipt · Tip when the party has no Mobile No.
+  - Connector computer, port and access key, with an automatic connection test when you save
+- **No accidental double sends:** *"Sales INV-101 was already sent to Sharma Traders 2 hour(s) ago - Read. Send again?"* The same applies to statements and reminders, and to anything still being sent.
+- **Problems caught before you press Yes:** WhatsApp not linked, wallet empty, connector not running, party without Mobile No. Each message says exactly what to do.
+- **The question shows what will be sent:** voucher type, number, amount, party and WhatsApp number (ledger balance for statements and reminders).
+- **Alt+H Shortcuts** screen in Tally with every key and troubleshooting tips; **Alt+D** opens the dashboard for wallet recharge, templates, team and automation.
 
 Optional **`WhatsAppConnector-Extras.tdl`** adds the same keys to more screens: sales invoice mode (Alt+W and ask-after-save), Ledger Outstandings, Group Outstandings, Bills Receivable (Ctrl+Alt+W reminder), and Balance Sheet / Profit & Loss (Alt+W). These screen names can differ between Tally releases. If Tally shows an error for this file, remove it; the main file keeps working.
 
