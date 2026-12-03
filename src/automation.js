@@ -80,7 +80,7 @@ async function runReminders({ force = false } = {}) {
   for (const o of list) {
     if (o.amount < Number(a.reminderMinAmount)) continue;
     if (o.bills.length && o.maxOverdue <= 0) continue; // nothing overdue yet
-    const last = db.prepare("SELECT created_at FROM messages WHERE doc_type='reminder' AND party=? AND status!='failed' ORDER BY id DESC LIMIT 1").get(o.party);
+    const last = db.prepare(`SELECT created_at FROM messages WHERE doc_type='reminder' AND party=? AND status!='failed' AND ${wa.realOnly()} ORDER BY id DESC LIMIT 1`).get(o.party);
     if (last && (Date.now() - new Date(last.created_at.replace(' ', 'T') + 'Z').getTime()) < Number(a.reminderEveryDays) * 86400000) { recent++; continue; }
     try {
       await share.share({ docType: 'reminder', ledger: o.party, auto: true }, null);

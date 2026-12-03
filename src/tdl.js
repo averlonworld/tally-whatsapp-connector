@@ -186,7 +186,7 @@ r.get('/check', (req, res) => {
     const ref = String(req.query.ref || '').trim();
     if (!ref) return ok(res, '');
     const m = db.prepare(`SELECT m.*, COALESCE(m.party, c.name) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-      WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' ORDER BY m.id DESC LIMIT 1`).get(doc, ref);
+      WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' AND ${wa.realOnly('m.wa_id')} ORDER BY m.id DESC LIMIT 1`).get(doc, ref);
     const queued = db.prepare("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)").get(doc, ref, ref).n;
     if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.' });
     if (!m) return ok(res, '');

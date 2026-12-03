@@ -7,10 +7,20 @@ Follow these steps on the Windows PC that runs TallyPrime. Steps 1 and 2 are **r
 - TallyPrime XML port on: **F1 (Help) → Settings → Connectivity → Client/Server configuration → TallyPrime acts as: Both, Port: 9000**.
 - Node.js LTS installed (https://nodejs.org).
 
+### Test company with ready-made data (recommended)
+Instead of touching your real company, create an empty company (e.g. **WA Test Company**; Educational mode is fine), open it alone in Tally and run:
+
+```
+node scripts/import-test-data.js masters
+node scripts/import-test-data.js vouchers
+```
+
+The script refuses to run unless a company called "WA Test Company" is open. It creates GST, sales, purchase and bank ledgers; stock items; three debtors (one with `& ( )` in the name, one without Mobile No.) and a creditor; 3 Sales invoices (one numbered `TS/001/26-27`), a Sales Order, a Purchase Order, a part-payment Receipt, a Payment and a Journal, with one bill overdue. Edit the Mobile No. in `scripts/test-data/masters.xml` to your own test number first. In the dashboard set **Settings → Tally connection → Company name** to the test company.
+
 ## 1. Self-test (2 minutes, read-only)
 Double-click **`test-with-tally.bat`** (or run `npm run selftest`).
 
-It checks connection, company, ledgers and Mobile No., vouchers by number and MasterID, bill-wise bills, outstanding, ledger statement, Balance Sheet, P&L, sample PDFs and speed. Each line shows PASS / WARN / FAIL.
+It checks connection, company, ledgers and Mobile No., vouchers by number and MasterID, bill-wise bills, outstanding, ledger statement (and that each party's statement closing balance equals its Tally ledger balance), Balance Sheet, P&L, sample PDFs and speed. Each line shows PASS / WARN / FAIL.
 
 - Report: `data\selftest\report.txt`
 - Sample PDFs: `data\selftest\sample-*.pdf`. Open them and compare with the same voucher/report in Tally.
@@ -54,6 +64,10 @@ Optional: load `tdl\WhatsAppConnector-Extras.tdl` as well and check Ledger Outst
 
 ## 4. Real sending (one test number)
 Stop safe mode, run `start-windows.bat`, link your WhatsApp (**W → Alt+L**, enter the code on your phone), set **your own mobile number** in a test party ledger, and send an invoice with Alt+W. Check on the phone: PDF opens, amounts and payment QR are correct, the UPI link opens your UPI app.
+
+- Link a **different** WhatsApp number from the one in the test ledger. If you link the same phone, messages go to your "Message yourself" chat: they never show Delivered/Read, and replies typed on that phone are your own messages, so they do not appear as incoming replies.
+- Sends made in safe mode are kept in the history but do not count as "already sent" (or as recent reminders) once real WhatsApp is linked.
+- Until you fill in **Settings → Business profile**, documents show "My Business Pvt Ltd" and the placeholder UPI ID `mybusiness@upi`.
 
 ## What to send back if something fails
 - The step number and what Tally showed (a photo/screenshot is fine)

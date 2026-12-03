@@ -164,4 +164,7 @@ async function send(opts) {
   }
 }
 
-module.exports = { start, logout, pair, send, getState: () => state, isConnected: () => state.status === 'connected' };
+/** SQL condition that leaves out messages simulated in safe mode (ids start with DEMO) unless we are in safe mode */
+const realOnly = (col = 'wa_id') => (DEMO ? '1=1' : `(${col} IS NULL OR ${col} NOT LIKE 'DEMO%')`);
+
+module.exports = { start, logout, pair, send, realOnly, getState: () => state, isConnected: () => state.status === 'connected' };
