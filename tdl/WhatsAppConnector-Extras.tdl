@@ -1,0 +1,54 @@
+;; ============================================================================
+;;  Tally WhatsApp Connector - OPTIONAL extras (load AFTER WhatsAppConnector.tdl)
+;;
+;;  Adds WhatsApp keys to more Tally screens. Screen names can differ between
+;;  Tally releases: if Tally reports an error for this file, simply remove it
+;;  from the TDL list - everything in the main file keeps working.
+;;
+;;   Sales invoice (Invoice mode) ...... Alt+W   send / asks after save
+;;   Ledger Outstandings ............... Alt+W   statement   Ctrl+Alt+W  reminder
+;;   Group Outstandings ................ Ctrl+Alt+W  reminder to the selected party
+;;   Bills Receivable .................. Ctrl+Alt+W  reminder to the selected party
+;;   Balance Sheet / Profit & Loss ..... Alt+W   send the report
+;; ============================================================================
+
+[#Form: Sales Color]
+    Add : Button : WAC Voucher Btn
+    On  : Form Accept : @@WACAskOnSave : Call : WACCapture
+    On  : Form Accept : @@WACAskOnSave : Form Accept
+    On  : Form Accept : @@WACAskOnSave : Call : WACAfterSave
+
+[#Form: Ledger Outstandings]
+    Add : Button : WAC LV Statement, WAC LV Reminder
+
+[#Form: Group Outstandings]
+    Add : Button : WAC GO Reminder
+
+[Button: WAC GO Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : $Name : "reminder"
+
+[#Form: Bills Receivable]
+    Add : Button : WAC BR Reminder
+
+[Button: WAC BR Reminder]
+    Key    : Ctrl + Alt + W
+    Title  : "WA Reminder"
+    Action : Call : WACSendLedger : $Parent : "reminder"
+
+[#Form: Balance Sheet]
+    Add : Button : WAC BS Btn
+
+[Button: WAC BS Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Modify Variables : WAC BS Form
+
+[#Form: Profit and Loss]
+    Add : Button : WAC PL Btn
+
+[Button: WAC PL Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Modify Variables : WAC PL Form

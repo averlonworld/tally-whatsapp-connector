@@ -287,14 +287,15 @@ function renderWACard() {
 }
 function showTdlHelp() {
   modal({ title: 'Install the Tally add-on', wide: false, body: `<ol style="padding-left:18px;line-height:1.9;margin-top:0">
-    <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code></li>
+    <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code>.
+      Optional: <a href="/download/tdl-extras" download>WhatsAppConnector-Extras.tdl</a> adds keys to invoice mode, outstanding reports, Balance Sheet and P&L. Remove it if Tally shows an error for it.</li>
     <li>In TallyPrime press <b>F1 (Help) → TDLs & Add-ons</b></li><li>Choose <b>Manage Local TDLs</b>, set <b>Load TDL files on startup = Yes</b></li>
     <li>In <b>List of TDL files</b>, enter the full path of the file and press Enter, then save</li></ol>
     <div class="card" style="background:var(--brand-l);border:0"><b>Everything works inside Tally, with no browser</b><ul style="margin:6px 0 0;padding-left:18px;line-height:1.8">
-    <li>Any voucher (Sales, Purchase Order, Receipt…) → <b>Alt+W</b>: Tally asks "Send … to … ?" and confirms when sent</li>
-    <li>Ledger statement, Ledger master, Ledger Outstandings → <b>Alt+W</b> statement · <b>Ctrl+Alt+W</b> payment reminder</li>
-    <li>Group Outstandings / Bills Receivable → <b>Ctrl+Alt+W</b> reminder · Balance Sheet / P&L → <b>Alt+W</b></li>
-    <li>Gateway of Tally → <b>W: WhatsApp</b>: status & wallet, Link WhatsApp (code, no QR), Outstanding & reminders, Messages, Sent log, New message</li></ul></div>
+    <li><b>Save a Sales invoice or Receipt</b> → Tally asks "Send on WhatsApp to &lt;party&gt;?"</li>
+    <li>Any voucher or <b>Day Book</b> → <b>Alt+W</b> sends the selected voucher</li>
+    <li>Ledger statement & Ledger master → <b>Alt+W</b> statement · <b>Ctrl+Alt+W</b> payment reminder</li>
+    <li>Gateway of Tally → <b>W: WhatsApp</b>: status & wallet, Link WhatsApp (code, no QR), Receivables & reminders, Parties without Mobile No., Messages, Sent log, New message, Balance Sheet / P&L</li></ul></div>
     <p class="hint">Keep this connector running in the background on the same computer as Tally.</p>`, onClose: () => page === 'home' && pageHome() });
 }
 

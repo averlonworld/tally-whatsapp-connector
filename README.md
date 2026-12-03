@@ -13,24 +13,25 @@ Use **your own WhatsApp number inside Tally**. Link it once, then send invoices,
 ## What it does
 
 ### Inside Tally: no browser, no switching windows
-The TDL add-on calls the connector in the background and shows everything in Tally's own confirmation boxes, message boxes, forms and reports.
+The TDL add-on puts WhatsApp at the points in your daily Tally work where you need it. Tally asks for confirmation in its own dialog; the connector replies instantly and sends in the background, so **Tally never waits or freezes** and you keep working. Delivery status appears in the Sent Log.
 
-| Where in Tally | Key | What happens (all inside Tally) |
-|---|---|---|
-| Any voucher (Sales, Sales Order, Purchase Order, Receipt, Credit/Debit Note…) | **Alt+W** | Tally asks *"Send Sales INV-101 (Rs. 49,560) to Sharma Traders on WhatsApp (+91…)? Cost Rs. 0.25"*. On **Yes**, the PDF with payment link and UPI QR is sent, and Tally confirms *"Sent… wallet balance Rs. …"* |
-| Ledger Vouchers (statement), Ledger master, Ledger Outstandings | **Alt+W** | Send the ledger statement for the current period |
-| | **Ctrl+Alt+W** | Send a payment reminder (outstanding amount, overdue bills, payment link) |
-| Group Outstandings, Bills Receivable | **Ctrl+Alt+W** | Reminder to the selected party |
-| Balance Sheet, Profit & Loss | **Alt+W** | A Tally form opens: choose a party from the list or type a number, then accept to send |
-| **Gateway of Tally → W: WhatsApp** | | WhatsApp status, linked number, wallet balance, today's count, unread replies, automation status, plus buttons: |
-| | Alt+L | **Link WhatsApp**: enter your number and get an 8-character code to type into WhatsApp on the phone. No QR or browser needed. |
-| | Alt+O | **Outstanding & Reminders** report: party, number, bills, days overdue, amount, last reminder. **Alt+W** reminds the selected party, Alt+S sends a statement, Alt+E reminds everyone overdue. |
-| | Alt+M | **Messages**: customer replies and sent messages with delivery status |
-| | Alt+G | **Sent Log**: every document/message with status (Sent / Delivered / Read / Failed) and cost |
-| | Alt+N | **New Message**: pick a party, type a message, send |
-| | Alt+B / Alt+P | Send Balance Sheet / Profit & Loss |
+**Day-to-day workflow**
 
-Party numbers come from the **Mobile No.** in the ledger. If it's missing, Tally tells you to add it in the ledger. Messages use your templates (editable in the dashboard). If the voucher hasn't been saved yet, Tally asks you to save first.
+| When you… | WhatsApp in Tally |
+|---|---|
+| **Save a Sales invoice or a Receipt** | Tally asks right away: *"Saved. Send Sales No. INV-101 to Sharma Traders (9198…) on WhatsApp now?"* Yes sends the PDF with a payment link and UPI QR (for receipts, a payment confirmation). Turn off with `WACAskOnSave : No`. |
+| Are in **any voucher**, or on a voucher in the **Day Book** | **Alt+W** sends that voucher (invoice, sales/purchase order, receipt, credit/debit note…) |
+| Look at a **Ledger statement** (Display → Account Books → Ledger) or a **Ledger master** | **Alt+W** sends the statement for the period on screen, **Ctrl+Alt+W** sends a payment reminder with pending bills |
+| Chase payments | **Gateway of Tally → W: WhatsApp → Alt+O Receivables**: all debtors with Dr balance and their Mobile No., straight from Tally. **Alt+W** reminds the selected party, **Alt+S** sends a statement, **Alt+E** reminds everyone overdue by your bill-wise rules |
+| Clean up master data | **Alt+U Parties without Mobile No.** lists debtors and creditors who can't receive WhatsApp yet |
+| Send reports to your CA, partner or bank | **Alt+B / Alt+P** opens a Tally form to pick a party (list of ledgers with Mobile No.) or type a number |
+| Talk to a customer | **Alt+N New Message**; **Alt+M Messages** shows replies and what you sent |
+| Check what went out | **Alt+G Sent Log**: Sending… / Sent / Delivered / Read / **FAILED (with the reason)**, cost, and source (from Tally / automatic / dashboard) |
+| Set up | **Alt+L Link WhatsApp**: enter your number and get a code to type into WhatsApp. No QR, no browser. The WhatsApp screen also shows linked number, wallet, Tally company, sent today, new replies, queue, failures, last send and automation status. |
+
+Optional **`WhatsAppConnector-Extras.tdl`** adds the same keys to more screens: sales invoice mode (Alt+W and ask-after-save), Ledger Outstandings, Group Outstandings, Bills Receivable (Ctrl+Alt+W reminder), and Balance Sheet / Profit & Loss (Alt+W). These screen names can differ between Tally releases. If Tally shows an error for this file, remove it; the main file keeps working.
+
+Party numbers come from the ledger's **Mobile No.** If it's missing, Tally tells you to add it. Messages use your templates (editable in the dashboard).
 
 ### Dashboard (optional, for owners & teams)
 The browser dashboard is for setup and team work. Day-to-day sending happens in Tally.
@@ -56,7 +57,7 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 1. Install **Node.js LTS** from https://nodejs.org.
 2. Download or clone this repository and double-click **`start-windows.bat`**. It installs everything on first run and keeps the connector running in the background window. Leave that window open, or minimise it.
 3. In TallyPrime: **F1 (Help) → Settings → Connectivity → Client/Server configuration** → TallyPrime acts as **Both**, port **9000**.
-4. Load the add-on: **F1 (Help) → TDLs & Add-ons → Manage Local TDLs** → *Load TDL files on startup* = **Yes** → *List of TDL files* = full path of `tdl\WhatsAppConnector.tdl`. If you changed the port, use the copy from **Settings → Tally connection → Download add-on** in the dashboard instead.
+4. Load the add-on: **F1 (Help) → TDLs & Add-ons → Manage Local TDLs** → *Load TDL files on startup* = **Yes** → *List of TDL files* = full path of `tdl\WhatsAppConnector.tdl` (optionally also `tdl\WhatsAppConnector-Extras.tdl`, listed after it). TallyPrime 2.0 or later is recommended. If you changed the port, use the copy from **Settings → Tally connection → Download add-on** in the dashboard instead.
 5. In Tally: **Gateway of Tally → W: WhatsApp → Alt+L Link WhatsApp**. Enter your number and type the code into WhatsApp on your phone (*Linked devices → Link a device → Link with phone number instead*).
 6. One-time setup in the dashboard (http://localhost:3500, login `admin@local` / `admin123`): business name, GSTIN, UPI ID and logo, and a wallet recharge. Change the admin password under **Team**.
 7. Open any saved sales invoice in Tally and press **Alt+W**.
@@ -97,7 +98,8 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 ```
 src/
   server.js       Express + Socket.io, Tally entry points (/tally/send, /tally/chat), add-on download
-  tdl.js          Bridge for the Tally add-on: XML endpoints called from inside Tally (localhost only)
+  tdl.js          Bridge for the Tally add-on: XML endpoints called from inside Tally (localhost only).
+                  Never calls Tally while Tally is waiting; sends are queued and processed right after.
   api.js          REST API for the dashboard
   whatsapp.js     Linked-device WhatsApp session (Baileys): QR, send, receive, delivery receipts, demo mode
   tally.js        Tally XML client: vouchers, ledgers, bills, outstanding, statements, BS, P&L

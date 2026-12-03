@@ -30,6 +30,11 @@ app.get('/download/tdl', (req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tdl"');
   res.send(tdl);
 });
+app.get('/download/tdl-extras', (req, res) => {
+  res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector-Extras.tdl"');
+  res.sendFile(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector-Extras.tdl'));
+});
 app.use(express.static(pub));
 
 const server = http.createServer(app);
