@@ -76,12 +76,12 @@ async function runReminders({ force = false } = {}) {
   settings.set('lastReminderRun', today());
   const share = require('./share');
   const list = await tally.getOutstanding();
-  let sent = 0; const errors = [];
+  let sent = 0, recent = 0; const errors = [];
   for (const o of list) {
     if (o.amount < Number(a.reminderMinAmount)) continue;
     if (o.bills.length && o.maxOverdue <= 0) continue; // nothing overdue yet
     const last = db.prepare("SELECT created_at FROM messages WHERE doc_type='reminder' AND party=? AND status!='failed' ORDER BY id DESC LIMIT 1").get(o.party);
-    if (last && (Date.now() - new Date(last.created_at.replace(' ', 'T') + 'Z').getTime()) < Number(a.reminderEveryDays) * 86400000) continue;
+    if (last && (Date.now() - new Date(last.created_at.replace(' ', 'T') + 'Z').getTime()) < Number(a.reminderEveryDays) * 86400000) { recent++; continue; }
     try {
       await share.share({ docType: 'reminder', ledger: o.party, auto: true }, null);
       db.prepare('INSERT INTO reminders_log (party, amount) VALUES (?,?)').run(o.party, o.amount);
@@ -90,7 +90,7 @@ async function runReminders({ force = false } = {}) {
     } catch (e) { errors.push(`${o.party}: ${e.message}`); }
   }
   status.lastReminderRun = new Date().toISOString();
-  status.lastReminderResult = `${sent} reminder(s) sent${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
+  status.lastReminderResult = `${sent} reminder(s) sent${recent ? `, ${recent} already reminded in the last ${a.reminderEveryDays} day(s)` : ''}${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
   inbox.notify(null, 'Payment reminders', status.lastReminderResult);
   return { sent, errors };
 }

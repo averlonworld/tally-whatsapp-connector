@@ -813,10 +813,13 @@
 
 [Function: WACRemindAll]
     Variable : vR : String
-    00 : IF : $$QueryBox:"Send payment reminders now to all parties with overdue bills (as per your reminder rules)?":Yes:No
-    10 :   SET : vR : $$WACCall:"remind-all?t=1"
-    20 :   MSG BOX : "Payment reminders" : ##vR
-    30 : END IF
+    ;; $$QueryBox shows nothing when called from a function: use the QUERY BOX action and $$LastResult
+    00 : QUERY BOX : "Send payment reminders now to all parties with overdue bills (as per your reminder rules)?" : Yes : No
+    05 : IF : NOT $$LastResult
+    08 :   RETURN
+    09 : END IF
+    10 : SET : vR : $$WACCall:"remind-all?t=1"
+    20 : MSG BOX : "Payment reminders" : ##vR
 
 ;; ---------------------------------------------------------------- Receivables (native Tally data)
 [Report: WAC Receivables Rpt]
