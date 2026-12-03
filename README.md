@@ -21,7 +21,8 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 |---|---|
 | **Save a Sales invoice or a Receipt** | Tally asks right away: *"Saved. Send Sales No. INV-101 to Sharma Traders (9198…) on WhatsApp now?"* Yes sends the PDF with a payment link and UPI QR (for receipts, a payment confirmation). Turn off in **F12 Settings**. |
 | Are in **any voucher**, or on a voucher in the **Day Book** | **Alt+W** sends that voucher (invoice, sales/purchase order, receipt, credit/debit note…) |
-| Look at a **Ledger statement** (Display → Account Books → Ledger) or a **Ledger master** | **Alt+W** sends the statement for the period on screen, **Ctrl+Alt+W** sends a payment reminder with pending bills |
+| Look at a **Ledger statement** (Display → Account Books → Ledger) | **Ctrl+Alt+S** sends the statement for the period on screen, **Ctrl+Alt+W** sends a payment reminder with pending bills, **Alt+W** sends the highlighted voucher (Tally keeps Alt+W for its own GST Portal View here, so the statement uses Ctrl+Alt+S) |
+| Open a **Ledger master** (Alter → Ledger) | **Alt+W** sends the statement, **Ctrl+Alt+W** sends a payment reminder |
 | Chase payments | **Gateway of Tally → W: WhatsApp → F4 Receivables**: all debtors with Dr balance and their Mobile No., straight from Tally. **Alt+W** reminds the selected party, **Alt+S** sends a statement, **F7** reminds everyone overdue by your bill-wise rules |
 | Clean up master data | **Alt+U Parties without Mobile No.** lists debtors and creditors who can't receive WhatsApp yet |
 | Send reports to your CA, partner or bank | **Alt+B / F8** opens a Tally form to pick a party (list of ledgers with Mobile No.) or type a number |

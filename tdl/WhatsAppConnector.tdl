@@ -6,7 +6,8 @@
 ;;   SAVE A SALES INVOICE / RECEIPT .... Tally asks "Send on WhatsApp to <party>?"
 ;;   Any voucher screen ................ Alt+W   send this voucher (PDF + payment link)
 ;;   Day Book (selected voucher) ....... Alt+W   send that voucher
-;;   Ledger Vouchers (statement) ....... Alt+W   send statement   Ctrl+Alt+W  payment reminder
+;;   Ledger Vouchers (statement) ....... Ctrl+Alt+S  send statement   Ctrl+Alt+W  payment reminder
+;;                                       Alt+W   send the highlighted voucher
 ;;   Ledger master ..................... Alt+W   send statement   Ctrl+Alt+W  payment reminder
 ;;   Gateway of Tally > W: WhatsApp .... status, link WhatsApp, receivables & reminders,
 ;;                                       parties without mobile no., messages, sent log,
@@ -367,7 +368,8 @@
 [#Form: Day Book]
     Add : Button : WAC Voucher Btn
 
-;; The Day Book form has no voucher context: put Alt+W on the voucher row so it sends the highlighted voucher
+;; The Day Book form has no voucher context: put Alt+W on the voucher row so it sends the highlighted voucher.
+;; Ledger Vouchers uses the same line, so there too Alt+W sends the highlighted voucher.
 [#Line: DSP VchDetail]
     Add : Key : WAC Vch Row Key
 
@@ -392,13 +394,15 @@
     20 :   CALL : WACNoNumber : ##vL
     30 :   RETURN
     40 : END IF
-    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Send a payment reminder" else "Send the ledger statement") + " to " + ##vL + " (balance " + ($$String:($ClosingBalance:Ledger:##vL)) + ") on WhatsApp " + ##vPh + "?") : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&phone=" + ($$WACEnc:##vPh) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No
+    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Send a payment reminder" else "Send the ledger statement") + " to " + ##vL + " (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr" else " Cr") + ") on WhatsApp " + ##vPh + "?") : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&phone=" + ($$WACEnc:##vPh) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No
 
+;; Alt+W is taken here by Tally's own "GST Portal View" button (and by the voucher row key above),
+;; so the statement uses Ctrl+Alt+S
 [#Form: Ledger Vouchers]
     Add : Button : WAC LV Statement, WAC LV Reminder
 
 [Button: WAC LV Statement]
-    Key    : Alt + W
+    Key    : Ctrl + Alt + S
     Title  : "WA Statement"
     Action : Call : WACSendLedger : ##LedgerName : "ledger"
 
@@ -513,7 +517,7 @@
     Local : Field : WAC Info Field : Set As : "Where to use:  Save a Sales invoice or Receipt - Tally asks to send it.   Any voucher or Day Book - Alt+W."
 [Line: WAC HL Help2]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Ledger statement or Ledger master - Alt+W statement, Ctrl+Alt+W payment reminder."
+    Local : Field : WAC Info Field : Set As : "Ledger Vouchers - Ctrl+Alt+S statement.  Ledger master - Alt+W statement.  Both - Ctrl+Alt+W payment reminder."
 [Line: WAC HL Help3]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : "Receivables (F4) - remind parties one by one, or all overdue at once (F7)."
@@ -723,11 +727,11 @@
 [Line: WAC H02]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+W  (voucher)"
-    Local  : Field : WAC HText : Set As : "In any voucher or on a voucher in Day Book: send it with PDF and payment link"
+    Local  : Field : WAC HText : Set As : "In any voucher, or on a voucher row in Day Book / Ledger Vouchers: send it with PDF and payment link"
 [Line: WAC H03]
     Fields : WAC HKey, WAC HText
-    Local  : Field : WAC HKey  : Set As : "Alt+W  (ledger)"
-    Local  : Field : WAC HText : Set As : "In Ledger Vouchers (statement) or Ledger master: send the account statement"
+    Local  : Field : WAC HKey  : Set As : "Ctrl+Alt+S / Alt+W"
+    Local  : Field : WAC HText : Set As : "Statement: Ctrl+Alt+S in Ledger Vouchers, Alt+W in the Ledger master"
 [Line: WAC H04]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Ctrl+Alt+W"

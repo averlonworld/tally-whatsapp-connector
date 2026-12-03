@@ -42,7 +42,7 @@ Load `tdl\WhatsAppConnector.tdl` (F1 → TDLs & Add-ons → Manage Local TDLs �
 | 3.14 | Create a Receipt and save | Saves normally, then the receipt confirmation question |
 | 3.15 | Create a **Payment/Journal** voucher and save | Saves normally, **no** WhatsApp question |
 | 3.16 | Create a sales voucher for a party **without** Mobile No. | Saves normally, no question (tip only if switched on in F12) |
-| 3.17 | Display → Account Books → Ledger → a party → **Alt+W** / **Ctrl+Alt+W** | Statement / reminder questions with the ledger balance |
+| 3.17 | Display → Account Books → Ledger → a party → **Ctrl+Alt+S** / **Ctrl+Alt+W**; **Alt+W** on a voucher row; Alter → Ledger → a party → **Alt+W** | Statement / reminder questions with the ledger balance (e.g. "balance 5,800.00 Dr"); Alt+W on a row asks to send that voucher |
 | 3.18 | Party names with **& , ( ) /** and voucher numbers with **/** | Sent to the right party (check Sent Log / dashboard) |
 | 3.19 | **Alt+B** / **F8** on WhatsApp screen → pick a party from the list → Ctrl+A | "Balance Sheet … is being sent" |
 | 3.20 | **Alt+N** → party + message → Ctrl+A | "Message sent" |
