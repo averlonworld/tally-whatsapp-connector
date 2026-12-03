@@ -78,6 +78,9 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 
 **Tally on a different PC from the connector?** Set `TDL_KEY=<secret>` in `.env`, change `WACBase` in the TDL to the connector PC's address (e.g. `http://192.168.1.10:3500/tdl`), and set `WACKey : "&key=<secret>"`.
 
+### Test with your Tally first (safe)
+Double-click **`test-with-tally.bat`**. It runs a read-only **self-test** against your Tally (`npm run selftest`), then starts **safe mode** (`npm run safe-test`): your real Tally data, simulated WhatsApp, so nothing reaches customers. See **[TESTING.md](TESTING.md)** for the step-by-step checklist inside Tally.
+
 ### Try it without Tally or a phone
 ```bash
 npm install

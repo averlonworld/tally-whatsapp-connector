@@ -3,6 +3,8 @@ const settings = require('./settings');
 const biz = () => settings.get('business');
 
 const inr = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+// Tally-style date: 25-Nov-2026
+const td = (d) => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? d : `${x.getDate()}-${x.toLocaleString('en-US', { month: 'short' })}-${x.getFullYear()}`; };
 const drcr = (n) => `${inr(Math.abs(n))} ${n < 0 ? 'Dr' : 'Cr'}`;
 
 function toBuffer(build) {
@@ -81,7 +83,7 @@ function footer(doc) {
 function voucherPdf(v, party, payment) {
   const titles = { 'Sales': 'TAX INVOICE', 'Purchase Order': 'PURCHASE ORDER', 'Sales Order': 'SALES ORDER', 'Purchase': 'PURCHASE VOUCHER', 'Credit Note': 'CREDIT NOTE', 'Debit Note': 'DEBIT NOTE', 'Receipt': 'RECEIPT' };
   return toBuffer((doc) => {
-    header(doc, titles[v.type] || (v.type || 'VOUCHER').toUpperCase(), `No: ${v.number}    Date: ${v.date}`);
+    header(doc, titles[v.type] || (v.type || 'VOUCHER').toUpperCase(), `No: ${v.number}    Date: ${td(v.date)}`);
     doc.font('Helvetica-Bold').fontSize(10).text(v.type?.includes('Purchase') ? 'Supplier:' : 'Bill To:');
     doc.font('Helvetica').text(v.party);
     if (party?.address) doc.text(party.address);
@@ -103,10 +105,10 @@ function voucherPdf(v, party, payment) {
 
 function ledgerPdf(st, payment, due) {
   return toBuffer((doc) => {
-    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}    Period: ${st.from || '-'} to ${st.to || '-'}`);
+    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}${st.from || st.to ? `    Period: ${td(st.from) || 'start'} to ${td(st.to) || td(new Date())}` : ''}`);
     table(doc, [{ label: 'Date', width: 60 }, { label: 'Type', width: 60 }, { label: 'Vch No', width: 55 }, { label: 'Particulars', width: 105 }, { label: 'Debit', width: 75, align: 'right' }, { label: 'Credit', width: 75, align: 'right' }, { label: 'Balance', width: 85, align: 'right' }], [
       { cells: ['', '', '', 'Opening Balance', '', '', drcr(st.opening)], bold: true },
-      ...st.rows.map((r) => [r.date, r.type, r.number, r.narration, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', drcr(r.balance)]),
+      ...st.rows.map((r) => [td(r.date), r.type, r.number, r.narration, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', drcr(r.balance)]),
       { cells: ['', '', '', 'Closing Balance', '', '', drcr(st.closing)], bold: true },
     ]);
     footerQR(doc, payment, due);
@@ -117,7 +119,7 @@ function ledgerPdf(st, payment, due) {
 function balanceSheetPdf(bs) {
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return toBuffer((doc) => {
-    header(doc, 'BALANCE SHEET', `As on ${bs.asOn || new Date().toISOString().slice(0, 10)}`);
+    header(doc, 'BALANCE SHEET', `As on ${td(bs.asOn || new Date())}`);
     doc.font('Helvetica-Bold').fontSize(11).text('Liabilities');
     table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...bs.liabilities.map((l) => [l.name, inr(l.amount)]), { cells: ['Total', inr(sum(bs.liabilities))], bold: true }]);
     doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Assets');
@@ -128,7 +130,7 @@ function balanceSheetPdf(bs) {
 function profitLossPdf(pl) {
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return toBuffer((doc) => {
-    header(doc, 'PROFIT & LOSS ACCOUNT', `Period: ${pl.from || '-'} to ${pl.to || '-'}`);
+    header(doc, 'PROFIT & LOSS ACCOUNT', `${pl.from || pl.to ? `Period: ${td(pl.from) || 'start'} to ${td(pl.to) || td(new Date())}` : `Up to ${td(new Date())}`}`);
     doc.font('Helvetica-Bold').fontSize(11).text('Income');
     table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.income.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Income', inr(sum(pl.income))], bold: true }]);
     doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Expenses');

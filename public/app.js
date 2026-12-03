@@ -250,7 +250,7 @@ async function pageHome() {
   }
   $('#recent').innerHTML = `<div class="card-h"><h3>Recent activity</h3><div class="grow"></div><a href="#history" style="font-size:13px">View all</a></div>` +
     (s.recent.length ? s.recent.map((r) => `<div class="list-item"><div class="ic" style="color:var(--brand-d)">${ic(r.doc_type ? 'file' : 'inbox')}</div><div class="grow" style="min-width:0"><div style="font-weight:600">${esc(r.party || '')}</div>
-      <div class="mut" style="font-size:12.5px">${esc(docLabel(r.doc_type))}${r.doc_ref ? ' · ' + esc(r.doc_ref) : ''} · ${ago(r.created_at)}</div></div>${statusPill(r.status)}</div>`).join('') : empty('send', 'Nothing sent yet', 'Documents you send will appear here.'));
+      <div class="mut" style="font-size:12.5px">${esc(docLabel(r.doc_type))}${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''} · ${ago(r.created_at)}</div></div>${statusPill(r.status)}</div>`).join('') : empty('send', 'Nothing sent yet', 'Documents you send will appear here.'));
   const t = await checkTally();
   $('#tallyCard').innerHTML = `<div class="card-h"><h3>Tally</h3><div class="grow"></div>${t.connected ? '<span class="pill ok">● Connected</span>' : '<span class="pill bad">● Not connected</span>'}</div>` +
     (t.connected ? `<div class="kv"><span>Company</span><b>${esc(t.company)}</b></div>${t.mock ? '<p class="hint">Running with demo data (TALLY_MOCK=true).</p>' : ''}`
@@ -641,7 +641,7 @@ async function pageHistory() {
     $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>What</th><th>Status</th><th>By</th><th class="right">Cost</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
         <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
-        <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
+        <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
         <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td><td class="amt">${inr(r.cost)}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : empty('history', 'Nothing here yet', 'Messages and documents you send will be listed with live delivery status.');

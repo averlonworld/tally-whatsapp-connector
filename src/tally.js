@@ -8,7 +8,19 @@ const mock = require('./tally-mock');
 const settings = require('./settings');
 const tcfg = () => settings.get('tally');
 
-const parser = new XMLParser({ ignoreAttributes: true, parseTagValue: false, trimValues: true });
+// Tally puts object names in attributes (<LEDGER NAME="X">) and types on every value (<AMOUNT TYPE="Amount">),
+// so attributes are parsed and then normalised: {#text, @_TYPE} -> value, @_NAME -> NAME.
+const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', parseTagValue: false, parseAttributeValue: false, trimValues: true });
+function normalise(node) {
+  if (Array.isArray(node)) return node.map(normalise);
+  if (!node || typeof node !== 'object') return node;
+  const keys = Object.keys(node);
+  if (keys.every((k) => k === '#text' || k.startsWith('@_'))) return node['#text'] !== undefined ? node['#text'] : '';
+  const out = {};
+  for (const k of keys) if (!k.startsWith('@_') && k !== '#text') out[k] = normalise(node[k]);
+  if (out.NAME === undefined && node['@_NAME'] !== undefined) out.NAME = node['@_NAME'];
+  return out;
+}
 const arr = (v) => (v === undefined || v === null ? [] : Array.isArray(v) ? v : [v]);
 const num = (v) => { const n = parseFloat(String(v ?? '').replace(/[^0-9.\-]/g, '')); return isNaN(n) ? 0 : n; };
 const esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -16,13 +28,19 @@ const tdlStr = (s) => String(s ?? '').replace(/"/g, '');
 const tDate = (d) => String(d || '').replace(/-/g, ''); // 2024-04-01 -> 20240401
 const isoDate = (t) => { t = String(t || ''); return t.length === 8 ? `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}` : t; };
 
-async function post(xml) {
+/** Raw XML exchange with Tally (also used by the self-test to save Tally's replies) */
+async function rawPost(xml) {
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 20000);
-  const res = await fetch(tcfg().url, { signal: ctrl.signal, method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
-  clearTimeout(timer);
-  if (!res.ok) throw new Error(`Tally responded ${res.status}`);
-  const text = (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
-  return parser.parse(text);
+  try {
+    const res = await fetch(tcfg().url, { signal: ctrl.signal, method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
+    if (!res.ok) throw new Error(`Tally responded ${res.status}`);
+    return (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+  } finally { clearTimeout(timer); }
+}
+async function post(xml) {
+  const text = await rawPost(xml);
+  if (/<LINEERROR>/i.test(text)) throw new Error('Tally: ' + (text.match(/<LINEERROR>([^<]*)/i)?.[1] || 'request error'));
+  return normalise(parser.parse(text));
 }
 
 function collectionRequest(id, type, fetchList, filter, extraVars = {}, compute = '') {
@@ -37,10 +55,23 @@ ${filter ? `<SYSTEM TYPE="Formulae" NAME="${id}Filter">${esc(filter)}</SYSTEM>` 
 }
 
 function findList(obj, key) {
-  // Tally wraps collections differently between versions; search recursively
+  // Normal location: ENVELOPE > BODY > DATA > COLLECTION > <KEY>.
+  // Tally also sends <DESC><CMPINFO><LEDGER>0</LEDGER>... counters - those are numbers, never records,
+  // so only object values are accepted when searching elsewhere.
+  const coll = obj?.ENVELOPE?.BODY?.DATA?.COLLECTION;
+  if (coll && typeof coll === 'object' && coll[key] !== undefined) return arr(coll[key]).filter((x) => x && typeof x === 'object');
+  return deepFind(obj, key);
+}
+function deepFind(obj, key) {
   if (!obj || typeof obj !== 'object') return [];
-  if (obj[key] !== undefined) return arr(obj[key]);
-  for (const v of Object.values(obj)) { const r = findList(v, key); if (r.length) return r; }
+  if (obj[key] !== undefined) {
+    const items = arr(obj[key]).filter((x) => x && typeof x === 'object');
+    if (items.length) return items;
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'CMPINFO') continue;
+    const r = deepFind(v, key); if (r.length) return r;
+  }
   return [];
 }
 
@@ -206,11 +237,12 @@ async function getBalanceSheet(asOn) {
   if (config.tally.mock) return mock.balanceSheet;
   const groups = await getGroups(asOn ? { SVTODATE: tDate(asOn) } : {});
   const bs = groups.filter((g) => !g.revenue && g.amount !== 0);
-  return {
-    asOn,
-    liabilities: bs.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount })),
-    assets: bs.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount })),
-  };
+  // current period result (income Cr positive, expenses Dr negative) appears as "Profit & Loss A/c", like in Tally
+  const pnl = groups.filter((g) => g.revenue).reduce((s, g) => s + g.amount, 0);
+  const liabilities = bs.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount }));
+  const assets = bs.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount }));
+  if (Math.abs(pnl) >= 0.01) (pnl > 0 ? liabilities : assets).push({ name: 'Profit & Loss A/c', amount: Math.abs(pnl) });
+  return { asOn, liabilities, assets };
 }
 
 async function getProfitLoss(from, to) {
@@ -236,4 +268,4 @@ async function ping() {
   }
 }
 
-module.exports = { ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+module.exports = { rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
