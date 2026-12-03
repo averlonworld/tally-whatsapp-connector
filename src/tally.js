@@ -90,17 +90,25 @@ function mapLedger(l) {
 }
 
 function mapVoucher(v) {
-  const items = arr(v['ALLINVENTORYENTRIES.LIST'] || v['INVENTORYENTRIES.LIST']).map((i) => ({
+  const invEntries = arr(v['ALLINVENTORYENTRIES.LIST'] || v['INVENTORYENTRIES.LIST']);
+  const items = invEntries.map((i) => ({
     name: i.STOCKITEMNAME, qty: String(i.ACTUALQTY || i.BILLEDQTY || '').trim(),
     rate: String(i.RATE || '').trim(), amount: Math.abs(num(i.AMOUNT)),
   }));
+  // The sales/purchase ledger behind each item line is already counted in the items (it is not a tax,
+  // even when it is called e.g. "Sales GST").
+  const itemLedgers = new Set(invEntries.flatMap((i) => arr(i['ACCOUNTINGALLOCATIONS.LIST']).map((a) => a.LEDGERNAME)));
   const ledgers = arr(v['ALLLEDGERENTRIES.LIST'] || v['LEDGERENTRIES.LIST']).map((l) => ({
     name: l.LEDGERNAME, amount: num(l.AMOUNT),
   }));
   const party = v.PARTYLEDGERNAME || v.PARTYNAME || '';
   const partyEntry = ledgers.find((l) => l.name === party);
-  const taxes = ledgers.filter((l) => l.name !== party && /gst|tax|cess|vat/i.test(l.name || ''))
-    .map((l) => ({ name: l.name, amount: Math.abs(l.amount) }));
+  // Item invoices: every other line (taxes, freight, round off, discount) is printed after the subtotal, signed
+  // so that subtotal + lines = total. Without items only tax ledgers are listed.
+  const sign = partyEntry ? (partyEntry.amount < 0 ? 1 : -1) : 0;
+  const isTax = (n) => /gst|tax|cess|vat/i.test(n || '') && !/^(sales|purchase)\b/i.test(n || '');
+  const taxes = ledgers.filter((l) => l.name !== party && !itemLedgers.has(l.name) && (items.length ? true : isTax(l.name)))
+    .map((l) => ({ name: l.name, amount: sign ? l.amount * sign : Math.abs(l.amount) }));
   return {
     id: v.MASTERID || '', date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
     narration: v.NARRATION || '', reference: v.REFERENCE || '',
