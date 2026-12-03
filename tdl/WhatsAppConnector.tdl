@@ -204,20 +204,16 @@
     Parameter : pStr  : String
     Returns   : String
     Variable  : vOut  : String
-    Variable  : vC    : String
-    Variable  : vI    : Number
-    Variable  : vLen  : Number
-    Variable  : vBase : Number
 
-    00 : SET : vBase : if ($$StringPart:"AB":1:1) = "A" then 1 else 0
-    10 : SET : vLen  : $$StringLength:##pStr
-    20 : SET : vI    : 0
-    30 : SET : vOut  : ""
-    40 : WHILE : ##vI < ##vLen
-    50 :   SET : vC   : $$StringPart:##pStr:(##vI + ##vBase):1
-    60 :   SET : vOut : ##vOut + (if ($$IsEmpty:##vC) OR (##vC = " ") then "%20" else if ##vC = "&" then "%26" else if ##vC = "#" then "%23" else if ##vC = "+" then "%2B" else if ##vC = "?" then "%3F" else if ##vC = "=" then "%3D" else if ##vC = "%" then "%25" else ##vC)
-    70 :   INCREMENT : vI
-    80 : END WHILE
+    ;; Never compare single characters here: TDL "=" ignores case AND punctuation ("&" = " " = "(" is True),
+    ;; which turned "Test & Sons (Pune)" into "Test   Sons  Pune ". Replace instead ("%" first).
+    00 : SET : vOut : $$StringFindAndReplace:##pStr:"%":"%25"
+    10 : SET : vOut : $$StringFindAndReplace:##vOut:"&":"%26"
+    20 : SET : vOut : $$StringFindAndReplace:##vOut:"#":"%23"
+    30 : SET : vOut : $$StringFindAndReplace:##vOut:"+":"%2B"
+    40 : SET : vOut : $$StringFindAndReplace:##vOut:"?":"%3F"
+    50 : SET : vOut : $$StringFindAndReplace:##vOut:"=":"%3D"
+    60 : SET : vOut : $$StringFindAndReplace:##vOut:" ":"%20"
     90 : RETURN : ##vOut
 
 ;; WhatsApp number for a party: ledger Mobile No., else the number remembered by the connector
@@ -266,9 +262,10 @@
     90 :   SET : vQ   : ##vR + "  Send again?"
    100 : END IF
    110 : IF : ##vWACConfirm OR ##pAsk OR ##vDup
-   120 :   IF : NOT $$QueryBox:##vQ:Yes:No
-   130 :     RETURN
-   140 :   END IF
+   120 :   QUERY BOX : ##vQ : Yes : No
+   130 :   IF : NOT $$LastResult
+   140 :     RETURN
+   145 :   END IF
    150 : END IF
    160 : SET : vR : $$WACCall:("queue?" + ##pQuery + @@WACOpts)
    170 : IF : NOT (##vWACStatus = "OK")

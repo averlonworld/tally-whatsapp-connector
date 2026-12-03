@@ -123,13 +123,14 @@ async function getLedgers() {
   return findList(r, 'LEDGER').map(mapLedger);
 }
 
-async function getLedger(name) {
+async function getLedger(name, vars = {}) {
   if (config.tally.mock) return mock.ledgers.find((l) => l.name === name) || null;
   const r = await post(collectionRequest('WALedger', 'Ledger',
     'Name,Parent,LedgerMobile,LedgerPhone,Email,PartyGSTIN,Address,ClosingBalance,OpeningBalance',
-    `$Name = "${tdlStr(name)}"`, {}, 'PrimaryGrp : $_PrimaryGroup'));
-  const l = findList(r, 'LEDGER')[0];
-  return l ? mapLedger(l) : null;
+    `$Name = "${tdlStr(name)}"`, vars, 'PrimaryGrp : $_PrimaryGroup'));
+  // TDL "=" ignores case and punctuation, so prefer the exact name among the matches
+  const all = findList(r, 'LEDGER').map(mapLedger);
+  return pickExact(all, (l) => l.name, name);
 }
 
 async function getVoucher(number, type) {
@@ -138,8 +139,8 @@ async function getVoucher(number, type) {
   const r = await post(collectionRequest('WAVoucher', 'Voucher',
     'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
     filter));
-  const v = findList(r, 'VOUCHER')[0];
-  return v ? mapVoucher(v) : null;
+  // "TS/001" and "TS-001" are equal to TDL's "=": prefer the exact number
+  return pickExact(findList(r, 'VOUCHER').map(mapVoucher), (v) => v.number, number);
 }
 
 /** Lookups by Tally MasterID (sent by the TDL add-on: numeric, so no URL-encoding problems) */
@@ -174,6 +175,12 @@ async function getVouchers({ type, from, to, party } = {}) {
   const r = await post(collectionRequest('WAVouchers', 'Voucher',
     'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Amount,AllLedgerEntries.*,LedgerEntries.*', f.join(' AND '), vars));
   return findList(r, 'VOUCHER').map(mapVoucher).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** Among loose TDL matches, prefer the exact value, then a case-insensitive one, then the first */
+function pickExact(list, key, want) {
+  const w = String(want ?? '');
+  return list.find((x) => key(x) === w) || list.find((x) => String(key(x)).toLowerCase() === w.toLowerCase()) || list[0] || null;
 }
 
 const today = () => new Date().toISOString().slice(0, 10);
@@ -212,25 +219,31 @@ async function getOutstanding() {
 
 async function getLedgerStatement(ledger, from, to) {
   if (config.tally.mock) return mock.ledgerStatement(ledger, from, to);
-  const vars = {};
-  if (from) vars.SVFROMDATE = tDate(from);
-  if (to) vars.SVTODATE = tDate(to);
-  const info = await getLedger(ledger);
-  const r = await post(collectionRequest('WALedgerVch', 'Voucher',
-    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Narration,AllLedgerEntries.*,LedgerEntries.*',
-    `$PartyLedgerName = "${tdlStr(ledger)}"`, vars));
-  let running = info?.openingBalance || 0;
-  const rows = findList(r, 'VOUCHER').map((v) => {
+  // Same source as Tally's own Ledger report: every voucher that posts to this ledger (journals too), and
+  // nothing that doesn't (Sales/Purchase Orders, optional vouchers). Selecting by PartyLedgerName counted orders
+  // as dues and missed journals. The whole history is read (from 1900) and the period is applied here, because
+  // Tally's period variables are not applied reliably to these collections.
+  const vars = { SVFROMDATE: '19000401', SVTODATE: to ? tDate(to) : '99991231' };
+  const req = collectionRequest('WALedgerVch', 'Vouchers : Ledger',
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,Narration,AllLedgerEntries.*,LedgerEntries.*', '', vars)
+    // CHILDOF is a formula: quote the name, or "No Mobile Traders" is read as the logical value No and Tally
+    // shows a modal "Bad formula" error (and stops answering until someone clicks OK).
+    .replace('<TYPE>Vouchers : Ledger</TYPE>', `<TYPE>Vouchers : Ledger</TYPE><CHILDOF>${esc(`"${tdlStr(ledger)}"`)}</CHILDOF>`);
+  const [info, r] = await Promise.all([getLedger(ledger), post(req)]);
+  const moves = findList(r, 'VOUCHER').map((v) => {
     const entries = arr(v['ALLLEDGERENTRIES.LIST'] || v['LEDGERENTRIES.LIST']);
-    const e = entries.find((x) => x.LEDGERNAME === ledger);
-    const amt = num(e?.AMOUNT); // negative = debit in Tally XML
-    running += amt;
-    return {
-      date: isoDate(v.DATE), type: v.VOUCHERTYPENAME, number: v.VOUCHERNUMBER, narration: v.NARRATION || '',
-      debit: amt < 0 ? -amt : 0, credit: amt > 0 ? amt : 0, balance: running,
-    };
-  }).sort((a, b) => a.date.localeCompare(b.date));
-  return { ledger: info || { name: ledger }, from, to, opening: info?.openingBalance || 0, rows, closing: running };
+    const amt = entries.filter((x) => x.LEDGERNAME === ledger).reduce((s, x) => s + num(x.AMOUNT), 0); // negative = debit
+    return { date: isoDate(v.DATE), type: v.VOUCHERTYPENAME, number: v.VOUCHERNUMBER, narration: v.NARRATION || '', amt };
+  }).filter((m) => !to || m.date <= to).sort((a, b) => a.date.localeCompare(b.date));
+  // Opening = the ledger's opening balance (books beginning) + everything before the period
+  let running = (info?.openingBalance || 0) + moves.filter((m) => from && m.date < from).reduce((s, m) => s + m.amt, 0);
+  const opening = running;
+  const rows = moves.filter((m) => !from || m.date >= from).map((m) => {
+    running += m.amt;
+    return { date: m.date, type: m.type, number: m.number, narration: m.narration,
+      debit: m.amt < 0 ? -m.amt : 0, credit: m.amt > 0 ? m.amt : 0, balance: running };
+  });
+  return { ledger: info || { name: ledger }, from, to, opening, rows, closing: running };
 }
 
 const isPrimary = (parent) => !parent || /^\W*Primary$/.test(parent);

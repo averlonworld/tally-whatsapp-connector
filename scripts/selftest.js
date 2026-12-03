@@ -155,6 +155,21 @@ const today = new Date().toISOString().slice(0, 10);
     }) && await tally.getLedgerStatement(partyName);
   }
 
+  // Statements drive reminder amounts: every party's statement must end on Tally's own ledger balance
+  // (catches orders counted as dues, missing journals...)
+  if (parties.length) {
+    await step('Statement = ledger balance (10 parties)', async () => {
+      const bad = [];
+      const sample = parties.filter((p) => Math.abs(p.closingBalance) >= 0.01).slice(0, 10);
+      for (const p of sample) {
+        const st = await tally.getLedgerStatement(p.name);
+        if (Math.abs(st.closing - p.closingBalance) > 1) bad.push(`${p.name}: statement ${inr(st.closing)} vs Tally ${inr(p.closingBalance)}`);
+      }
+      if (bad.length) return ['FAIL', bad.join('; ')];
+      return `${sample.length} checked, all match`;
+    });
+  }
+
   // 7. Reports
   let bs = null; let pl = null;
   bs = await step('Balance Sheet', async () => {
