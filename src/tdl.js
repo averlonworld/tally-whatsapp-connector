@@ -162,7 +162,7 @@ r.get('/reply', async (req, res) => {
     const to = String(req.query.to || req.query.party || '').trim();
     const phone = digits(req.query.phone) || (to && (db.prepare('SELECT phone FROM contacts WHERE name=? OR ledger=? ORDER BY id DESC').get(to, to)?.phone || share.savedPhone(to))) || '';
     if (!phone) throw new Error('Choose a party with a mobile number, or type a WhatsApp number.');
-    const m = await wa.send({ phone, text, userId: null, contactName: to || null, ledger: to || null, meta: { source: 'tally' } });
+    const m = await wa.send({ phone, text, userId: null, contactName: to || null, ledger: to || null, party: to || null, meta: { source: 'tally' } });
     ok(res, `Message sent to ${to || '+' + phone}. Wallet balance ${rs(m.balance)}.`);
   } catch (e) { fail(res, new Error('Not sent: ' + e.message)); }
 });
