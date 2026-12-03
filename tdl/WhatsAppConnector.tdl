@@ -38,6 +38,7 @@
     WACHasMobile  : NOT $$IsEmpty:$LedgerMobile
     WACNoMobile   : $$IsEmpty:$LedgerMobile
     WACVchIdMatch : ($$String:$MasterId) = ##vWACVchId
+    WACLEParty    : ($$IsLedOfGrp:$LedgerName:$$GroupSundryDebtors) OR $$IsLedOfGrp:$LedgerName:$$GroupSundryCreditors
     WACNow        : "&at=" + ($$WACEnc:($$String:$$MachineTime)) + "&s=" + ($$String:##vWACSeq)
 
 ;; ---------------------------------------------------------------- variables
@@ -338,6 +339,11 @@
     00 : SET : vWACSvNum   : $VoucherNumber
     10 : SET : vWACSvType  : $VoucherTypeName
     20 : SET : vWACSvParty : $PartyLedgerName
+    ;; Receipts (single entry) get PartyLedgerName only when saved, so it is still empty here: take the
+    ;; first debtor/creditor line instead (without this the receipt question never appeared)
+    22 : IF : $$IsEmpty:##vWACSvParty
+    24 :   SET : vWACSvParty : $$FilterValue:$LedgerName:AllLedgerEntries:1:WACLEParty
+    26 : END IF
     30 : SET : vWACSvId    : $$String:$MasterId
     40 : SET : vWACSvAmt   : $$String:$Amount
 
