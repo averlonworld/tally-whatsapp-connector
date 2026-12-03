@@ -44,6 +44,11 @@ io.use((socket, next) => (auth.verify(socket.handshake.auth?.token) ? next() : n
 io.on('connection', (s) => s.emit('wa-state', wa.getState()));
 inbox.setIO(io);
 
+// A dropped WhatsApp/Tally connection (e.g. a network timeout inside the WhatsApp library) must never stop the
+// connector: log it and keep running. The WhatsApp session reconnects on its own.
+process.on('unhandledRejection', (e) => console.error('Background error (connector keeps running):', e?.message || e));
+process.on('uncaughtException', (e) => console.error('Unexpected error (connector keeps running):', e?.message || e));
+
 server.listen(config.port, () => {
   console.log(`\n  Tally WhatsApp Connector is running → http://localhost:${config.port}\n`);
   console.log(`  Tally: ${config.tally.mock ? 'DEMO data mode' : settings.get('tally').url}`);
