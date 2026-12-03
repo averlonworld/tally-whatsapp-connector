@@ -42,7 +42,7 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 - **The question shows what will be sent:** voucher type, number, amount, party and WhatsApp number (ledger balance for statements and reminders).
 - **Alt+H Shortcuts** screen in Tally with every key and troubleshooting tips; **Alt+D** opens the dashboard for wallet recharge, templates, team and automation.
 
-Optional **`WhatsAppConnector-Extras.tdl`** adds the same keys to more screens: sales invoice mode (Alt+W and ask-after-save), Ledger Outstandings, Group Outstandings, Bills Receivable (Ctrl+Alt+W reminder), and Balance Sheet / Profit & Loss (Alt+W). These screen names can differ between Tally releases. If Tally shows an error for this file, remove it; the main file keeps working.
+Optional **`WhatsAppConnector-Extras.tdl`** adds the same keys to more screens: Ledger Outstandings (Ctrl+Alt+S statement, Ctrl+Alt+W reminder), Group Outstandings (Ctrl+Alt+W opens a small form to choose the party) and Balance Sheet / Profit & Loss (Alt+W). Sales invoices in Item Invoice mode are already covered by the main file. Bills Receivable has no key (TallyPrime 7 has no screen definition to extend); use F4 Receivables on the WhatsApp screen. Tested on TallyPrime 7.1; screen names can differ between Tally releases. If Tally shows an error for this file, remove it; the main file keeps working.
 
 Party numbers come from the ledger's **Mobile No.** If it's missing, Tally tells you to add it. Messages use your templates (editable in the dashboard).
 

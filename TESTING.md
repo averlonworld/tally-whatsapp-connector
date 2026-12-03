@@ -50,7 +50,7 @@ Load `tdl\WhatsAppConnector.tdl` (F1 → TDLs & Add-ons → Manage Local TDLs �
 | 3.22 | Start the connector again, open dashboard → Wallet empty? (or set pricing high) → Alt+W | "Wallet balance is … Please recharge" before any question |
 | 3.23 | Throughout | Tally never freezes or slows down when saving or pressing Alt+W |
 
-Optional: load `tdl\WhatsAppConnector-Extras.tdl` as well and check invoice mode (Alt+W, ask after save), Ledger/Group Outstandings and Bills Receivable (Ctrl+Alt+W), Balance Sheet / P&L (Alt+W). If Tally shows an error for this file, remove it.
+Optional: load `tdl\WhatsAppConnector-Extras.tdl` as well and check Ledger Outstandings (Ctrl+Alt+S / Ctrl+Alt+W, question shows the right party and balance), Group Outstandings (Ctrl+Alt+W → choose party → question), Balance Sheet / P&L (Alt+W → send form). Save a new Sales invoice: Tally must ask **once**. If Tally shows an error for this file, remove it.
 
 ## 4. Real sending (one test number)
 Stop safe mode, run `start-windows.bat`, link your WhatsApp (**W → Alt+L**, enter the code on your phone), set **your own mobile number** in a test party ledger, and send an invoice with Alt+W. Check on the phone: PDF opens, amounts and payment QR are correct, the UPI link opens your UPI app.

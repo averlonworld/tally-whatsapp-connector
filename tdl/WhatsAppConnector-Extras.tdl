@@ -4,38 +4,47 @@
 ;;  Adds WhatsApp keys to more Tally screens. Screen names can differ between
 ;;  Tally releases: if Tally reports an error for this file, simply remove it
 ;;  from the TDL list - everything in the main file keeps working.
+;;  Tested on TallyPrime 7.1.
 ;;
-;;   Sales invoice (Invoice mode) ...... Alt+W   send / asks after save
-;;   Ledger Outstandings ............... Alt+W   statement   Ctrl+Alt+W  reminder
-;;   Group Outstandings ................ Ctrl+Alt+W  reminder to the selected party
-;;   Bills Receivable .................. Ctrl+Alt+W  reminder to the selected party
+;;   Ledger Outstandings ............... Ctrl+Alt+S  statement   Ctrl+Alt+W  reminder
+;;   Group Outstandings ................ Ctrl+Alt+W  choose a party, send a reminder
 ;;   Balance Sheet / Profit & Loss ..... Alt+W   send the report
+;;
+;;  Sales invoices in Item Invoice mode need nothing here: the main file already
+;;  covers them (extending "Sales Color" as well made Tally ask twice after saving).
+;;  Bills Receivable has no WhatsApp key: TallyPrime 7 has no form of that name
+;;  to extend. Use Gateway > W: WhatsApp > F4 Receivables instead.
 ;; ============================================================================
-
-[#Form: Sales Color]
-    Add : Button : WAC Voucher Btn
-    On  : Form Accept : @@WACAskOnSave : Call : WACCapture
-    On  : Form Accept : @@WACAskOnSave : Form Accept
-    On  : Form Accept : @@WACAskOnSave : Call : WACAfterSave
 
 [#Form: Ledger Outstandings]
     Add : Button : WAC LV Statement, WAC LV Reminder
 
+;; A button on this report cannot see the highlighted row (the party came through empty),
+;; so it opens a small form to choose the party, then asks as usual.
 [#Form: Group Outstandings]
     Add : Button : WAC GO Reminder
 
 [Button: WAC GO Reminder]
     Key    : Ctrl + Alt + W
     Title  : "WA Reminder"
-    Action : Call : WACSendLedger : $Name : "reminder"
+    Action : Modify Variables : WAC Remind Form
 
-[#Form: Bills Receivable]
-    Add : Button : WAC BR Reminder
+[Report: WAC Remind Form]
+    Form  : WAC Remind Form
+    Title : "Send a payment reminder on WhatsApp"
 
-[Button: WAC BR Reminder]
-    Key    : Ctrl + Alt + W
-    Title  : "WA Reminder"
-    Action : Call : WACSendLedger : $Parent : "reminder"
+[Form: WAC Remind Form]
+    Part  : WAC Recipient Part
+    Width : 75% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACRemindPicked
+
+[Function: WACRemindPicked]
+    00 : IF : $$IsEmpty:##vWACParty
+    10 :   MSG BOX : "WhatsApp" : "Choose a party from the list to send a payment reminder."
+    20 :   RETURN
+    30 : END IF
+    40 : CALL : WACSendLedger : ##vWACParty : "reminder"
 
 [#Form: Balance Sheet]
     Add : Button : WAC BS Btn
