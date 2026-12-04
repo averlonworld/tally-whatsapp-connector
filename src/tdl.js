@@ -22,6 +22,7 @@ const share = require('./share');
 const settings = require('./settings');
 const automation = require('./automation');
 const inbox = require('./inbox');
+const companies = require('./companies');
 
 const r = express.Router();
 
@@ -51,7 +52,10 @@ r.use((req, res, next) => {
   if (local || (key && req.query.key === key)) {
     // Tally is calling us, so the add-on is installed: tick "Install the Tally add-on" on the dashboard
     if (settings.raw('tdlDownloaded') !== 'true') settings.setRaw('tdlDownloaded', 'true');
-    return next();
+    // the company the user is working in (sent by the add-on): every Tally request of this call goes to it
+    const co = String(req.query.co || '').trim();
+    companies.remember(co);
+    return tally.withCompany(co, next);
   }
   return fail(res, new Error('Access denied: the Tally add-on must run on the same computer as the connector (or set TDL_KEY).'));
 });
@@ -100,7 +104,7 @@ async function toRequest(q) {
     const name = l?.name || String(q.ledger || q.party || '').trim();
     if (!name) throw new Error('No ledger selected.');
     Object.assign(req, { ledger: name, from: tdate(q.from), to: tdate(q.tdate) });
-    if (doc === 'reminder') req.attachStatement = yes(q.att, settings.get('automation').reminderAttachStatement);
+    if (doc === 'reminder') req.attachStatement = yes(q.att, companies.automationFor(tally.currentCompany()).reminderAttachStatement);
   } else if (doc === 'balance-sheet' || doc === 'profit-loss') {
     Object.assign(req, { from: doc === 'profit-loss' ? tdate(q.from) : '', to: tdate(q.tdate) });
   } else throw new Error('Unknown document type: ' + doc);
@@ -123,7 +127,7 @@ async function worker() {
       await sleep(1500); // let Tally finish showing its message box before we read from it
       try {
         const q = JSON.parse(job.req);
-        const m = await share.share(await toRequest(q), null);
+        const m = await tally.withCompany(q.co, async () => share.share(await toRequest(q), null));
         db.prepare("UPDATE jobs SET status='sent', message_id=?, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(m.id, job.id);
       } catch (e) {
         if (e.code === 'LIMIT') { // sending limit reached: keep the job and try again later
@@ -145,7 +149,13 @@ async function worker() {
 // resume anything left from a previous run
 setTimeout(() => { db.prepare("UPDATE jobs SET status='queued' WHERE status='sending'").run(); worker(); }, 3000);
 
+/** WhatsApp switched off for the company the user is working in? (dashboard > Settings > Companies, or Tally F12) */
+function checkCompany() {
+  const co = tally.currentCompany();
+  if (!companies.isEnabled(co)) throw Object.assign(new Error(`WhatsApp is switched off for the company "${co}". Turn it on in Gateway > WhatsApp > F12 Settings, or in the dashboard > Settings > Companies.`), { code: 'OFF' });
+}
 function checkReady(kind = 'document') {
+  checkCompany();
   if (!wa.isConnected()) throw new Error('WhatsApp is not linked. Open Gateway of Tally > WhatsApp > Link WhatsApp (Alt+L).');
   const cost = wallet.costFor(kind);
   if (wallet.balance() < cost) throw new Error(`Wallet balance is ${rs(wallet.balance())}. Please recharge (dashboard > Wallet) to send.`);
@@ -156,7 +166,7 @@ function checkReady(kind = 'document') {
 r.get('/bulk-today', async (req, res) => {
   try {
     checkReady();
-    const a = settings.get('automation');
+    const a = companies.automationFor(tally.currentCompany());
     const types = req.query.types ? String(req.query.types).split(',').map((s) => s.trim()).filter(Boolean) : a.dailySendTypes;
     const date = tdate(req.query.date) || undefined;
     // Tally waits for this answer and cannot answer our questions meanwhile, so reply first and read Tally afterwards
@@ -225,7 +235,7 @@ r.get('/check', (req, res) => {
     if (!m) return ok(res, '');
     const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
     send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.` });
-  } catch (e) { fail(res, e); }
+  } catch (e) { if (e.code === 'OFF') return send(res, { STATUS: 'OFF', MESSAGE: e.message }); fail(res, e); }
 });
 
 /** WhatsApp number remembered by the connector for a party (when the Tally ledger has none) */
@@ -236,14 +246,14 @@ r.get('/phone', (req, res) => {
 });
 
 r.get('/status', (req, res) => {
-  const s = wa.getState(); const a = settings.get('automation');
+  const s = wa.getState(); const a = companies.automationFor(tally.currentCompany());
   const n = (sql) => db.prepare(sql).get().n;
   const last = db.prepare('SELECT j.*, m.status ms FROM jobs j LEFT JOIN messages m ON m.id=j.message_id ORDER BY j.id DESC LIMIT 1').get();
   const lastText = last ? `${last.label}${last.party ? ' - ' + last.party : ''}: ${last.status === 'sent' ? (STATUS[last.ms] || 'Sent') : last.status === 'failed' ? 'FAILED (' + last.error + ')' : 'Sending...'} (${when(last.created_at)})` : '-';
   ok(res, '', {
     WHATSAPP: s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
     NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', WALLET: rs(wallet.balance()),
-    TALLY: tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
+    TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
     SENTTODAY: n("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     UNREAD: n('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
     QUEUE: n("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')"),
@@ -289,7 +299,7 @@ r.get('/sent', (req, res) => {
     STATUS: j.status === 'failed' ? 'FAILED' : 'Sending...', COST: '', NOTE: j.status === 'failed' ? cut(j.error, 80) : cut(j.error || 'In queue', 60),
   }));
   const msgs = db.prepare(`SELECT m.*, COALESCE(m.party, c.name, c.phone) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-    WHERE m.direction='out' ORDER BY m.id DESC LIMIT 150`).all().map((m) => ({
+    WHERE m.direction='out' AND (? = '' OR m.company IS NULL OR m.company = ?) ORDER BY m.id DESC LIMIT 150`).all(tally.currentCompany(), tally.currentCompany()).map((m) => ({
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
     WHAT: m.doc_type ? `${LABEL[m.doc_type] || m.doc_type}${m.doc_type === 'voucher' && m.doc_ref ? ' ' + m.doc_ref : ''}` : cut(m.body, 40),
     STATUS: STATUS[m.status] || m.status, COST: rs(m.cost), NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
@@ -299,6 +309,14 @@ r.get('/sent', (req, res) => {
 });
 
 r.get('/ping', (req, res) => ok(res, 'WhatsApp Connector is running'));
+
+/** Tally F12: is WhatsApp on for this company (STATUS ON/OFF); with set=Yes/No switches it */
+r.get('/company', (req, res) => {
+  const co = tally.currentCompany();
+  if (req.query.set !== undefined && co) companies.setEnabled(co, yes(req.query.set, true));
+  const on = companies.isEnabled(co);
+  send(res, { STATUS: on ? 'ON' : 'OFF', MESSAGE: co ? `WhatsApp is ${on ? 'ON' : 'OFF'} for ${co}.` : '' });
+});
 
 module.exports = r;
 module.exports.worker = worker;

@@ -31,7 +31,7 @@
     WACHost       : if $$IsEmpty:##vWACHost then "localhost" else ##vWACHost
     WACBase       : "http://" + @@WACHost + ":" + ##vWACPort + "/tdl"
     WACDashURL    : "http://" + @@WACHost + ":" + ##vWACPort + "/"
-    WACKey        : if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal
+    WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
     WACAskOnSave  : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName)
     WACSaveTypes  : ($$IsSales:$VoucherTypeName) OR $$IsReceipt:$VoucherTypeName
     WACOpts       : "&pay=" + (if ##vWACPay then "Yes" else "No") + "&att=" + (if ##vWACAttach then "Yes" else "No")
@@ -110,6 +110,11 @@
 [Variable: vWACKeyVal]
     Type       : String
     Persistent : Yes
+;; WhatsApp on/off for the open company (kept by the connector, shown in F12) and "asked from voucher save"
+[Variable: vWACCoOn]
+    Type : Logical
+[Variable: vWACFromSave]
+    Type : Logical
 
 [System: Variable]
     vWACAskSales : Yes
@@ -131,6 +136,8 @@
     vWACSeq      : 0
     vWACURL     : ""
     vWACStatus  : ""
+    vWACCoOn    : Yes
+    vWACFromSave : No
     vWACCode    : ""
     vWACPhone   : ""
     vWACParty   : ""
@@ -268,6 +275,9 @@
     00 : SET : vQ   : ##pQuestion
     10 : SET : vDup : No
     20 : SET : vR   : $$WACCall:("check?" + ##pCheck)
+    25 : IF : ##vWACStatus = "OFF" AND ##vWACFromSave
+    26 :   RETURN
+    27 : END IF
     30 : IF : NOT (##vWACStatus = "OK" OR ##vWACStatus = "SENT")
     40 :   MSG BOX : "WhatsApp - cannot send" : ##vR
     50 :   RETURN
@@ -384,7 +394,9 @@
     80 :   SET : vWACSvParty : ""
     90 :   RETURN
    100 : END IF
+   105 : SET : vWACFromSave : Yes
    110 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " (" + ##vWACSvAmt + ") to " + ##vWACSvParty + " on WhatsApp " + ##vPh + " now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + "&phone=" + $$WACEnc:##vPh) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm
+   115 : SET : vWACFromSave : No
    120 : SET : vWACSvParty : ""
 
 [#Form: Day Book]
@@ -602,7 +614,7 @@
 [Button: WAC B Settings]
     Key    : F12
     Title  : "Settings"
-    Action : Modify Variables : WAC Settings
+    Action : Call : WACOpenSettings
 [Button: WAC B Help]
     Key    : Alt + H
     Title  : "Shortcuts"
@@ -623,13 +635,27 @@
     On    : Form Accept : Yes : Form Accept
     On    : Form Accept : Yes : Call : WACTestConn
 
-[Part: WAC Set Part]
-    Lines : WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+[Function: WACOpenSettings]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:"company?t=1"
+    10 : SET : vWACCoOn : NOT (##vWACStatus = "OFF")
+    20 : MODIFY VARIABLES : WAC Settings
 
-[Line: WAC SH1]
+[Part: WAC Set Part]
+    Lines : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+
+[Line: WAC SH0]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "When sending"
+    Local : Field : WAC Info Field : Set As : "This company: " + ##SVCurrentCompany
     Local : Field : WAC Info Field : Style  : Normal Bold
+[Line: WAC S0]
+    Fields : WAC Prompt, WAC SF CoOn
+    Local  : Field : WAC Prompt : Info : "Use WhatsApp in this company (No = the add-on stays quiet here)"
+[Line: WAC SH1]
+    Field     : WAC Info Field
+    Local     : Field : WAC Info Field : Set As : "When sending"
+    Local     : Field : WAC Info Field : Style  : Normal Bold
+    Space Top : 1
 [Line: WAC S1]
     Fields : WAC Prompt, WAC SF Confirm
     Local  : Field : WAC Prompt : Info : "Ask for confirmation before sending (No = send with one key)"
@@ -684,6 +710,10 @@
     Use   : Medium Prompt
     Width : 55% Page
 
+[Field: WAC SF CoOn]
+    Use      : Logical Field
+    Set As   : ##vWACCoOn
+    Modifies : vWACCoOn
 [Field: WAC SF Confirm]
     Use      : Logical Field
     Set As   : ##vWACConfirm
@@ -734,8 +764,12 @@
 
 [Function: WACTestConn]
     Variable : vR : String
-    00 : SET : vR : $$WACCall:"ping?t=1"
-    10 : MSG BOX : (if ##vWACStatus = "OK" then "Settings saved" else "Settings saved - connector not reachable") : (if ##vWACStatus = "OK" then "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + "." else ##vR)
+    00 : SET : vR : $$WACCall:("company?set=" + (if ##vWACCoOn then "Yes" else "No"))
+    05 : IF : ##vWACStatus = "ON" OR ##vWACStatus = "OFF"
+    08 :   MSG BOX : "Settings saved" : "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + ".  " + ##vR
+    09 :   RETURN
+    10 : END IF
+    20 : MSG BOX : "Settings saved - connector not reachable" : ##vR
 
 ;; ---------------------------------------------------------------- Shortcuts / help (Alt+H)
 [Report: WAC Help]

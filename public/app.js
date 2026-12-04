@@ -764,7 +764,7 @@ const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] 
 async function pageSettings(params) {
   const tab = params.get('tab') || 'business';
   appSettings = await api('/settings');
-  const T = [['business', 'store', 'Business profile'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
+  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
   $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
   const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
   const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
@@ -789,6 +789,37 @@ async function pageSettings(params) {
     $('#logoRm')?.addEventListener('click', () => { logo = ''; $('#logoBox').innerHTML = `${ic('plus')}<br>Upload logo`; });
     $('#bSave')?.addEventListener('click', () => { const body = { logo }; ['name', 'gstin', 'phone', 'email', 'address', 'footer', 'upiId', 'upiName', 'bankDetails'].forEach((k) => (body[k] = $('#b_' + k).value.trim())); save('business', body, 'Business profile saved'); });
     $('#bPrev')?.addEventListener('click', async () => { const v = await api('/tally/vouchers?type=Sales').catch(() => []); if (!v.length) return toast('No Sales voucher in Tally to preview', 'err'); previewPdf({ docType: 'voucher', number: v[0].number, voucherType: 'Sales' }); });
+  } else if (tab === 'companies') {
+    const d = await api('/companies');
+    const tri = (id, v) => `<select data-k="${id}" style="width:100%"><option value="" ${v === undefined || v === null || v === '' ? 'selected' : ''}>As main</option><option value="1" ${v === true ? 'selected' : ''}>On</option><option value="0" ${v === false ? 'selected' : ''}>Off</option></select>`;
+    P.innerHTML = `${ro}<div class="card"><h3>Companies in Tally</h3><p class="mut" style="margin-top:0">One WhatsApp number can serve several Tally companies. Choose where WhatsApp works; in other companies the Tally add-on stays quiet. The company's name goes on its messages and PDFs automatically. Each company can switch automation on or off for itself (<i>As main</i> = use the Automation page).</p>
+      <div class="seg" id="coMode" style="margin-bottom:14px"><button data-k="all" class="${d.mode !== 'selected' ? 'on' : ''}">All companies</button><button data-k="selected" class="${d.mode === 'selected' ? 'on' : ''}">Only ticked companies</button></div>
+      ${d.list.length ? `<div id="coTbl">${d.list.map((c) => { const a = c.profile.automation || {}; return `<div class="coRow" data-co="${esc(c.name)}" style="border:1px solid var(--bd);border-radius:10px;padding:12px 14px;margin-bottom:10px">
+        <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:10px"><input type="checkbox" class="coOn" ${c.enabled ? 'checked' : ''}> ${esc(c.name)}
+          <span class="mut" style="font-weight:400;font-size:12px">${c.open ? '● open in Tally' : 'not open now'}</span></label>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+          <div><label>Name on messages & PDFs</label><input class="coName" value="${esc(c.profile.displayName || '')}" placeholder="${esc(c.name)}"></div>
+          <div><label>GSTIN</label><input class="coGst" value="${esc(c.profile.gstin || '')}" placeholder="as Business profile"></div>
+          <div><label>UPI ID</label><input class="coUpi" value="${esc(c.profile.upiId || '')}" placeholder="as Business profile"></div>
+          <div><label>Auto-send new vouchers</label>${tri('autoSend', a.autoSend)}</div>
+          <div><label>Payment reminders</label>${tri('reminders', a.reminders)}</div>
+          <div><label>Daily send at fixed time</label>${tri('dailySend', a.dailySend)}</div>
+        </div></div>`; }).join('')}
+      </div>` : empty('book', 'No companies yet', 'Open TallyPrime with your companies loaded, then reload this page.')}
+      <div class="hint" style="margin-top:10px">Inside Tally you can also switch WhatsApp for the open company: Gateway &gt; WhatsApp &gt; F12 Settings &gt; <i>Use WhatsApp in this company</i>.</div></div>
+      ${isAdmin() && d.list.length ? `<div style="margin-top:16px"><button id="coSave">${ic('check')} Save companies</button></div>` : ''}`;
+    let mode = d.mode === 'selected' ? 'selected' : 'all';
+    const paintMode = () => $$('#coTbl .coOn').forEach((x) => { x.disabled = mode === 'all'; if (mode === 'all') x.checked = true; });
+    $$('#coMode button').forEach((b) => (b.onclick = () => { $$('#coMode button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); mode = b.dataset.k; paintMode(); }));
+    paintMode();
+    $('#coSave')?.addEventListener('click', async () => {
+      const tv = (v) => (v === '1' ? true : v === '0' ? false : null);
+      const list = $$('#coTbl .coRow').map((tr) => ({ name: tr.dataset.co, enabled: $('.coOn', tr).checked,
+        profile: { displayName: $('.coName', tr).value.trim(), gstin: $('.coGst', tr).value.trim(), upiId: $('.coUpi', tr).value.trim(),
+          automation: Object.fromEntries($$('select[data-k]', tr).map((x) => [x.dataset.k, tv(x.value)])) } }));
+      if (mode === 'selected' && !list.some((x) => x.enabled)) return toast('Tick at least one company', 'err');
+      try { await api('/companies', { method: 'PUT', body: { mode, list } }); toast('Companies saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+    });
   } else if (tab === 'templates') {
     let cur = params.get('t') || 'invoice'; const tpls = { ...appSettings.templates };
     P.innerHTML = `${ro}<div class="grid" style="grid-template-columns:240px 1fr;align-items:start"><div class="card tpl-list" style="padding:8px">${Object.entries(TPL).map(([k, [l, d]]) => `<a data-k="${k}"><div>${l}</div><div class="mut" style="font-size:11.5px">${d}</div></a>`).join('')}</div>

@@ -211,6 +211,28 @@ r.post('/automation/send-day', wrap(async (req, res) => {
   res.json({ ...out, message: bulk.summary(out) });
 }));
 r.get('/limits', (req, res) => res.json(wa.limitStatus()));
+
+// ---- Companies: which Tally companies use WhatsApp, their names on messages and their own automation ----
+r.get('/companies', wrap(async (req, res) => {
+  const companies = require('./companies');
+  let open = [];
+  try { open = await tally.getCompanies(); open.forEach(companies.remember); } catch { /* Tally offline: list the known ones */ }
+  const c = companies.cfg();
+  res.json({ mode: c.mode, list: [...new Set([...c.known, ...open])].map((name) => ({
+    name, open: open.includes(name), enabled: companies.isEnabled(name), profile: companies.profile(name),
+  })) });
+}));
+r.put('/companies', auth.requireAdmin, wrap(async (req, res) => {
+  const companies = require('./companies');
+  const c = companies.cfg();
+  const list = Array.isArray(req.body.list) ? req.body.list : [];
+  const profiles = { ...c.profiles };
+  for (const x of list) if (x.name) profiles[x.name] = { ...(profiles[x.name] || {}), ...(x.profile || {}) };
+  const known = [...new Set([...c.known, ...list.map((x) => x.name).filter(Boolean)])];
+  const mode = req.body.mode === 'selected' ? 'selected' : 'all';
+  companies.save({ ...c, mode, known, enabled: list.filter((x) => x.enabled).map((x) => x.name), profiles });
+  res.json({ ok: true });
+}));
 // a party's extra WhatsApp numbers (documents go to these as well as the ledger's Mobile No.)
 r.get('/ledger-extra', (req, res) => res.json({ ledger: req.query.ledger, phones: share.savedExtra(req.query.ledger) }));
 r.post('/ledger-extra', wrap(async (req, res) => { share.saveExtra(req.body.ledger, req.body.phones || ''); res.json({ ok: true, phones: share.savedExtra(req.body.ledger) }); }));

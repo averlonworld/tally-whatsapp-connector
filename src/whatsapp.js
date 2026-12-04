@@ -182,7 +182,7 @@ async function sendNow(opts) {
       res = await sock.sendMessage(jid, { text: opts.text });
     }
     if (opts.image) await sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
-    require('./db').prepare('UPDATE messages SET wa_id=?, status=? WHERE id=?').run(res.key.id, 'sent', msg.id);
+    require('./db').prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
     const w = wallet.debit(kind, msg.id, opts.userId);
     inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
     inbox.emit('wallet', { balance: w.balance });

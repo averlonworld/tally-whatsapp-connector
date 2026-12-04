@@ -36,6 +36,8 @@ const DEFAULTS = {
   },
   // protect the linked WhatsApp number: pause between messages and cap per hour / day (0 = no cap)
   limits: { gapSeconds: 4, perHour: 60, perDay: 250 },
+  // several Tally companies with one WhatsApp number (see companies.js)
+  companies: { mode: 'all', enabled: [], known: [], profiles: {} },
 };
 
 function get(key) {

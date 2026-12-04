@@ -12,13 +12,17 @@ const inbox = require('./inbox');
 
 const today = () => new Date().toISOString().slice(0, 10);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const keyOf = (v) => `${v.type}|${v.number}|${v.date}`;
-let lastPoll = 0;
+const keyOf = (v) => `${tally.currentCompany() ? tally.currentCompany() + '|' : ''}${v.type}|${v.number}|${v.date}`;
+const legacyKey = (v) => `${v.type}|${v.number}|${v.date}`; // before companies were tracked
+const companies = require('./companies');
+const cfgA = () => companies.automationFor(tally.currentCompany());
+const coKey = (k) => (tally.currentCompany() ? `${k}:${tally.currentCompany()}` : k);
+const lastPollAt = {};
 let busy = false;
 const status = { lastPoll: null, lastPollResult: '', lastReminderRun: null, lastReminderResult: '' };
 
 function watchedTypes() {
-  const a = settings.get('automation');
+  const a = cfgA();
   const types = new Set(a.autoSend ? a.autoSendTypes : []);
   if (a.receiptThanks) types.add('Receipt');
   return [...types];
@@ -33,12 +37,13 @@ async function baseline() {
 }
 
 async function pollVouchers({ force = false } = {}) {
-  const a = settings.get('automation');
+  const a = cfgA();
   const types = watchedTypes();
   if (!types.length) return { sent: 0, skipped: 'Automation is off' };
   if (!wa.isConnected()) return { sent: 0, skipped: 'WhatsApp not connected' };
-  if (!force && Date.now() - lastPoll < Math.max(1, a.pollMinutes) * 60000) return { sent: 0, skipped: 'Not due' };
-  lastPoll = Date.now();
+  const co = tally.currentCompany();
+  if (!force && Date.now() - (lastPollAt[co] || 0) < Math.max(1, a.pollMinutes) * 60000) return { sent: 0, skipped: 'Not due' };
+  lastPollAt[co] = Date.now();
   const share = require('./share');
   let sent = 0; const errors = [];
   for (const type of types) {
@@ -47,7 +52,7 @@ async function pollVouchers({ force = false } = {}) {
     catch (e) { errors.push(`Tally: ${e.message}`); break; }
     for (const v of vouchers) {
       const key = keyOf(v);
-      if (db.prepare('SELECT 1 FROM auto_seen WHERE key=?').get(key)) continue;
+      if (db.prepare('SELECT 1 FROM auto_seen WHERE key=? OR key=?').get(key, legacyKey(v))) continue;
       db.prepare('INSERT OR IGNORE INTO auto_seen (key) VALUES (?)').run(key);
       try {
         await share.share({ docType: 'voucher', number: v.number, voucherType: v.type, includePayment: a.includePayment, auto: true }, null);
@@ -60,20 +65,20 @@ async function pollVouchers({ force = false } = {}) {
     }
   }
   status.lastPoll = new Date().toISOString();
-  status.lastPollResult = `${sent} sent${errors.length ? `, ${errors.length} failed` : ''}`;
+  status.lastPollResult = `${co ? co + ': ' : ''}${sent} sent${errors.length ? `, ${errors.length} failed` : ''}`;
   if (sent) inbox.notify(null, 'Auto-send', `${sent} document(s) sent automatically from Tally`);
   return { sent, errors };
 }
 
 async function runReminders({ force = false } = {}) {
-  const a = settings.get('automation');
+  const a = cfgA();
   if (!force && !a.reminders) return { sent: 0, skipped: 'Reminders are off' };
   if (!wa.isConnected()) return { sent: 0, skipped: 'WhatsApp not connected' };
   if (!force) {
     if (new Date().getHours() < Number(a.reminderHour)) return { sent: 0, skipped: 'Not time yet' };
-    if (settings.raw('lastReminderRun') === JSON.stringify(today())) return { sent: 0, skipped: 'Already ran today' };
+    if (settings.raw(coKey('lastReminderRun')) === JSON.stringify(today())) return { sent: 0, skipped: 'Already ran today' };
   }
-  settings.set('lastReminderRun', today());
+  settings.set(coKey('lastReminderRun'), today());
   const share = require('./share');
   const list = await tally.getOutstanding();
   let sent = 0, recent = 0; const errors = [];
@@ -90,27 +95,27 @@ async function runReminders({ force = false } = {}) {
     } catch (e) { errors.push(`${o.party}: ${e.message}`); }
   }
   status.lastReminderRun = new Date().toISOString();
-  status.lastReminderResult = `${sent} reminder(s) sent${recent ? `, ${recent} already reminded in the last ${a.reminderEveryDays} day(s)` : ''}${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
+  status.lastReminderResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}${sent} reminder(s) sent${recent ? `, ${recent} already reminded in the last ${a.reminderEveryDays} day(s)` : ''}${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
   inbox.notify(null, 'Payment reminders', status.lastReminderResult);
   return { sent, errors };
 }
 
 /** Daily schedule: at the set time, send all of today's vouchers (chosen types) that were not sent yet */
 async function runDailySend({ force = false } = {}) {
-  const a = settings.get('automation');
+  const a = cfgA();
   if (!force && !a.dailySend) return { skipped: 'Daily send is off' };
   if (!wa.isConnected()) return { skipped: 'WhatsApp not connected' };
   if (!force) {
     const [h, m] = String(a.dailySendTime || '17:00').split(':').map(Number);
     const now = new Date();
     if (now.getHours() * 60 + now.getMinutes() < h * 60 + (m || 0)) return { skipped: 'Not time yet' };
-    if (settings.raw('lastDailySend') === JSON.stringify(today())) return { skipped: 'Already ran today' };
+    if (settings.raw(coKey('lastDailySend')) === JSON.stringify(today())) return { skipped: 'Already ran today' };
   }
-  settings.set('lastDailySend', today());
+  settings.set(coKey('lastDailySend'), today());
   const bulk = require('./bulk');
   const r = await bulk.queueDay({ types: a.dailySendTypes || [], pay: a.includePayment });
   status.lastDailySend = new Date().toISOString();
-  status.lastDailySendResult = bulk.summary(r);
+  status.lastDailySendResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}${bulk.summary(r)}`;
   inbox.notify(null, 'Daily send', status.lastDailySendResult);
   return r;
 }
@@ -119,7 +124,16 @@ function start() {
   setInterval(async () => {
     if (busy) return;
     busy = true;
-    try { await pollVouchers(); await runReminders(); await runDailySend(); } catch (e) { console.error('automation:', e.message); }
+    try {
+      // every company open in Tally where WhatsApp is on, each with its own automation settings
+      let open = [];
+      try { open = (await tally.getCompanies()).filter((c) => companies.isEnabled(c)); open.forEach(companies.remember); } catch { /* Tally offline */ }
+      for (const co of open.length ? open : ['']) {
+        await tally.withCompany(co, async () => {
+          try { await pollVouchers(); await runReminders(); await runDailySend(); } catch (e) { console.error(`automation ${co}:`, e.message); }
+        });
+      }
+    } catch (e) { console.error('automation:', e.message); }
     busy = false;
   }, 60000);
 }

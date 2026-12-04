@@ -1,6 +1,6 @@
 const PDFDocument = require('pdfkit');
 const settings = require('./settings');
-const biz = () => settings.get('business');
+const biz = () => require('./companies').business(require('./tally').currentCompany()); // per-company name, GSTIN, UPI
 
 const inr = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // Tally-style date: 25-Nov-2026

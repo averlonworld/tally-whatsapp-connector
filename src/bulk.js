@@ -24,7 +24,7 @@ async function queueDay({ date = today(), types = [], pay = true } = {}) {
   for (const v of wanted) {
     if (sent.has(v.number) || queuedNow.has(v.number)) { result.already++; continue; }
     if (!phones.get(v.party)) { result.noPhone.push(`${v.number} (${v.party})`); continue; }
-    ins.run(JSON.stringify({ doc: 'voucher', num: v.number, vtype: v.type, party: v.party, pay: pay ? 'Yes' : 'No', bulk: 'Yes' }), `${v.type} ${v.number}`, v.party);
+    ins.run(JSON.stringify({ doc: 'voucher', num: v.number, vtype: v.type, party: v.party, pay: pay ? 'Yes' : 'No', bulk: 'Yes', co: tally.currentCompany() }), `${v.type} ${v.number}`, v.party);
     result.queued++;
   }
   if (result.queued) require('./tdl').worker();

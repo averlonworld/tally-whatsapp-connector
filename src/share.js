@@ -17,7 +17,7 @@ function fill(tpl, vars) {
 
 function paymentText(payment) {
   if (!payment) return '';
-  const b = settings.get('business');
+  const b = require('./companies').business(tally.currentCompany());
   return [payment.url && `💳 Pay online: ${payment.url}`, payment.upi && `📱 UPI: *${b.upiId}* (or scan the QR code in the PDF)`].filter(Boolean).join('\n');
 }
 
@@ -54,7 +54,8 @@ function saveExtra(ledger, phones) {
 async function build(req) {
   const { docType } = req;
   const b = settings.get('business');
-  const base = { business: b.name };
+  const co = tally.currentCompany();
+  const base = { business: require('./companies').business(co).name, company: require('./companies').displayName(co) };
   const period = req.from || req.to ? ` for ${req.from ? fmtDate(req.from) : 'the start'} to ${req.to ? fmtDate(req.to) : 'date'}` : '';
 
   if (docType === 'voucher') {

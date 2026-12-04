@@ -7,6 +7,13 @@ const config = require('./config');
 const mock = require('./tally-mock');
 const settings = require('./settings');
 const tcfg = () => settings.get('tally');
+const { AsyncLocalStorage } = require('async_hooks');
+
+// Which Tally company a request is about. Several companies can be open in Tally; the add-on sends its company
+// with every call and the worker / automation run each job inside withCompany(), so every XML request names it.
+const als = new AsyncLocalStorage();
+const withCompany = (company, fn) => als.run({ company: company || '' }, fn);
+const currentCompany = () => als.getStore()?.company || tcfg().company || '';
 
 // Tally puts object names in attributes (<LEDGER NAME="X">) and types on every value (<AMOUNT TYPE="Amount">),
 // so attributes are parsed and then normalised: {#text, @_TYPE} -> value, @_NAME -> NAME.
@@ -45,7 +52,7 @@ async function post(xml) {
 
 function collectionRequest(id, type, fetchList, filter, extraVars = {}, compute = '') {
   const vars = { SVEXPORTFORMAT: '$$SysName:XML', ...extraVars };
-  if (tcfg().company) vars.SVCURRENTCOMPANY = tcfg().company;
+  if (currentCompany()) vars.SVCURRENTCOMPANY = currentCompany();
   const sv = Object.entries(vars).map(([k, v]) => `<${k}>${esc(v)}</${k}>`).join('');
   return `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>${id}</ID></HEADER>
 <BODY><DESC><STATICVARIABLES>${sv}</STATICVARIABLES><TDL><TDLMESSAGE>
@@ -297,10 +304,17 @@ async function ping() {
   try {
     const r = await post(collectionRequest('WACompany', 'Company', 'Name'));
     const c = findList(r, 'COMPANY')[0];
-    return { connected: true, mock: false, company: tcfg().company || c?.NAME || '', url: tcfg().url };
+    return { connected: true, mock: false, company: currentCompany() || c?.NAME || '', url: tcfg().url };
   } catch (e) {
     return { connected: false, mock: false, url: tcfg().url, error: e.name === 'AbortError' ? 'Timed out' : (e.cause?.code === 'ECONNREFUSED' ? 'Tally is not running or XML port is closed' : e.message) };
   }
 }
 
-module.exports = { rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+/** Companies currently open (loaded) in Tally */
+async function getCompanies() {
+  if (config.tally.mock) return ['Demo Company (mock)'];
+  const r = await post(collectionRequest('WACompanies', 'Company', 'Name'));
+  return findList(r, 'COMPANY').map((c) => c.NAME).filter(Boolean);
+}
+
+module.exports = { withCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
