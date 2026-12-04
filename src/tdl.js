@@ -348,9 +348,12 @@ r.get('/preview', async (req, res) => {
   } catch (e) { res.status(400).type('text/plain').send(`Preview failed: ${e.message}`); }
 });
 
-// Tally's own invoice print: when chosen in Settings > Invoice design, tell the add-on where to export the PDF
+// Tally's own invoice print: when chosen in Settings > Invoice design, tell the add-on where to export the PDF.
+// Off unless TALLY_PRINT_EXPORT=true: on TallyPrime 7.1 exporting the open voucher crashed Tally
+// ("Form: Printed Invoice - Vertical Page Breaks are too big", then a memory access violation).
+const tallyPrintAllowed = () => /^(1|true|yes)$/i.test(process.env.TALLY_PRINT_EXPORT || '');
 r.get('/pdfdir', (req, res) => {
-  if (settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
+  if (!tallyPrintAllowed() || settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
   const dir = tallyPdfDir();
   try { // tidy up: exported PDFs older than 2 days
     for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); }

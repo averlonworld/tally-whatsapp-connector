@@ -821,7 +821,8 @@ async function pageSubscription() {
 const TICKET_TYPES = [['TECHNICAL_SUPPORT', 'Technical problem'], ['BUG_REPORT', 'Something is not working (bug)'], ['BILLING_QUESTION', 'Billing / subscription'], ['FEATURE_REQUEST', 'Feature request'],
   ['SALES_INQUIRY', 'Sales question'], ['DEMO_REQUEST', 'Book a demo / training'], ['ENTERPRISE_CUSTOM_PLAN', 'Enterprise / custom plan'], ['OTHER', 'Other']];
 async function pageSupport() {
-  const list = await api('/support/tickets').catch(() => []);
+  const data = await api('/support/tickets').catch((e) => ({ tickets: [], syncError: e.message }));
+  const list = data.tickets || [];
   const tl = (k) => (TICKET_TYPES.find((t) => t[0] === k) || [k, k])[1];
   const sp = (s) => ({ OPEN: '<span class="pill blue">Open</span>', IN_PROGRESS: '<span class="pill">In progress</span>', RESOLVED: '<span class="pill ok">Resolved</span>', CLOSED: '<span class="pill">Closed</span>', NOT_SENT: '<span class="pill bad">Not sent</span>' }[s] || `<span class="pill">${esc(s)}</span>`);
   $('#main').innerHTML = `<div class="grid g2" style="align-items:start"><div class="card"><h3>Raise a ticket</h3><p class="mut" style="margin-top:0">Goes straight to our support team. We reply on your email / phone from the Business profile${lic.email ? ` and your Licentic account (${esc(lic.email)})` : ''}.</p>
@@ -832,14 +833,26 @@ async function pageSupport() {
       <button id="tkGo">${ic('send')} Send ticket</button></div>
     <div class="card"><h3>Your tickets</h3>${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Subject</th><th>Status</th></tr></thead><tbody>${list.map((t) => `<tr>
         <td style="white-space:nowrap">${ago(t.created_at)}</td><td><b>${esc(t.subject)}</b><div class="mut" style="font-size:12px">${esc(tl(t.type))}${t.remote_id ? ` · Ticket ${esc(String(t.remote_id).slice(-6).toUpperCase())}` : ''}${t.by_name ? ' · ' + esc(t.by_name) : ''}</div>${t.error ? `<div style="color:var(--red);font-size:12px">${esc(t.error)}</div>` : ''}</td>
-        <td>${sp(t.status)}${t.status === 'NOT_SENT' ? ` <button class="ghost sm" data-retry="${t.id}">Retry</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+        <td>${sp(t.status)}${t.status === 'NOT_SENT' ? ` <button class="ghost sm" data-retry="${t.id}">Retry</button>` : ''}${t.remote_id ? `<div><button class="ghost sm" data-conv="${t.id}" style="margin-top:4px">${t.replies.length ? `${t.replies.length} repl${t.replies.length === 1 ? 'y' : 'ies'}` : 'Open'}</button></div>` : ''}</td></tr>
+        <tr data-convrow="${t.id}" style="display:none"><td colspan="3" style="background:var(--bg2, #f6f7f9)">
+          <div style="white-space:pre-wrap;font-size:13px;padding:8px 10px;border-radius:8px;background:var(--card, #fff);margin-bottom:6px"><b>You</b> · ${ago(t.created_at)}<br>${esc(t.message.split('\n\n--- System details')[0])}</div>
+          ${t.replies.map((m) => `<div style="white-space:pre-wrap;font-size:13px;padding:8px 10px;border-radius:8px;margin:0 ${m.from === 'SUPPORT' ? '0 6px 24px' : '24px 6px 0'};background:${m.from === 'SUPPORT' ? 'var(--brand-l, #e7f6ee)' : 'var(--card, #fff)'}"><b>${m.from === 'SUPPORT' ? `${esc(m.name || 'Support')} (support)` : 'You'}</b> · ${ago(m.createdAt)}<br>${esc(m.message)}</div>`).join('')}
+          ${t.status === 'CLOSED' ? '<div class="mut" style="font-size:12px">This ticket is closed. Raise a new ticket if you need more help.</div>'
+            : data.signedIn ? `<textarea rows="2" data-replytxt="${t.id}" placeholder="Reply to support…" style="margin-top:4px"></textarea><button class="sm" data-reply="${t.id}" style="margin-top:6px">${ic('send')} Send reply</button>` : '<div class="mut" style="font-size:12px">Sign in to Licentic on the Subscription page to reply here.</div>'}
+        </td></tr>`).join('')}</tbody></table></div>`
       : empty('info', 'No tickets yet', 'Problems, questions or ideas: send them on the left.')}
-      <div class="hint" style="margin-top:8px">Replies and status updates come by email from our support team.</div></div></div>`;
+      <div class="hint" style="margin-top:8px">${data.signedIn ? 'Status and replies from support update here (and come by email).' : 'Replies come by email. Sign in to Licentic (Subscription page) to see them here too.'}${data.syncError ? ` <span style="color:var(--red)">${esc(data.syncError)}</span>` : ''}</div></div></div>`;
   $('#tkGo').onclick = async (e) => {
     const b = e.currentTarget; b.disabled = true;
     try { await api('/support/tickets', { method: 'POST', body: { type: $('#tkType').value, subject: $('#tkSub').value, message: $('#tkMsg').value, attach: $('#tkAtt').checked } }); toast('Ticket sent to support', 'ok'); return pageSupport(); }
     catch (err) { toast(err.message, 'err'); b.disabled = false; if (/Saved/.test(err.message)) pageSupport(); }
   };
+  $$('[data-conv]').forEach((x) => (x.onclick = () => { const row = $(`[data-convrow="${x.dataset.conv}"]`); row.style.display = row.style.display === 'none' ? '' : 'none'; }));
+  $$('[data-reply]').forEach((x) => (x.onclick = async () => {
+    const id = x.dataset.reply; x.disabled = true;
+    try { await api(`/support/tickets/${id}/reply`, { method: 'POST', body: { message: $(`[data-replytxt="${id}"]`).value } }); toast('Reply sent to support', 'ok'); await pageSupport(); const row = $(`[data-convrow="${id}"]`); if (row) row.style.display = ''; }
+    catch (e) { toast(e.message, 'err'); x.disabled = false; }
+  }));
   $$('[data-retry]').forEach((x) => (x.onclick = async () => { try { await api(`/support/tickets/${x.dataset.retry}/retry`, { method: 'POST' }); toast('Ticket sent', 'ok'); } catch (e) { toast(e.message, 'err'); } pageSupport(); }));
 }
 
@@ -928,7 +941,7 @@ async function pageSettings(params) {
     const chk = (k, label) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" data-ik="${k}" ${d[k] !== false ? 'checked' : ''}> ${label}</label>`;
     P.innerHTML = `${ro}<div class="grid g2" style="align-items:start">
       <div><div class="card"><h3>Invoice PDF format</h3>
-        <div class="seg" id="iSrc" style="margin:4px 0 8px"><button data-k="connector" class="${d.source !== 'tally' ? 'on' : ''}">Connector design</button><button data-k="tally" class="${d.source === 'tally' ? 'on' : ''}">Tally's own print format</button></div>
+        <div class="seg" id="iSrc" style="margin:4px 0 8px"><button data-k="connector" class="${d.source !== 'tally' ? 'on' : ''}">Connector design</button>${appSettings._tallyPrint ? `<button data-k="tally" class="${d.source === 'tally' ? 'on' : ''}">Tally's own print format (experimental)</button>` : ''}</div>
         <div class="hint" id="iSrcHint"></div></div>
       <div class="card" id="iDesign"><h3>Design</h3>
         <label class="f">Style</label><div class="seg" id="iStyle">${[['modern', 'Modern'], ['classic', 'Classic'], ['compact', 'Compact (Tally-like)']].map(([k, l]) => `<button data-k="${k}" class="${(d.style || 'modern') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -945,7 +958,7 @@ async function pageSettings(params) {
       <div class="card" style="position:sticky;top:12px"><div style="display:flex;align-items:center;gap:8px"><h3 class="grow" style="margin:0">Live preview</h3>
         <input id="iNum" placeholder="Sample, or a Tally voucher no." style="max-width:210px"><button class="sec sm" id="iRef">${ic('refresh')}</button></div>
         <iframe id="iFrame" title="Invoice preview" style="width:100%;height:760px;border:1px solid var(--bd);border-radius:8px;margin-top:10px;background:#fff"></iframe></div></div>`;
-    let src = d.source === 'tally' ? 'tally' : 'connector'; let style = d.style || 'modern'; let sig = d.signatureImage || '';
+    let src = d.source === 'tally' && appSettings._tallyPrint ? 'tally' : 'connector'; let style = d.style || 'modern'; let sig = d.signatureImage || '';
     const hint = () => { $('#iSrcHint').innerHTML = src === 'tally'
       ? "Tally makes the PDF with its own invoice print (the same as Print / Export in Tally, with your print configuration). Used when you send from inside a voucher or right after saving it. Sending from the Day Book, F9 / daily send, automation and this dashboard uses the connector design below, because Tally can only print the voucher that is open on screen."
       : 'The connector makes the PDF with the design below: your logo, colours and the columns you choose. Used for every send (Tally, dashboard, automation).';

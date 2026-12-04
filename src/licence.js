@@ -186,6 +186,47 @@ async function submitTicket({ fullName, email, phoneNumber, companyName, inquiry
   return r.data || r;
 }
 
+/** Call Licentic as the signed-in customer (renews the sign-in once when it has expired) */
+async function asCustomer(method, path, body) {
+  let s = load();
+  if (!s.token && !s.refreshToken) throw Object.assign(new Error('Sign in to Licentic on the Subscription page to see replies.'), { code: 'NO_SIGNIN' });
+  try { return await call(method, path, body, s.token); } catch (e) {
+    if (e.status !== 401) throw e;
+    s = await refresh(s);
+    return call(method, path, body, s.token);
+  }
+}
+
+/**
+ * Status and replies of this connector's tickets, from Licentic (the customer's own tickets, matched by
+ * their Licentic email). New answers from support raise a notification.
+ */
+async function syncTickets() {
+  const db = require('./db');
+  const local = db.prepare("SELECT id, remote_id, subject, replies FROM tickets WHERE remote_id IS NOT NULL AND remote_id != '' ORDER BY id DESC LIMIT 100").all();
+  if (!enabled() || !local.length || !status().signedIn) return { synced: 0 };
+  const r = await asCustomer('GET', `/api/customer-support/mine?source=TALLY&ids=${local.map((t) => encodeURIComponent(t.remote_id)).join(',')}`);
+  const byId = Object.fromEntries((r.data || []).map((t) => [String(t.ticketId), t]));
+  let synced = 0;
+  for (const t of local) {
+    const remote = byId[t.remote_id];
+    if (!remote) continue;
+    const before = JSON.parse(t.replies || '[]').filter((x) => x.from === 'SUPPORT').length;
+    const replies = remote.replies || [];
+    const after = replies.filter((x) => x.from === 'SUPPORT').length;
+    db.prepare('UPDATE tickets SET status=?, replies=?, updated_at=? WHERE id=?').run(remote.status, JSON.stringify(replies), remote.updatedAt || null, t.id);
+    if (after > before) inbox.notify(null, 'Support replied', `"${t.subject}": ${String(replies.filter((x) => x.from === 'SUPPORT').pop().message).slice(0, 160)}`);
+    synced++;
+  }
+  return { synced };
+}
+
+/** Follow-up from the customer on one of their tickets */
+async function replyTicket(remoteId, message) {
+  const r = await asCustomer('POST', `/api/customer-support/mine/${encodeURIComponent(remoteId)}/replies`, { message });
+  return r.data || r;
+}
+
 let warnedDay = '';
 function start() {
   if (!enabled()) return;
@@ -198,6 +239,7 @@ function start() {
     if (st.expiringSoon && warnedDay !== day) { warnedDay = day; inbox.notify(null, 'Subscription ending soon', `Your plan ${st.plan} ends on ${st.endText} (${st.daysLeft} day(s)). Renew to keep WhatsApp running.`); }
   }, 6 * 3600 * 1000);
   setInterval(applyState, 60 * 1000); // an end date passing while running
+  setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { enabled, start, check, status, login, register, logout, plans, submitTicket, assertActive, portal: () => URL_ };
+module.exports = { enabled, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };

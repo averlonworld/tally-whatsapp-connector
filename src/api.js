@@ -218,7 +218,24 @@ r.get('/license/plans', wrap(async (req, res) => res.json(await licence.plans())
 
 // ---- Support tickets (go to Licentic's Customer Support, source TALLY) ----
 const TICKET_TYPES = ['TECHNICAL_SUPPORT', 'BUG_REPORT', 'BILLING_QUESTION', 'FEATURE_REQUEST', 'SALES_INQUIRY', 'DEMO_REQUEST', 'ENTERPRISE_CUSTOM_PLAN', 'OTHER'];
-r.get('/support/tickets', (req, res) => res.json(db.prepare('SELECT t.*, u.name by_name FROM tickets t LEFT JOIN users u ON u.id=t.created_by ORDER BY t.id DESC LIMIT 100').all()));
+const ticketList = () => db.prepare('SELECT t.*, u.name by_name FROM tickets t LEFT JOIN users u ON u.id=t.created_by ORDER BY t.id DESC LIMIT 100').all()
+  .map((t) => ({ ...t, replies: JSON.parse(t.replies || '[]') }));
+r.get('/support/tickets', wrap(async (req, res) => {
+  let syncError = '';
+  if (req.query.sync !== '0') {
+    try { await Promise.race([licence.syncTickets(), new Promise((_, rej) => setTimeout(() => rej(new Error('Licentic is slow to answer; showing saved status.')), 8000))]); } catch (e) { syncError = e.message; }
+  }
+  res.json({ tickets: ticketList(), signedIn: licence.status().signedIn, syncError });
+}));
+r.post('/support/tickets/:id/reply', wrap(async (req, res) => {
+  const t = db.prepare('SELECT * FROM tickets WHERE id=?').get(req.params.id);
+  if (!t || !t.remote_id) throw new Error('This ticket has not reached support yet. Press Retry first.');
+  const message = String(req.body.message || '').trim();
+  if (!message) throw new Error('Write your reply first');
+  const remote = await licence.replyTicket(t.remote_id, message);
+  db.prepare('UPDATE tickets SET status=?, replies=?, updated_at=? WHERE id=?').run(remote.status || t.status, JSON.stringify(remote.replies || []), remote.updatedAt || null, t.id);
+  res.json({ ok: true });
+}));
 r.post('/support/tickets', wrap(async (req, res) => {
   const type = TICKET_TYPES.includes(req.body.type) ? req.body.type : 'TECHNICAL_SUPPORT';
   const subject = String(req.body.subject || '').trim(); let message = String(req.body.message || '').trim();
@@ -252,7 +269,7 @@ r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
 }));
 
 // ---- Settings ----
-r.get('/settings', (req, res) => res.json(settings.all()));
+r.get('/settings', (req, res) => res.json({ ...settings.all(), _tallyPrint: /^(1|true|yes)$/i.test(process.env.TALLY_PRINT_EXPORT || '') }));
 r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
   const key = req.params.key;
   if (!settings.DEFAULTS[key]) throw new Error('Unknown setting');
