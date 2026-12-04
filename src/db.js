@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS messages (
   sent_by INTEGER REFERENCES users(id), created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_msg_wa ON messages(wa_id);
+-- wallet_tx: left from the old prepaid wallet (billing is by subscription now); kept so old data stays readable
 CREATE TABLE IF NOT EXISTS wallet_tx (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   type TEXT NOT NULL, amount REAL NOT NULL, balance_after REAL NOT NULL,

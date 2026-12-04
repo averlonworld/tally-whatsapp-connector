@@ -17,10 +17,5 @@ module.exports = {
     upiName: process.env.BUSINESS_UPI_NAME || process.env.BUSINESS_NAME || 'Business',
   },
   razorpay: { keyId: process.env.RAZORPAY_KEY_ID || '', keySecret: process.env.RAZORPAY_KEY_SECRET || '' },
-  pricing: {
-    text: num(process.env.COST_TEXT, 0.1),
-    document: num(process.env.COST_DOCUMENT, 0.25),
-    lowBalance: num(process.env.LOW_BALANCE_ALERT, 50),
-  },
   dataDir: require('path').join(__dirname, '..', 'data'),
 };

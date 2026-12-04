@@ -138,11 +138,11 @@ function renderLogin() {
 /* ---------- Shell ---------- */
 const NAV = () => [
   ['home', 'Home', 'home'], ['send', 'Send from Tally', 'send'], ['inbox', 'Inbox', 'inbox'], ['history', 'Sent History', 'history'],
-  ['-', 'Manage'], ['automation', 'Automation', 'zap'], lic.enabled ? ['subscription', 'Subscription', 'wallet'] : ['wallet', 'Wallet', 'wallet'], ['team', 'Team', 'users'],
+  ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['subscription', 'Subscription', 'wallet'], ['team', 'Team', 'users'],
   ['support', 'Support', 'info'], ['settings', 'Settings', 'settings'],
 ];
 const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], send: ['Send from Tally', 'Share invoices, statements, reminders & reports'], inbox: ['Inbox', 'Customer & supplier conversations'],
-  history: ['Sent History', 'Every message and document sent, with delivery status'], automation: ['Automation', 'Let the connector work for you'], wallet: ['Wallet', 'Messaging balance & usage'],
+  history: ['Sent History', 'Every message and document sent, with delivery status'], automation: ['Automation', 'Let the connector work for you'],
   team: ['Team', 'Users, roles & workload'], settings: ['Settings', 'Business profile, templates & Tally connection'],
   subscription: ['Subscription', 'Your plan, renewal and billing (Licentic)'], support: ['Support', 'Raise a ticket with our support team'] };
 
@@ -156,14 +156,14 @@ function renderShell() {
       <div class="grow" style="min-width:0"><h1 id="pgTitle"></h1><div class="sub" id="pgSub"></div></div>
       <span class="chip" id="waChip" title="WhatsApp"><span class="dot"></span><span class="lbl">WhatsApp</span></span>
       <span class="chip" id="tallyChip" title="Tally"><span class="dot"></span><span class="lbl">Tally</span></span>
-      <span class="chip" id="walletChip" title="Wallet">${ic('wallet')}<span id="walletAmt">—</span></span>
+      <span class="chip" id="planChip" title="Subscription">${ic('wallet')}<span id="planAmt">—</span></span>
       <button class="ghost" id="bellBtn" style="position:relative">${ic('bell')}<span class="badge hidden" id="notifBadge" style="position:absolute;top:0;right:0;font-size:10px;padding:0 5px"></span></button>
       <button class="ghost" id="themeBtn" title="Toggle dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
     </header><div id="licBanner"></div><main class="main" id="main"></main></div></div>`;
   $('#logoutBtn').onclick = logout;
   $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
   $('#themeBtn').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); $('#themeBtn').innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
-  $('#walletChip').onclick = () => (location.hash = lic.enabled ? 'subscription' : 'wallet');
+  $('#planChip').onclick = () => (location.hash = 'subscription');
   $('#waChip').onclick = () => (location.hash = 'home');
   $('#tallyChip').onclick = () => (location.hash = 'settings?tab=tally');
   $('#bellBtn').onclick = showNotifications;
@@ -189,7 +189,6 @@ async function boot() {
   });
   socket.on('message', (m) => { refreshBadges(); window.onMessage && window.onMessage(m); if (m.direction === 'in' && page !== 'inbox') toast('New message: ' + (m.body || '').slice(0, 60)); });
   socket.on('status', (s) => { $$(`[data-mid="${s.id}"] .st`).forEach((el) => (el.innerHTML = tick(s.status))); window.onStatus && window.onStatus(s); });
-  socket.on('wallet', (w) => { if (!lic.enabled) $('#walletAmt').textContent = inr(w.balance); });
   socket.on('license', (s) => { const was = lic.active; lic = s; paintLic(); if (page === 'subscription' || was !== s.active) route(); });
   socket.on('notification', () => refreshBadges());
   socket.on('conversation', () => window.onConversation && window.onConversation());
@@ -204,7 +203,6 @@ async function refreshBadges() {
     const [s, n] = await Promise.all([api('/stats'), api('/notifications')]);
     const ub = $('#unreadBadge'); if (ub) { ub.textContent = s.unread; ub.classList.toggle('hidden', !s.unread); }
     const un = n.filter((x) => !x.read).length; const nb = $('#notifBadge'); if (nb) { nb.textContent = un; nb.classList.toggle('hidden', !un); }
-    if (!lic.enabled) { $('#walletAmt').textContent = inr(s.balance); $('#walletChip').style.color = s.balance < (appSettings.pricing?.lowBalance || 50) ? 'var(--red)' : ''; }
   } catch { /* */ }
 }
 async function showNotifications() {
@@ -220,14 +218,13 @@ function route() {
   $$('.pop').forEach((x) => x.remove());
   if (!$('#pgTitle')) return;
   const [p, qs] = (location.hash.slice(1) || 'home').split('?');
-  page = TITLES[p] ? p : 'home';
-  if (page === 'wallet' && lic.enabled) page = 'subscription';
+  page = p === 'wallet' ? 'subscription' : TITLES[p] ? p : 'home'; // old #wallet links
   window.onMessage = window.onStatus = window.onConversation = null;
   $$('.nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === page));
   $('#side')?.classList.remove('open');
   $('#pgTitle').textContent = TITLES[page][0]; $('#pgSub').textContent = TITLES[page][1];
   const params = new URLSearchParams(qs || '');
-  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, wallet: pageWallet, team: pageTeam, settings: pageSettings, subscription: pageSubscription, support: pageSupport }[page])(params);
+  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, team: pageTeam, settings: pageSettings, subscription: pageSubscription, support: pageSupport }[page])(params);
   paintLic();
 }
 
@@ -242,12 +239,12 @@ async function pageHome() {
   ].map(([i, t, s, h]) => `<a class="qa" href="#${h}" style="text-decoration:none"><span class="ic">${ic(i)}</span>${t}<small>${s}</small></a>`).join('');
   renderWACard();
   const s = await api('/stats');
-  const kp = [['send', 'Sent today', s.sentToday], ['file', 'Documents today', s.docsToday], ['inbox', 'Unread chats', s.unread], ['rupee', 'Reminders (7 days)', s.remindersWeek], ['wallet', 'Wallet balance', inr(s.balance)]];
+  const kp = [['send', 'Sent today', s.sentToday], ['file', 'Documents today', s.docsToday], ['inbox', 'Unread chats', s.unread], ['rupee', 'Reminders (7 days)', s.remindersWeek], ['wallet', 'Plan', lic.active ? `${esc(lic.plan || 'Active')}${lic.daysLeft !== null && lic.daysLeft !== undefined ? ` · ${lic.daysLeft}d` : ''}` : 'Not active']];
   $('#kpis').innerHTML = kp.map(([i, l, v]) => `<div class="card kpi"><div class="ic">${ic(i)}</div><div><span>${l}</span><b>${v}</b></div></div>`).join('');
   const o = s.onboarding; const steps = [
     ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp || waState.status === 'connected', null],
     ['Add your business details', 'Name, GSTIN, UPI ID & logo for documents', o.business, ['Open settings', '#settings']],
-    lic.enabled ? ['Choose your plan', 'Sign in to Licentic or start the free plan', o.wallet, ['Open', '#subscription']] : ['Recharge your wallet', 'Add balance to start sending', o.wallet, ['Recharge', '#wallet']],
+    ['Choose your plan', 'Sign in to Licentic or start the free plan', o.plan, ['Open', '#subscription']],
     ['Install the Tally add-on', 'Adds a WhatsApp (Alt+W) button inside Tally', o.tdl, ['How to install', 'tdl']],
     ['Send your first document', 'Share an invoice from Tally', o.firstSend, ['Send now', '#send']],
   ];
@@ -466,7 +463,6 @@ async function openSend(req, onDone) {
   const clean = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== '' && v !== undefined && v !== null));
   try {
     const d = await api('/documents/draft?' + new URLSearchParams(clean(req)));
-    const pricing = appSettings.pricing || { text: 0.1, document: 0.25 };
     const hasPay = ['voucher', 'ledger', 'reminder'].includes(req.docType);
     const isRem = req.docType === 'reminder';
     $('.modal-b', m.el).innerHTML = `<div class="grid g2" style="gap:20px">
@@ -480,11 +476,10 @@ async function openSend(req, onDone) {
         ${hasPay ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="spay" checked> Include payment link & UPI QR</label>` : ''}
         ${isRem ? `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="satt" ${appSettings.automation?.reminderAttachStatement !== false ? 'checked' : ''}> Attach ledger statement PDF</label>` : ''}
       </div><div><label class="f" style="margin-top:0">Preview</label><div class="wa-prev" id="wprev"></div></div></div>`;
-    $('.modal', m.el).insertAdjacentHTML('beforeend', `<div class="modal-f"><span class="mut grow" id="scost"></span><button class="sec" data-c>Cancel</button><button id="sgo">${ic('send')} Send</button></div>`);
+    $('.modal', m.el).insertAdjacentHTML('beforeend', `<div class="modal-f"><span class="grow"></span><button class="sec" data-c>Cancel</button><button id="sgo">${ic('send')} Send</button></div>`);
     const attach = () => !isRem || $('#satt')?.checked;
     const paint = () => {
       $('#wprev').innerHTML = `<div class="bub out">${attach() ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(d.fileName)}</b><div class="mut" style="font-size:11px">PDF document</div></div></div>` : ''}${waFmt($('#sm').value)}<div class="meta">${timeOf(new Date().toISOString())} ✓✓</div></div>`;
-      $('#scost').textContent = `Cost ${inr(attach() ? pricing.document : pricing.text)} · Balance ${$('#walletAmt').textContent}`;
     };
     $('#sm').oninput = paint; $('#satt') && ($('#satt').onchange = paint); paint();
     const payload = () => ({ ...req, phone: $('#sp').value.replace(/[^0-9]/g, ''), message: $('#sm').value, extraPhones: $('#sx').value, saveExtra: $('#sxs').checked, replaceExtra: true, skipSavedExtra: true, includePayment: $('#spay') ? $('#spay').checked : false, ...(isRem ? { attachStatement: $('#satt').checked } : {}) });
@@ -502,8 +497,7 @@ async function openSend(req, onDone) {
 /** Sequential bulk send with a live progress list */
 async function bulkSend(items, onDone) {
   if (!items.length) return;
-  const cost = (appSettings.pricing?.document || 0.25) * items.length;
-  if (!await confirmBox(`Send ${items.length} message${items.length > 1 ? 's' : ''}?`, `Each recipient gets their own document and message from your templates. Estimated cost <b>${inr(cost)}</b>.`, 'Send all')) return;
+  if (!await confirmBox(`Send ${items.length} message${items.length > 1 ? 's' : ''}?`, 'Each recipient gets their own document and message from your templates.', 'Send all')) return;
   const m = modal({ title: 'Sending…', body: `<div class="progress"><div id="bp" style="width:0"></div></div><p class="mut" id="bt">Starting…</p><div id="bl" style="max-height:340px;overflow:auto"></div>`, foot: '<button class="sec" data-stop>Stop</button>' });
   let stop = false, ok = 0, fail = 0; $('[data-stop]', m.el).onclick = () => { stop = true; };
   $('#bl').innerHTML = items.map((it, i) => `<div class="list-item" id="bi${i}"><span class="mut">🕓</span><span class="grow">${esc(it.label)}</span><span class="mut" style="font-size:12px">Waiting</span></div>`).join('');
@@ -658,11 +652,11 @@ async function pageHistory() {
     <div class="card p0" style="margin-top:16px" id="hlist">${loading()}</div>`;
   const load = async () => {
     const rows = await api(`/history?q=${encodeURIComponent($('#hq').value)}&docType=${$('#ht').value}&status=${$('#hs').value}`);
-    $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>Documents</th><th>Status</th><th>By</th><th class="right">Cost</th><th></th></tr></thead><tbody>
+    $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>Documents</th><th>Status</th><th>By</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
         <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
         <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
-        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td><td class="amt">${inr(r.cost)}</td>
+        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : empty('history', 'Nothing here yet', 'Messages and documents you send will be listed with live delivery status.');
     $$('[data-chat]').forEach((b) => (b.onclick = () => { ib.current = Number(b.dataset.chat); ib.status = 'all'; location.hash = 'inbox'; }));
@@ -747,23 +741,21 @@ async function pageAutomation() {
     try { const r = await api('/automation/send-day', { method: 'POST', body: { types: $$('.aDType').filter((x) => x.checked).map((x) => x.value) } }); toast(r.message, 'ok'); } catch (err) { toast(err.message, 'err'); } };
 }
 
-/* ---------- Wallet ---------- */
 /* ---------- Subscription (Licentic) ---------- */
 function paintLic() {
-  const chip = $('#walletChip'); const ban = $('#licBanner'); if (!chip || !ban) return;
-  if (!lic.enabled) { chip.title = 'Wallet'; ban.innerHTML = ''; return; }
-  chip.title = 'Subscription';
-  $('#walletAmt').textContent = lic.active ? `${lic.plan || 'Plan'} · ${lic.daysLeft ?? '-'}d` : 'Not active';
+  const chip = $('#planChip'); const ban = $('#licBanner'); if (!chip || !ban) return;
+  $('#planAmt').textContent = lic.safeMode ? 'Safe mode' : lic.active ? `${lic.plan || 'Plan'} · ${lic.daysLeft ?? '-'}d` : 'Not active';
   chip.style.color = !lic.active || lic.expiringSoon ? 'var(--red)' : '';
   ban.innerHTML = !lic.active && page !== 'subscription'
-    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div><a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Sign in or start free'}</a></div>`
+    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div>${lic.configured ? `<a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Sign in or start free'}</a>` : ''}</div>`
     : lic.expiringSoon && page !== 'subscription' ? `<div style="margin:12px 24px 0;padding:10px 16px;border-radius:10px;background:var(--amber-l);display:flex;gap:12px;align-items:center">${ic('clock')}<div class="grow">Your plan <b>${esc(lic.plan)}</b> ends on <b>${esc(lic.endText)}</b> (${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'}). Renew to keep WhatsApp running.</div><a class="btn sm sec" href="#subscription">Renew</a></div>` : '';
 }
 
 async function pageSubscription() {
   lic = await api('/license').catch(() => lic); paintLic();
   const M = $('#main');
-  if (!lic.enabled) { M.innerHTML = `<div class="card"><h3>Prepaid wallet</h3><p class="mut">Subscriptions are not set up on this connector (LICENTIC_PRODUCT in the .env file), so the prepaid wallet is used.</p><a class="btn" href="#wallet">Open wallet</a></div>`; return; }
+  if (lic.safeMode) { M.innerHTML = `<div class="card"><h3>Safe mode</h3><p class="mut" style="margin:0">WhatsApp is simulated (nothing reaches anyone), so the subscription is not checked. Start the connector normally to use your plan.</p></div>`; return; }
+  if (!lic.configured) { M.innerHTML = `<div class="card"><h3>Subscription not set up</h3><p class="mut" style="margin:0">${esc(lic.message)}</p></div>`; return; }
   const admin = isAdmin();
   const statusCard = !lic.email ? '' : `<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><div class="grow">
       <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
@@ -856,27 +848,6 @@ async function pageSupport() {
   $$('[data-retry]').forEach((x) => (x.onclick = async () => { try { await api(`/support/tickets/${x.dataset.retry}/retry`, { method: 'POST' }); toast('Ticket sent', 'ok'); } catch (e) { toast(e.message, 'err'); } pageSupport(); }));
 }
 
-async function pageWallet() {
-  const w = await api('/wallet');
-  const days = Array.from({ length: 30 }, (_, i) => daysAgo(29 - i)); const map = Object.fromEntries(w.usage.map((u) => [u.day, u])); const max = Math.max(0.01, ...w.usage.map((u) => u.spent));
-  const spent30 = w.usage.reduce((s, u) => s + u.spent, 0), msgs30 = w.usage.reduce((s, u) => s + u.messages, 0);
-  const low = w.balance < Number(w.pricing.lowBalance);
-  const estimate = Math.floor(w.balance / Number(w.pricing.document || 1));
-  $('#main').innerHTML = `<div class="grid g3"><div class="card wallet-hero"><div class="mut">Available balance</div><div class="big-bal" style="font-size:34px">${inr(w.balance)}</div>
-      <div class="mut">≈ ${estimate.toLocaleString('en-IN')} documents · ${low ? '⚠ Low balance' : 'Healthy'}</div></div>
-    <div class="card kpi"><div class="ic">${ic('chart')}</div><div><span>Spent (30 days)</span><b>${inr(spent30)}</b><span>${msgs30} messages</span></div></div>
-    <div class="card kpi"><div class="ic">${ic('rupee')}</div><div><span>Pricing</span><b style="font-size:16px">${inr(w.pricing.text)} text</b><span>${inr(w.pricing.document)} per document</span></div></div></div>
-  ${isAdmin() ? `<div class="card"><div class="card-h"><h3>Recharge wallet</h3></div><div class="row"><div class="seg" id="qamt">${[100, 500, 1000, 2000, 5000].map((a) => `<button data-a="${a}" class="${a === 500 ? 'on' : ''}">₹${a.toLocaleString('en-IN')}</button>`).join('')}</div>
-    <div class="f1" style="max-width:160px"><label class="f">Amount (₹)</label><input id="ramt" type="number" value="500"></div><div class="f1"><label class="f">Reference (UPI / bank txn id)</label><input id="rnote" placeholder="Optional"></div><button id="rgo">${ic('plus')} Add balance</button></div></div>` : ''}
-  <div class="card"><div class="card-h"><h3>Daily spend</h3><span class="mut">last 30 days</span></div><div class="bars">${days.map((d) => `<div style="height:${(map[d]?.spent || 0) / max * 100}%" data-t="${fmtDate(d)}: ${inr(map[d]?.spent || 0)} · ${map[d]?.messages || 0} msgs"></div>`).join('')}</div>
-    <div style="display:flex;justify-content:space-between" class="mut"><small>${fmtDate(days[0])}</small><small>Today</small></div></div>
-  <div class="card p0"><div style="padding:16px 18px"><h3>Transactions</h3></div>${w.transactions.length ? `<div class="tbl-wrap" style="max-height:420px"><table class="tbl"><thead><tr><th>Date</th><th>Description</th><th class="right">Amount</th><th class="right">Balance</th></tr></thead><tbody>
-    ${w.transactions.map((t) => `<tr><td class="nowrap">${parseTs(t.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</td><td>${t.type === 'credit' ? '<span class="pill ok">Recharge</span> ' : ''}${esc(t.note)}</td>
-      <td class="amt" style="color:${t.type === 'credit' ? 'var(--brand-d)' : 'var(--ink)'}">${t.type === 'credit' ? '+' : '−'}${inr(t.amount)}</td><td class="amt">${inr(t.balance_after)}</td></tr>`).join('')}</tbody></table></div>` : empty('wallet', 'No transactions yet')}</div>`;
-  $$('#qamt button').forEach((b) => (b.onclick = () => { $$('#qamt button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); $('#ramt').value = b.dataset.a; }));
-  $('#rgo')?.addEventListener('click', async () => { try { await api('/wallet/recharge', { method: 'POST', body: { amount: Number($('#ramt').value), note: $('#rnote').value ? 'Recharge · ' + $('#rnote').value : 'Wallet recharge' } }); toast('Balance added', 'ok'); refreshBadges(); pageWallet(); } catch (e) { toast(e.message, 'err'); } });
-}
-
 /* ---------- Team ---------- */
 async function pageTeam() {
   users = await api('/users');
@@ -886,7 +857,7 @@ async function pageTeam() {
       <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${u.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Disabled</span>'}</td>
       <td class="right nowrap">${isAdmin() || u.id === me.id ? `<button class="ghost sm" data-pw="${u.id}">Change password</button>` : ''}${isAdmin() && u.id !== me.id ? ` <button class="ghost sm" data-role="${u.id}" data-r="${u.role === 'admin' ? 'agent' : 'admin'}">Make ${u.role === 'admin' ? 'agent' : 'admin'}</button> <button class="sec sm" data-tog="${u.id}" data-a="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
-    <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including wallet recharge, automation, settings, team and switching the WhatsApp number.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents, reply to chats, see unassigned chats and chats assigned to them.</p></div></div></div>`;
+    <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including the subscription, automation, settings, team and switching the WhatsApp number.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents, reply to chats, see unassigned chats and chats assigned to them.</p></div></div></div>`;
   $('#uadd')?.addEventListener('click', () => {
     const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un"><label class="f">Email (login)</label><input id="ue" type="email"><label class="f">Password</label><input id="up" type="password">
       <label class="f">Role</label><select id="ur"><option value="agent">Agent: chats & sending</option><option value="admin">Admin: full access</option></select>`, foot: '<button class="sec" data-c>Cancel</button><button data-ok>Add member</button>' });
@@ -911,7 +882,7 @@ const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] 
 async function pageSettings(params) {
   const tab = params.get('tab') || 'business';
   appSettings = await api('/settings');
-  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
+  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection']];
   $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
   const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
   const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
@@ -1047,12 +1018,6 @@ async function pageSettings(params) {
       $('#tRes').innerHTML = r.connected ? `<span class="pill ok">✓ Connected to ${esc(r.company)}</span>` : `<span class="pill bad">✗ ${esc(r.error || 'Not reachable')}</span>`; };
     $('#tTest').onclick = test; $('#tdlHelp').onclick = showTdlHelp;
     $('#tSave')?.addEventListener('click', async () => { await save('tally', { url: $('#tUrl').value.trim() || 'http://localhost:9000', company: $('#tCo').value.trim() }, 'Tally settings saved'); test(); });
-  } else if (tab === 'pricing') {
-    const p = appSettings.pricing;
-    P.innerHTML = `${ro}<div class="card" style="max-width:560px"><h3>Message pricing</h3><p class="mut" style="margin-top:0">Charged to the wallet on each successful send. Set this to your plan's per-message cost to track spend.</p>
-      <div class="grid g3" style="gap:12px"><div><label class="f">Text message (₹)</label><input type="number" step="0.01" id="pT" value="${p.text}"></div><div><label class="f">Document (₹)</label><input type="number" step="0.01" id="pD" value="${p.document}"></div><div><label class="f">Low balance alert (₹)</label><input type="number" id="pL" value="${p.lowBalance}"></div></div>
-      ${isAdmin() ? `<button id="pSave" style="margin-top:16px">${ic('check')} Save pricing</button>` : ''}</div>`;
-    $('#pSave')?.addEventListener('click', () => save('pricing', { text: Number($('#pT').value), document: Number($('#pD').value), lowBalance: Number($('#pL').value) }, 'Pricing saved'));
   }
 }
 

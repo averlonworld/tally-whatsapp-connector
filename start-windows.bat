@@ -5,7 +5,7 @@ where node >nul 2>nul || (echo Node.js is not installed. Download it from https:
 if not exist node_modules (echo Installing for the first time, please wait... & call npm install --omit=dev)
 if not exist .env (
   copy .env.example .env >nul
-  echo First run: opening the dashboard once for setup ^(business details, wallet^).
+  echo First run: opening the dashboard once for setup ^(business details, subscription^).
   start "" http://localhost:3500
 )
 echo.

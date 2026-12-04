@@ -7,7 +7,6 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 const config = require('./config');
 const inbox = require('./inbox');
-const wallet = require('./wallet');
 
 let baileys;
 let sock = null;
@@ -139,7 +138,7 @@ async function checkNumber(jid) {
 }
 
 /**
- * Send a message and record it in the inbox + wallet.
+ * Send a message and record it in the inbox.
  * opts: { phone|jid, text, document: {buffer, fileName, docType, docRef}, image: Buffer, contactName, ledger, userId }
  */
 /* ---- Sending limits: protect the linked number from being flagged for bulk sending ----
@@ -180,8 +179,6 @@ async function sendNow(opts) {
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
   const kind = opts.document ? 'document' : 'text';
-  const sub = licence.enabled(); // subscription instead of the prepaid wallet
-  if (!sub && !wallet.canAfford(kind)) throw new Error(`Insufficient wallet balance (₹${wallet.balance().toFixed(2)}). Please recharge.`);
   if (!(await checkNumber(jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
 
   const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
@@ -202,11 +199,8 @@ async function sendNow(opts) {
     }
     if (opts.image) await sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
     require('./db').prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
-    const w = sub ? { amount: 0, balance: null, low: false } : wallet.debit(kind, msg.id, opts.userId);
     inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
-    if (!sub) inbox.emit('wallet', { balance: w.balance });
-    if (w.low) inbox.notify(null, 'Low wallet balance', `Balance is ₹${w.balance}. Recharge to keep sending.`);
-    return { ...msg, wa_id: res.key.id, status: 'sent', cost: w.amount, balance: w.balance };
+    return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
     require('./db').prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
     inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' });

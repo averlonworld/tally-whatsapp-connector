@@ -15,7 +15,7 @@
 ;;                                       F12 Settings, Alt+H Shortcuts, Alt+D Dashboard
 ;;
 ;;  Friendly by design: warns before sending the same document twice, stops early with
-;;  a clear reason (not linked / wallet empty / no mobile no.), shows amount & number in
+;;  a clear reason (not linked / no active plan / no mobile no.), shows amount & number in
 ;;  the question, and all options are Yes/No switches in F12 Settings (no file editing).
 ;;
 ;;  Install: F1 (Help) > TDLs & Add-ons > Manage Local TDLs > Load TDL files on startup = Yes
@@ -537,7 +537,7 @@
     Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
 
 [Part: WAC Home Part]
-    Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Wallet, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Price, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
+    Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Plan, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
 
 [Line: WAC HL Title]
     Field        : WAC Info Field
@@ -553,10 +553,10 @@
     Fields : Medium Prompt, WAC HV
     Local  : Field : Medium Prompt : Info   : "Linked number:"
     Local  : Field : WAC HV        : Set As : $$CollectionField:$NUMBER:1:WACStatusColl
-[Line: WAC HL Wallet]
+[Line: WAC HL Plan]
     Fields : Medium Prompt, WAC HV
     Local  : Field : Medium Prompt : Info   : "Plan:"
-    Local  : Field : WAC HV        : Set As : $$CollectionField:$WALLET:1:WACStatusColl
+    Local  : Field : WAC HV        : Set As : $$CollectionField:$PLAN:1:WACStatusColl
 [Line: WAC HL Tally]
     Fields : Medium Prompt, WAC HV
     Local  : Field : Medium Prompt : Info   : "Tally company:"
@@ -589,10 +589,6 @@
     Fields : Medium Prompt, WAC HV
     Local  : Field : Medium Prompt : Info   : "Auto reminders:"
     Local  : Field : WAC HV        : Set As : $$CollectionField:$REMINDERS:1:WACStatusColl
-[Line: WAC HL Price]
-    Fields : Medium Prompt, WAC HV
-    Local  : Field : Medium Prompt : Info   : "Pricing:"
-    Local  : Field : WAC HV        : Set As : $$CollectionField:$PRICING:1:WACStatusColl
 [Line: WAC HL Blank]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : " "
@@ -894,7 +890,7 @@
 [Line: WAC H13]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "F12 / Alt+D"
-    Local  : Field : WAC HText : Set As : "Settings / open the dashboard (wallet recharge, templates, team, automation)"
+    Local  : Field : WAC HText : Set As : "Settings / open the dashboard (subscription, templates, team, automation)"
 
 [Line: WAC HH3]
     Field     : WAC Info Field
@@ -916,7 +912,7 @@
 [Line: WAC H17]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "FAILED in Sent Log"
-    Local  : Field : WAC HText : Set As : "The Note column shows why, e.g. voucher not saved, wallet empty, number not on WhatsApp"
+    Local  : Field : WAC HText : Set As : "The Note column shows why, e.g. voucher not saved, no active plan, number not on WhatsApp"
 
 [Field: WAC HKey]
     Use   : Name Field
@@ -1278,7 +1274,6 @@
     Local  : Field : WAC SL Party  : Set As : "Party"
     Local  : Field : WAC SL What   : Set As : "Document / Message"
     Local  : Field : WAC SL Status : Set As : "Status"
-    Local  : Field : WAC SL Cost   : Set As : "Cost"
     Local  : Field : WAC SL Note   : Set As : "Note"
     Local  : Field : Default       : Style  : Normal Bold
 
@@ -1288,7 +1283,7 @@
     Scroll : Vertical
 
 [Line: WAC SL Row]
-    Fields : WAC SL Time, WAC SL Party, WAC SL What, WAC SL Status, WAC SL Cost, WAC SL Note
+    Fields : WAC SL Time, WAC SL Party, WAC SL What, WAC SL Status, WAC SL Note
 
 [Field: WAC SL Time]
     Use    : Name Field
@@ -1306,15 +1301,10 @@
     Use    : Name Field
     Set As : $STATUS
     Width  : 10% Page
-[Field: WAC SL Cost]
-    Use    : Name Field
-    Set As : $COST
-    Align  : Right
-    Width  : 9% Page
 [Field: WAC SL Note]
     Use    : Name Field
     Set As : $NOTE
-    Width  : 27% Page
+    Width  : 36% Page
 
 ;; ---------------------------------------------------------------- more numbers for one send
 [Report: WAC More Form]

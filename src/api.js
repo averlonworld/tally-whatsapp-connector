@@ -4,7 +4,6 @@ const db = require('./db');
 const auth = require('./auth');
 const tally = require('./tally');
 const wa = require('./whatsapp');
-const wallet = require('./wallet');
 const share = require('./share');
 const inbox = require('./inbox');
 const settings = require('./settings');
@@ -141,7 +140,7 @@ r.get('/history', (req, res) => {
   else if (docType) { where.push('m.doc_type=?'); args.push(docType); }
   if (status) { where.push('m.status=?'); args.push(status); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ?)'); args.push(...Array(4).fill(`%${q}%`)); }
-  res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_ref, m.file_name, m.status, m.cost, m.created_at, m.meta IS NOT NULL can_resend,
+  res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
     m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
@@ -245,7 +244,7 @@ r.post('/support/tickets', wrap(async (req, res) => {
     const s = wa.getState();
     const jobsFailed = db.prepare("SELECT label, error FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 3").all();
     message += `\n\n--- System details (added by the connector) ---\nVersion: ${require('../package.json').version}\nWhatsApp: ${s.status}${s.error ? ' (' + s.error + ')' : ''}\nTally company: ${tally.currentCompany() || '-'}`
-      + `\nPlan: ${lic.enabled ? `${lic.plan || '-'} (${lic.active ? 'active' : lic.reason}), till ${lic.endText || '-'}` : 'wallet'}`
+      + `\nPlan: ${lic.plan || '-'} (${lic.active ? 'active' : lic.reason}), till ${lic.endText || '-'}`
       + (jobsFailed.length ? `\nRecent failures: ${jobsFailed.map((j) => `${j.label}: ${j.error}`).join(' | ')}` : '');
   }
   const row = db.prepare('INSERT INTO tickets (type, subject, message, created_by) VALUES (?,?,?,?)').run(type, subject, message, req.user.id);
@@ -334,7 +333,6 @@ r.get('/stats', (req, res) => {
     openChats: s("SELECT COUNT(*) n FROM conversations WHERE status='open'"),
     unread: s('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
-    balance: wallet.balance(),
     remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
     recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
       FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
@@ -342,7 +340,7 @@ r.get('/stats', (req, res) => {
     onboarding: {
       whatsapp: wa.isConnected(),
       business: !!(settings.raw('business')),
-      wallet: require('./licence').enabled() ? require('./licence').status().active : wallet.balance() > 0,
+      plan: licence.status().active,
       firstSend: s("SELECT COUNT(*) n FROM messages WHERE direction='out'") > 0,
       tdl: settings.raw('tdlDownloaded') === 'true',
     },
@@ -356,14 +354,6 @@ r.post('/notifications/read', (req, res) => {
   db.prepare('UPDATE notifications SET read=1 WHERE user_id IS NULL OR user_id=?').run(req.user.id);
   res.json({ ok: true });
 });
-
-// ---- Wallet ----
-r.get('/wallet', (req, res) => res.json(wallet.summary()));
-r.post('/wallet/recharge', auth.requireAdmin, wrap(async (req, res) => {
-  const balance = wallet.recharge(req.body.amount, req.user.id, req.body.note);
-  inbox.emit('wallet', { balance });
-  res.json({ balance });
-}));
 
 // ---- Team ----
 r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.role,u.active,

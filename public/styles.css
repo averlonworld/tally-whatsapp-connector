@@ -100,7 +100,7 @@ input[type=checkbox]{width:16px;height:16px;accent-color:var(--brand);cursor:poi
 .profile .sec{border-top:1px solid var(--bd);padding-top:12px;margin-top:12px}
 .kv{display:flex;justify-content:space-between;padding:4px 0;font-size:13px}.kv span{color:var(--mut)}
 .big-bal{font-size:28px;font-weight:750;letter-spacing:-.02em}
-.wallet-hero{background:linear-gradient(135deg,#00a884,#05735f);color:#fff;border:0}.wallet-hero .mut{color:#d6f5ec}
+
 .bars{display:flex;align-items:flex-end;gap:4px;height:140px;padding-top:10px}.bars div{flex:1;background:var(--brand);border-radius:4px 4px 0 0;min-height:2px;position:relative}
 .bars div:hover::after{content:attr(data-t);position:absolute;bottom:100%;left:50%;transform:translateX(-50%);background:var(--ink);color:var(--card);padding:3px 7px;border-radius:5px;font-size:11px;white-space:nowrap}
 .switch{position:relative;width:42px;height:24px;flex:none}.switch input{opacity:0;width:0;height:0}

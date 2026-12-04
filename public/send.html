@@ -47,11 +47,10 @@ async function main() {
         ${hasPay ? '<label style="display:flex;gap:8px;align-items:center;margin-top:10px"><input type="checkbox" id="spay" checked> Include payment link & UPI QR</label>' : ''}
         ${isRem ? '<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="satt" checked> Attach ledger statement PDF</label>' : ''}
       </div><div><label class="f" style="margin-top:0">Preview</label><div class="wa-prev" id="wp"></div></div></div>
-      <div style="display:flex;gap:10px;align-items:center;margin-top:16px;border-top:1px solid var(--bd);padding-top:14px"><span class="mut" id="cost" style="flex:1"></span>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:16px;border-top:1px solid var(--bd);padding-top:14px"><span style="flex:1"></span>
         <button class="sec" onclick="window.close()">Cancel</button><button id="go">Send on WhatsApp</button></div><div id="res"></div>`;
     const attach = () => !isRem || $('#satt').checked;
-    const paint = () => { $('#wp').innerHTML = `<div class="bub out">${attach() ? `<div class="doc"><div class="pdf">PDF</div><b style="font-size:13px">${esc(d.fileName)}</b></div>` : ''}${waFmt($('#sm').value)}<div class="meta">✓✓</div></div>`;
-      $('#cost').textContent = 'Cost ' + inr(attach() ? settings.pricing.document : settings.pricing.text); };
+    const paint = () => { $('#wp').innerHTML = `<div class="bub out">${attach() ? `<div class="doc"><div class="pdf">PDF</div><b style="font-size:13px">${esc(d.fileName)}</b></div>` : ''}${waFmt($('#sm').value)}<div class="meta">✓✓</div></div>`; };
     $('#sm').oninput = paint; if ($('#satt')) $('#satt').onchange = paint; paint();
     const pay = () => ($('#spay') ? $('#spay').checked : false);
     $('#pv').onclick = async () => { try { window.open(URL.createObjectURL(await api('/documents/preview?' + new URLSearchParams({ ...req, includePayment: pay() })))); } catch (e) { toast(e.message, 'err'); } };
@@ -59,7 +58,7 @@ async function main() {
       const phone = $('#sp').value.replace(/[^0-9]/g, ''); if (!phone) return toast('Enter a WhatsApp number', 'err');
       e.target.disabled = true; e.target.innerHTML = '<span class="spin"></span> Sending…';
       try { const r = await api('/share', { method: 'POST', body: { ...req, phone, message: $('#sm').value, includePayment: pay(), ...(isRem ? { attachStatement: $('#satt').checked } : {}) } });
-        box.innerHTML = `<div class="empty" style="padding:50px 20px"><div style="font-size:54px">✅</div><h2>Sent on WhatsApp</h2><p class="mut">${esc(d.party || '+' + phone)} · cost ${inr(r.cost)} · wallet ${inr(r.balance)}</p><p class="mut">This window will close automatically.</p><button class="sec" onclick="window.close()">Close</button></div>`;
+        box.innerHTML = `<div class="empty" style="padding:50px 20px"><div style="font-size:54px">✅</div><h2>Sent on WhatsApp</h2><p class="mut">${esc(d.party || '+' + phone)}</p><p class="mut">This window will close automatically.</p><button class="sec" onclick="window.close()">Close</button></div>`;
         setTimeout(() => window.close(), 3000);
       } catch (err) { toast(err.message, 'err'); e.target.disabled = false; e.target.textContent = 'Send on WhatsApp'; }
     };

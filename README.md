@@ -32,13 +32,13 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 | **Preview** reports before sending | Dashboard → Send from Tally → Financial reports → **Preview** shows the PDF fresh from Tally in a window with **Send on WhatsApp**. In Tally, the Balance Sheet / P&L send forms have **Alt+V Preview PDF** (opens in the browser). |
 | Get a **daily business summary** | Dashboard → Automation → **Daily business summary to you**: every evening one WhatsApp to you/partners with the day's sales, receipts, payments, money to receive and overdue parties (per company). *See today's summary* shows it first. |
 | Send **monthly statements** | Dashboard → Automation → **Monthly statements to parties**: on the chosen day, last month's statement PDF to every customer with a balance, within the sending limits. |
-| Pay by **subscription** | Dashboard → **Subscription**: sign in with your Licentic customer account (or start the free plan with name, mobile and email), see plan, end date and days left, and buy or renew a plan (secure Licentic checkout, GST invoice by email). When the plan ends, WhatsApp is **paused**: nothing is sent, Tally and the dashboard say *buy or renew a plan*, and queued documents wait. After paying press **Check again**: WhatsApp turns back on by itself (no new QR scan) and the queue goes out. You get a warning 7 days before the end. In Tally the WhatsApp screen shows the plan where the wallet used to be. |
+| Pay by **subscription** | Dashboard → **Subscription**: sign in with your Licentic customer account (or start the free plan with name, mobile and email), see plan, end date and days left, and buy or renew a plan (secure Licentic checkout, GST invoice by email). When the plan ends, WhatsApp is **paused**: nothing is sent, Tally and the dashboard say *buy or renew a plan*, and queued documents wait. After paying press **Check again**: WhatsApp turns back on by itself (no new QR scan) and the queue goes out. You get a warning 7 days before the end. In Tally the WhatsApp screen shows the plan and days left. |
 | Get **support** | Dashboard → **Support**: raise a ticket (technical problem, bug, billing, feature request, demo…). It goes straight to the support team's Licentic inbox with optional system details (WhatsApp and Tally status, plan, recent failures; no customer data). Tickets written offline are kept and can be sent again with **Retry**. When signed in to Licentic, each ticket shows its help desk number, status (*Waiting for your reply*, *Resolved*…) and the whole conversation; support's answers raise a notification and you can reply from the connector. |
 | Clean up master data | **Alt+U Parties without Mobile No.** lists debtors and creditors who can't receive WhatsApp yet |
 | Send reports to your CA, partner or bank | **Alt+B / F8** opens a Tally form to pick a party (list of ledgers with Mobile No.) or type a number |
 | Talk to a customer | **Alt+N New Message**; **F5 Messages** shows replies and what you sent |
 | Check what went out | **F6 Sent Log**: Sending… / Sent / Delivered / Read / **FAILED (with the reason)**, cost, and source (from Tally / automatic / dashboard) |
-| Set up | **Alt+L Link WhatsApp**: enter your number and get a code to type into WhatsApp. No QR, no browser. The WhatsApp screen also shows linked number, plan (or wallet), Tally company, sent today, new replies, queue, failures, last send and automation status. |
+| Set up | **Alt+L Link WhatsApp**: enter your number and get a code to type into WhatsApp. No QR, no browser. The WhatsApp screen also shows linked number, plan, Tally company, sent today, new replies, queue, failures, last send and automation status. |
 
 **Made for Tally users**
 - **F12 Settings inside Tally** (Gateway → W: WhatsApp → F12): Yes/No options in a normal Tally configuration screen, remembered after restart. No file editing:
@@ -48,7 +48,7 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
   - Offer to send after saving Sales / Receipt · Tip when the party has no Mobile No.
   - Connector computer, port and access key, with an automatic connection test when you save
 - **No accidental double sends:** *"Sales INV-101 was already sent to Sharma Traders 2 hour(s) ago - Read. Send again?"* The same applies to statements and reminders, and to anything still being sent.
-- **Problems caught before you press Yes:** WhatsApp not linked, plan ended (or wallet empty), connector not running, party without Mobile No. Each message says exactly what to do.
+- **Problems caught before you press Yes:** WhatsApp not linked, no active plan, connector not running, party without Mobile No. Each message says exactly what to do.
 - **The question shows what will be sent:** voucher type, number, amount, party and WhatsApp number (ledger balance for statements and reminders).
 - **Alt+H Shortcuts** screen in Tally with every key and troubleshooting tips; **Alt+D** opens the dashboard for subscription, support, templates, team and automation.
 
@@ -71,9 +71,8 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
   - **Thank-you on payment:** when a Receipt is entered, the party gets a confirmation.
   - **Automatic payment reminders:** a daily run at your chosen time, every N days, above a minimum amount, with an optional statement PDF.
 - **Subscription** (when Licentic is set up): plan, validity, plans with checkout links, sign-in, Check again. **Support:** tickets and their history.
-- **Wallet** (when subscriptions are not set up): balance, approximate number of documents left, 30-day spend chart, recharge and transaction history. Sending stops when the balance runs out, and you get a low-balance alert.
 - **Team:** admin and agent roles, workload per user, enable/disable users, change passwords.
-- **Settings:** business profile with logo, address, GSTIN, UPI ID and bank details (printed on PDFs); **editable message templates** with variables and a live preview; quick replies; Tally connection with a test button; pricing.
+- **Settings:** business profile with logo, address, GSTIN, UPI ID and bank details (printed on PDFs); **editable message templates** with variables and a live preview; quick replies; Tally connection with a test button.
 - Dark mode, phone layout, and the add-on downloads ready-configured.
 
 ## Quick start (Windows)
@@ -83,7 +82,7 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 3. In TallyPrime: **F1 (Help) → Settings → Connectivity → Client/Server configuration** → TallyPrime acts as **Both**, port **9000**.
 4. Load the add-on: **F1 (Help) → TDLs & Add-ons → Manage Local TDLs** → *Load TDL files on startup* = **Yes** → *List of TDL files* = full path of `tdl\WhatsAppConnector.tdl` (optionally also `tdl\WhatsAppConnector-Extras.tdl`, listed after it). TallyPrime 2.0 or later is recommended. If you changed the port, use the copy from **Settings → Tally connection → Download add-on** in the dashboard instead.
 5. In Tally: **Gateway of Tally → W: WhatsApp → Alt+L Link WhatsApp**. Enter your number and type the code into WhatsApp on your phone (*Linked devices → Link a device → Link with phone number instead*).
-6. One-time setup in the dashboard (http://localhost:3500, login `admin@local` / `admin123`): business name, GSTIN, UPI ID and logo, and your plan (**Subscription**: sign in or start the free plan; or a wallet recharge when subscriptions are off). Change the admin password under **Team**.
+6. One-time setup in the dashboard (http://localhost:3500, login `admin@local` / `admin123`): business name, GSTIN, UPI ID and logo, and your plan (**Subscription**: sign in or start the free plan). Change the admin password under **Team**.
 7. Open any saved sales invoice in Tally and press **Alt+W**.
 
 > Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. That's where the add-on finds the WhatsApp number.
@@ -120,7 +119,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |
 | `RAZORPAY_KEY_ID/SECRET` | Optional Razorpay payment links in addition to UPI |
 | `BUSINESS_*`, `COST_*` | Initial defaults (editable in Settings) |
-| `LICENTIC_PRODUCT` | Product code in Licentic. **Set = subscription billing** (the wallet is switched off); empty = prepaid wallet |
+| `LICENTIC_PRODUCT` | **Required.** This connector's product code (or id) from Licentic's Products page. Billing is by subscription only; without it sending stays paused |
 | `LICENTIC_PRODUCT_NAME` | Product name as it appears on the customer's licence (used to pick the right licence; optional) |
 | `LICENTIC_URL` | Licentic address (default `https://dashboard.licentic.org`) |
 | `LICENTIC_FREE_PLAN` | Plan given by *Start free plan* (default `Free`) |
@@ -140,7 +139,6 @@ src/
   settings.js     Dashboard-editable settings & default templates
   pdf.js          Invoice / statement / report PDFs (logo, bank details, UPI QR)
   payments.js     UPI links, QR codes, Razorpay links
-  wallet.js       Balance, debits, recharge, usage (only when subscriptions are off)
   licence.js      Licentic subscription: sign-in, licence check every 6 h, pause/resume WhatsApp, plans, tickets
   inbox.js        Contacts, conversations, messages, notifications
   db.js           SQLite schema & migrations (data/connector.db)
@@ -156,16 +154,15 @@ start-windows.bat One-click start for Windows
   - `docType`: `voucher` | `ledger` | `reminder` | `balance-sheet` | `profit-loss`
 - `GET /api/conversations` · `GET /api/conversations/:id/messages|profile` · `POST /api/conversations/:id/assign|status|link` · `POST /api/messages/send`
 - `GET /api/history` · `POST /api/history/:id/resend`
-- `GET /api/settings` · `PUT /api/settings/:key` (business, tally, pricing, templates, quickReplies, automation)
+- `GET /api/settings` · `PUT /api/settings/:key` (business, tally, templates, quickReplies, automation)
 - `GET /api/automation/status` · `POST /api/automation/poll|reminders`
 - `GET /api/license` · `POST /api/license/check|login|register|logout` · `GET /api/license/plans`
 - `GET/POST /api/support/tickets` · `POST /api/support/tickets/:id/retry|reply` (status and replies come from Licentic's help desk, `/api/support`)
-- `GET /api/wallet` · `POST /api/wallet/recharge` · `GET/POST/PATCH /api/users` · `GET /api/stats` · `GET /api/notifications`
+- `GET/POST/PATCH /api/users` · `GET /api/stats` · `GET /api/notifications`
 
 ## Notes
 - This uses WhatsApp's multi-device (linked device) protocol with your normal WhatsApp or WhatsApp Business number. It is meant for genuine communication with your own customers. Bulk sends are paced automatically; avoid unsolicited mass messaging, which can get a number banned.
 - **Subscription:** the connector never stores a Licentic organization API key. It signs in as the customer and only reads that customer's own licences. The plan is checked every 6 hours; without internet it keeps working for up to 3 days after the last successful check.
-- The wallet (used when `LICENTIC_PRODUCT` is empty) is an internal prepaid ledger for tracking and controlling messaging spend.
 - Everything is stored locally in `data/` (database + WhatsApp session). Back it up and keep it private.
 
 ## License

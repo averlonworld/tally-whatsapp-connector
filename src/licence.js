@@ -1,8 +1,9 @@
 /**
  * Subscription licensing through Licentic (https://dashboard.licentic.org).
  *
- * On when LICENTIC_PRODUCT is set in .env (the product's code in Licentic); otherwise the connector keeps the
- * prepaid wallet. The customer signs in with their own Licentic customer account (or starts the free plan from
+ * This is the only way to pay: LICENTIC_PRODUCT in .env is this connector's product code (or id) in Licentic.
+ * Without it nothing can be sent ("subscription not set up"). Safe mode (WA_MOCK=true) only simulates WhatsApp,
+ * so it does not check the subscription. The customer signs in with their own Licentic customer account (or starts the free plan from
  * the dashboard), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses).
  *
@@ -21,7 +22,8 @@ const TENANT = process.env.LICENTIC_TENANT || '';
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
 const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
 
-const enabled = () => !!PRODUCT;
+const SAFE = String(process.env.WA_MOCK).toLowerCase() === 'true'; // simulated WhatsApp: nothing is really sent
+const configured = () => !!PRODUCT;
 const load = () => { try { return JSON.parse(settings.raw(KEY) || '{}'); } catch { return {}; } };
 const store = (s) => { settings.setRaw(KEY, JSON.stringify(s)); return s; };
 
@@ -60,6 +62,7 @@ async function login(email, password, mfaCode, mfaToken) {
 
 /** Free plan from inside the connector: Licentic creates the account and emails a link to set the password */
 async function register({ name, mobile, email }) {
+  if (!configured()) throw new Error(NOT_SET_UP);
   const r = await call('POST', '/api/external/register', { name, mobile, email: String(email).trim().toLowerCase(), productId: PRODUCT, plan: FREE_PLAN });
   const s = load();
   const l = r.license || {};
@@ -86,14 +89,15 @@ async function refresh(s) {
 const matchesProduct = (l) => {
   const p = String(l.product || '').toLowerCase();
   if (PRODUCT_NAME) return p === PRODUCT_NAME.toLowerCase();
-  const code = PRODUCT.toLowerCase().replace(/_[a-z0-9]{3,5}$/, '').replace(/_/g, ' '); // TALLY_WHATSAPP_X1Y2 -> "tally whatsapp"
-  return p.includes(code) || p.replace(/\s+/g, '').includes(code.replace(/\s+/g, '')) || /whatsapp/.test(p);
+  const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const code = norm(PRODUCT.replace(/_[A-Za-z0-9]{3,5}$/, '')); // TALLY-WHATSAPP-CONNECTOR_NDPH -> "tallywhatsappconnector"
+  return (code && norm(p).includes(code)) || /whatsapp/.test(p); // a product id (not a code) is matched by the name
 };
 
 let checking = null;
 let lastActive = null;
 function check({ force = false } = {}) {
-  if (!enabled()) return Promise.resolve(status());
+  if (!configured()) { applyState(); return Promise.resolve(status()); }
   if (checking && !force) return checking;
   checking = (async () => {
     let s = load();
@@ -121,7 +125,8 @@ function check({ force = false } = {}) {
 }
 
 function evaluate(s = load()) {
-  if (!enabled()) return { active: true, reason: '' };
+  if (SAFE) return { active: true, reason: 'SAFE_MODE' };
+  if (!configured()) return { active: false, reason: 'NOT_SET_UP' };
   if (!s.email) return { active: false, reason: 'NO_ACCOUNT' };
   if (!s.endDate) return { active: false, reason: 'NO_PLAN' };
   if (s.status && !['active'].includes(s.status)) return { active: false, reason: String(s.status).toUpperCase() };
@@ -130,6 +135,7 @@ function evaluate(s = load()) {
   return { active: true, reason: '' };
 }
 
+const NOT_SET_UP = 'Subscriptions are not set up on this connector yet (LICENTIC_PRODUCT in the .env file). Contact your Tally WhatsApp Connector provider.';
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
 function status() {
@@ -137,6 +143,7 @@ function status() {
   const e = evaluate(s);
   const daysLeft = s.endDate ? Math.ceil((new Date(s.endDate) - Date.now()) / 86400000) : null;
   const text = {
+    NOT_SET_UP,
     NO_ACCOUNT: 'Sign in with your Licentic account or start the free plan.',
     NO_PLAN: 'No active plan. Buy a plan to start sending on WhatsApp.',
     EXPIRED: `Your plan${s.plan ? ` (${s.plan})` : ''} ended on ${fmt(s.endDate)}. Buy or renew a plan to send on WhatsApp again.`,
@@ -146,7 +153,7 @@ function status() {
     SUSPENDED: 'Your subscription is suspended. Contact support.', REVOKED: 'Your subscription was cancelled. Buy a plan to continue.',
   }[e.reason] || (e.active ? '' : 'Your subscription is not active. Buy a plan to continue.');
   return {
-    enabled: enabled(), active: e.active, reason: e.reason, message: text, notice: s.message || '',
+    configured: configured(), safeMode: SAFE, active: e.active, reason: e.reason, message: text, notice: s.message || '',
     email: s.email || '', name: s.name || '', signedIn: !!(s.token || s.refreshToken), plan: s.plan || '', status: s.status || '',
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
@@ -173,7 +180,7 @@ function assertActive() {
 
 /** Plans for the "Buy plan" screen (Licentic's public pricing feed, each with its checkout link) */
 async function plans() {
-  if (!enabled()) return [];
+  if (!configured()) return [];
   const r = await call('GET', `/api/public/pricing/${encodeURIComponent(PRODUCT)}`);
   return (r.plans || r.data?.plans || []).map((p) => ({ name: p.name || p.plan, price: p.unitPrice, users: p.users, features: p.features || [],
     cycles: p.cycles || p.billing || {}, checkoutUrl: p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}?cycle=yearly` : '') }));
@@ -209,7 +216,7 @@ const toReplies = (messages = []) => messages
 async function syncTickets() {
   const db = require('./db');
   const local = db.prepare("SELECT id, remote_id, subject, status, replies, updated_at FROM tickets WHERE remote_id IS NOT NULL AND remote_id != '' ORDER BY id DESC LIMIT 100").all();
-  if (!enabled() || !local.length || !status().signedIn) return { synced: 0 };
+  if (!local.length || !status().signedIn) return { synced: 0 };
   const list = await asCustomer('GET', '/api/support/tickets?limit=100');
   const byId = Object.fromEntries((list.tickets || []).map((t) => [String(t.id), t]));
   let synced = 0;
@@ -237,8 +244,8 @@ async function replyTicket(remoteId, message) {
 
 let warnedDay = '';
 function start() {
-  if (!enabled()) return;
   applyState();
+  if (!configured()) console.warn('  Subscription: LICENTIC_PRODUCT is not set in .env, so WhatsApp sending is paused.');
   setTimeout(() => check().catch(() => {}), 4000);
   setInterval(() => {
     check().catch(() => {});
@@ -250,4 +257,4 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { enabled, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };

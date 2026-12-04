@@ -9,7 +9,6 @@ const DEFAULTS = {
     footer: 'Thank you for your business!',
   },
   tally: { url: config.tally.url, company: config.tally.company },
-  pricing: { text: config.pricing.text, document: config.pricing.document, lowBalance: config.pricing.lowBalance },
   templates: {
     invoice: 'Dear {party},\n\nThank you for your business! 🙏\nPlease find attached *{type} {number}* dated {date} for *{amount}*.\n{payment}\n\nRegards,\n{business}',
     salesOrder: 'Dear {party},\n\nWe confirm your order *{number}* dated {date} for *{amount}*. The order confirmation is attached.\n\nRegards,\n{business}',

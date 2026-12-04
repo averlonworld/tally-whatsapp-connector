@@ -17,7 +17,6 @@ const express = require('express');
 const db = require('./db');
 const tally = require('./tally');
 const wa = require('./whatsapp');
-const wallet = require('./wallet');
 const share = require('./share');
 const settings = require('./settings');
 const automation = require('./automation');
@@ -184,13 +183,11 @@ function checkCompany() {
   const co = tally.currentCompany();
   if (!companies.isEnabled(co)) throw Object.assign(new Error(`WhatsApp is switched off for the company "${co}". Turn it on in Gateway > WhatsApp > F12 Settings, or in the dashboard > Settings > Companies.`), { code: 'OFF' });
 }
-function checkReady(kind = 'document') {
+function checkReady() {
   checkCompany();
   const lic = licence.status();
-  if (!lic.active) throw Object.assign(new Error(`WhatsApp is paused. ${lic.message} Buy or renew: dashboard > Subscription (Alt+D), or ${lic.portalUrl}`), { code: 'EXPIRED' });
+  if (!lic.active) throw Object.assign(new Error(lic.reason === 'NOT_SET_UP' ? `WhatsApp is paused. ${lic.message}` : `WhatsApp is paused. ${lic.message} Buy or renew: dashboard > Subscription (Alt+D), or ${lic.portalUrl}`), { code: 'EXPIRED' });
   if (!wa.isConnected()) throw new Error('WhatsApp is not linked. Open Gateway of Tally > WhatsApp > Link WhatsApp (Alt+L).');
-  const cost = wallet.costFor(kind);
-  if (!lic.enabled && wallet.balance() < cost) throw new Error(`Wallet balance is ${rs(wallet.balance())}. Please recharge (dashboard > Wallet) to send.`);
   wa.checkLimit(); // shows the hourly / daily limit message inside Tally
 }
 
@@ -232,20 +229,20 @@ r.get('/queue', (req, res) => {
 /** Free-text message (no Tally data needed, so it is sent right away) */
 r.get('/reply', async (req, res) => {
   try {
-    checkReady('text');
+    checkReady();
     const text = String(req.query.text || '').trim();
     if (!text) throw new Error('Message is empty');
     const to = String(req.query.to || req.query.party || '').trim();
     const phone = digits(req.query.phone) || (to && (db.prepare('SELECT phone FROM contacts WHERE name=? OR ledger=? ORDER BY id DESC').get(to, to)?.phone || share.savedPhone(to))) || '';
     if (!phone) throw new Error('Choose a party with a mobile number, or type a WhatsApp number.');
     const m = await wa.send({ phone, text, userId: null, contactName: to || null, ledger: to || null, party: to || null, meta: { source: 'tally' } });
-    ok(res, `Message sent to ${to || '+' + phone}.${m.balance !== null && m.balance !== undefined ? ` Wallet balance ${rs(m.balance)}.` : ''}`);
+    ok(res, `Message sent to ${to || '+' + phone}.`);
   } catch (e) { fail(res, new Error('Not sent: ' + e.message)); }
 });
 
 /**
  * Pre-send check (local data only, never calls Tally):
- *  ERROR -> not ready (WhatsApp not linked / no balance), MESSAGE says what to do
+ *  ERROR -> not ready (WhatsApp not linked / no active plan), MESSAGE says what to do
  *  SENT  -> this document was already sent; MESSAGE describes when and its status
  *  OK    -> ready, not sent before
  */
@@ -258,7 +255,7 @@ function ago(t) {
 r.get('/check', (req, res) => {
   try {
     const doc = String(req.query.doc || 'voucher').toLowerCase();
-    checkReady(doc === 'message' ? 'text' : 'document');
+    checkReady();
     const ref = String(req.query.ref || '').trim();
     if (!ref) return ok(res, '');
     const m = db.prepare(`SELECT m.*, COALESCE(m.party, c.name) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
@@ -278,10 +275,10 @@ r.get('/phone', (req, res) => {
   send(res, { STATUS: phone ? 'OK' : 'NONE', MESSAGE: phone || '' });
 });
 
-/** "Plan" line on Tally's WhatsApp screen: the subscription, or the wallet balance when there is no subscription */
+/** "Plan" line on Tally's WhatsApp screen */
 function planText() {
   const l = licence.status();
-  if (!l.enabled) return `Wallet ${rs(wallet.balance())}`;
+  if (l.safeMode) return 'Safe mode - WhatsApp is simulated, subscription not checked';
   if (!l.active) return `NOT ACTIVE - ${l.message}`;
   return `${l.plan || 'Active'} - valid till ${l.endText}${l.daysLeft !== null ? ` (${l.daysLeft} day${l.daysLeft === 1 ? '' : 's'} left${l.expiringSoon ? ' - renew soon' : ''})` : ''}`;
 }
@@ -292,15 +289,14 @@ r.get('/status', (req, res) => {
   const last = db.prepare('SELECT j.*, m.status ms FROM jobs j LEFT JOIN messages m ON m.id=j.message_id ORDER BY j.id DESC LIMIT 1').get();
   const lastText = last ? `${last.label}${last.party ? ' - ' + last.party : ''}: ${last.status === 'sent' ? (STATUS[last.ms] || 'Sent') : last.status === 'failed' ? 'FAILED (' + last.error + ')' : 'Sending...'} (${when(last.created_at)})` : '-';
   ok(res, '', {
-    WHATSAPP: s.status === 'expired' ? 'PAUSED - subscription ended (Alt+D > Subscription to renew)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
-    NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', WALLET: planText(),
+    WHATSAPP: s.status === 'expired' ? 'PAUSED - no active subscription (Alt+D > Subscription)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
+    NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', PLAN: planText(),
     TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
     SENTTODAY: n("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     UNREAD: n('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
     QUEUE: n("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')"),
     FAILED: n("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND created_at >= datetime('now','-1 day')"),
     LASTSEND: lastText, AUTOSEND: a.autoSend ? `On (${a.autoSendTypes.join(', ')})` : 'Off', REMINDERS: a.reminders ? `On (daily ${a.reminderHour}:00, every ${a.reminderEveryDays} days)` : 'Off',
-    PRICING: `Text ${rs(wallet.costFor('text'))} / Document ${rs(wallet.costFor('document'))}`,
   });
   // Tally is evidently running (it is asking). Recheck soon, once it is free again, instead of waiting for the 60 s timer.
   if (!tallyState.connected) setTimeout(refreshTally, 3000);
@@ -343,7 +339,7 @@ r.get('/sent', (req, res) => {
     WHERE m.direction='out' AND (? = '' OR m.company IS NULL OR m.company = ?) ORDER BY m.id DESC LIMIT 150`).all(tally.currentCompany(), tally.currentCompany()).map((m) => ({
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
     WHAT: m.doc_type ? `${LABEL[m.doc_type] || m.doc_type}${m.doc_type === 'voucher' && m.doc_ref ? ' ' + m.doc_ref : ''}` : cut(m.body, 40),
-    STATUS: STATUS[m.status] || m.status, COST: rs(m.cost), NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
+    STATUS: STATUS[m.status] || m.status, NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
   }));
   const rows = [...jobs, ...msgs].sort((a, b) => (b.at || 0) - (a.at || 0)).map(({ at, ...x }) => x);
   sendRows(res, rows.length ? rows : [{ TIME: '', PARTY: 'Nothing sent yet', WHAT: '', STATUS: '', COST: '', NOTE: '' }]);
