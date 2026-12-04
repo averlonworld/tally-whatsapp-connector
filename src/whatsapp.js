@@ -76,6 +76,7 @@ async function start() {
     if (connection === 'open') {
       setState({ status: 'connected', qr: null, error: null, me: { id: sock.user?.id, name: sock.user?.name } });
       console.log('WhatsApp connected as', sock.user?.id);
+      setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
@@ -174,7 +175,7 @@ function send(opts) {
 async function sendNow(opts) {
   const licence = require('./licence');
   licence.assertActive();
-  if (state.status !== 'connected' || !sock) throw new Error('WhatsApp is not connected. Scan the QR code first.');
+  if (state.status !== 'connected' || !sock) throw Object.assign(new Error('WhatsApp is not connected. Link it (dashboard or Tally > WhatsApp > Alt+L), or check the phone and internet.'), { code: 'OFFLINE' });
   checkLimit();
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
@@ -184,7 +185,7 @@ async function sendNow(opts) {
   const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
   const msg = inbox.addMessage({
     conversationId: conversation.id, direction: 'out', kind, body: opts.text || '',
-    fileName: opts.document?.fileName, docType: opts.document?.docType || opts.docType, docRef: opts.document?.docRef || opts.docRef,
+    fileName: opts.document?.fileName, docType: opts.document?.docType || opts.docType, docRef: opts.document?.docRef || opts.docRef, docVtype: opts.docVtype,
     sentBy: opts.userId, meta: opts.meta, party: opts.party,
   });
   try {

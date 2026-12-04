@@ -13,6 +13,7 @@
 ;;                                       parties without mobile no., messages, sent log,
 ;;                                       new message, Balance Sheet / P&L,
 ;;                                       F12 Settings, Alt+H Shortcuts, Alt+D Dashboard
+;;  Ctrl+Alt+D anywhere (Gateway, vouchers, Day Book, ledgers) opens the connector dashboard
 ;;
 ;;  Friendly by design: warns before sending the same document twice, stops early with
 ;;  a clear reason (not linked / no active plan / no mobile no.), shows amount & number in
@@ -118,6 +119,9 @@
 ;; WhatsApp on/off for the open company (kept by the connector, shown in F12) and "asked from voucher save"
 [Variable: vWACCoOn]
     Type : Logical
+;; invoice PDF: Tally's own print format (Yes) or the connector's design (No); kept by the connector
+[Variable: vWACTallyFmt]
+    Type : Logical
 [Variable: vWACFromSave]
     Type : Logical
 
@@ -142,6 +146,7 @@
     vWACURL     : ""
     vWACStatus  : ""
     vWACCoOn    : Yes
+    vWACTallyFmt : No
     vWACFromSave : No
     vWACCode    : ""
     vWACPhone   : ""
@@ -401,7 +406,7 @@
     Filter : WACVchIdMatch
 
 [#Form: Voucher]
-    Add : Button : WAC VchForm Btn
+    Add : Button : WAC VchForm Btn, WAC Open Dash
     ;; Ask to send right after saving a Sales / Receipt voucher (switch off in F12 Settings)
     On  : Form Accept : @@WACAskOnSave : Call : WACCapture
     On  : Form Accept : @@WACAskOnSave : Form Accept
@@ -450,7 +455,7 @@
    120 : SET : vWACSvParty : ""
 
 [#Form: Day Book]
-    Add : Button : WAC Voucher Btn
+    Add : Button : WAC Voucher Btn, WAC Open Dash
 
 ;; The Day Book form has no voucher context: put Alt+W on the voucher row so it sends the highlighted voucher.
 ;; Ledger Vouchers uses the same line, so there too Alt+W sends the highlighted voucher.
@@ -483,7 +488,7 @@
 ;; Alt+W is taken here by Tally's own "GST Portal View" button (and by the voucher row key above),
 ;; so the statement uses Ctrl+Alt+S
 [#Form: Ledger Vouchers]
-    Add : Button : WAC LV Statement, WAC LV Reminder
+    Add : Button : WAC LV Statement, WAC LV Reminder, WAC Open Dash
 
 [Button: WAC LV Statement]
     Key    : Ctrl + Alt + S
@@ -496,7 +501,7 @@
     Action : Call : WACSendLedger : ##LedgerName : "reminder"
 
 [#Form: Ledger]
-    Add : Button : WAC LM Statement, WAC LM Reminder
+    Add : Button : WAC LM Statement, WAC LM Reminder, WAC Open Dash
 
 [Button: WAC LM Statement]
     Key    : Alt + W
@@ -511,6 +516,7 @@
 ;; ---------------------------------------------------------------- Gateway of Tally > WhatsApp
 [#Menu: Gateway of Tally]
     Add : Key Item : WhatsApp : W : Display : WAC Home
+    Add : Button   : WAC Open Dash
 
 ;; Opens a connector-backed screen with fresh data (Tally caches HTTP results per URL).
 ;; Used by buttons only: a Gateway menu item cannot Call a function (Tally greys it out).
@@ -669,6 +675,11 @@
     Key    : Alt + D
     Title  : "Dashboard"
     Action : Browse URL : @@WACDashURL
+;; Opens the connector dashboard in the browser from the Gateway, vouchers, Day Book and ledgers
+[Button: WAC Open Dash]
+    Key    : Ctrl + Alt + D
+    Title  : "WA Connector"
+    Action : Browse URL : @@WACDashURL
 
 ;; ---------------------------------------------------------------- Settings (F12) - Tally-style Yes/No options
 [Report: WAC Settings]
@@ -685,10 +696,12 @@
     Variable : vR : String
     00 : SET : vR : $$WACCall:"company?t=1"
     10 : SET : vWACCoOn : NOT (##vWACStatus = "OFF")
+    12 : SET : vR : $$WACCall:"invoice-format?t=1"
+    14 : SET : vWACTallyFmt : ##vWACStatus = "TALLY"
     20 : MODIFY VARIABLES : WAC Settings
 
 [Part: WAC Set Part]
-    Lines : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+    Lines : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SI1, WAC SI2, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
 
 [Line: WAC SH0]
     Field : WAC Info Field
@@ -718,6 +731,13 @@
     Fields : WAC Prompt, WAC SF Attach
     Local  : Field : WAC Prompt : Info : "Attach ledger statement PDF with payment reminders"
 
+[Line: WAC SI1]
+    Fields : WAC Prompt, WAC SF TallyFmt
+    Local  : Field : WAC Prompt : Info : "Invoice PDF in Tally's own print format (No = the connector's invoice design)"
+[Line: WAC SI2]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "   Tally's format is used from inside a voucher and after saving (press E: Export); Day Book, F9 and automatic sends use the connector design."
+    Local : Field : WAC Info Field : Style  : Small
 [Line: WAC SH2]
     Field        : WAC Info Field
     Local        : Field : WAC Info Field : Set As : "After saving a voucher"
@@ -768,6 +788,10 @@
     Use      : Logical Field
     Set As   : ##vWACAskMore
     Modifies : vWACAskMore
+[Field: WAC SF TallyFmt]
+    Use      : Logical Field
+    Set As   : ##vWACTallyFmt
+    Modifies : vWACTallyFmt
 [Field: WAC SF Done]
     Use      : Logical Field
     Set As   : ##vWACShowDone
@@ -810,7 +834,9 @@
 
 [Function: WACTestConn]
     Variable : vR : String
-    00 : SET : vR : $$WACCall:("company?set=" + (if ##vWACCoOn then "Yes" else "No"))
+    Variable : vF : String
+    00 : SET : vF : $$WACCall:("invoice-format?set=" + (if ##vWACTallyFmt then "Tally" else "Connector"))
+    02 : SET : vR : $$WACCall:("company?set=" + (if ##vWACCoOn then "Yes" else "No"))
     05 : IF : ##vWACStatus = "ON" OR ##vWACStatus = "OFF"
     08 :   MSG BOX : "Settings saved" : "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + ".  " + ##vR
     09 :   RETURN
@@ -889,8 +915,8 @@
     Local  : Field : WAC HText : Set As : "Link WhatsApp with a code (WhatsApp > Linked devices > Link with phone number instead)"
 [Line: WAC H13]
     Fields : WAC HKey, WAC HText
-    Local  : Field : WAC HKey  : Set As : "F12 / Alt+D"
-    Local  : Field : WAC HText : Set As : "Settings / open the dashboard (subscription, templates, team, automation)"
+    Local  : Field : WAC HKey  : Set As : "F12 / Alt+D, Ctrl+Alt+D"
+    Local  : Field : WAC HText : Set As : "Settings / open the dashboard (Ctrl+Alt+D also works on the Gateway, vouchers, Day Book and ledgers)"
 
 [Line: WAC HH3]
     Field     : WAC Info Field

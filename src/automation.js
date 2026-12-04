@@ -10,7 +10,7 @@ const settings = require('./settings');
 const wa = require('./whatsapp');
 const inbox = require('./inbox');
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }; // local date (UTC was the day before until 5:30 AM in India)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const keyOf = (v) => `${tally.currentCompany() ? tally.currentCompany() + '|' : ''}${v.type}|${v.number}|${v.date}`;
 const legacyKey = (v) => `${v.type}|${v.number}|${v.date}`; // before companies were tracked
@@ -45,8 +45,10 @@ async function pollVouchers({ force = false } = {}) {
   if (!force && Date.now() - (lastPollAt[co] || 0) < Math.max(1, a.pollMinutes) * 60000) return { sent: 0, skipped: 'Not due' };
   lastPollAt[co] = Date.now();
   const share = require('./share');
-  let sent = 0; const errors = [];
+  const already = inbox.sentDocs('voucher', co); // e.g. sent from Tally's save question
+  let sent = 0; const errors = []; let blocked = '';
   for (const type of types) {
+    if (blocked) break;
     let vouchers;
     try { vouchers = await tally.getVouchers({ type, from: today(), to: today() }); }
     catch (e) { errors.push(`Tally: ${e.message}`); break; }
@@ -54,18 +56,24 @@ async function pollVouchers({ force = false } = {}) {
       const key = keyOf(v);
       if (db.prepare('SELECT 1 FROM auto_seen WHERE key=? OR key=?').get(key, legacyKey(v))) continue;
       db.prepare('INSERT OR IGNORE INTO auto_seen (key) VALUES (?)').run(key);
+      if (already.has(v.number, v.type)) continue; // already sent by hand
       try {
         await share.share({ docType: 'voucher', number: v.number, voucherType: v.type, includePayment: a.includePayment, auto: true }, null);
         sent++;
         await sleep(2500);
       } catch (e) {
+        if (['LICENSE', 'LIMIT', 'OFFLINE'].includes(e.code)) { // not this voucher's fault: try it again on a later round
+          db.prepare('DELETE FROM auto_seen WHERE key=?').run(key);
+          blocked = e.message;
+          break;
+        }
         errors.push(`${v.type} ${v.number}: ${e.message}`);
         inbox.notify(null, `Auto-send failed: ${v.type} ${v.number}`, e.message);
       }
     }
   }
   status.lastPoll = new Date().toISOString();
-  status.lastPollResult = `${co ? co + ': ' : ''}${sent} sent${errors.length ? `, ${errors.length} failed` : ''}`;
+  status.lastPollResult = `${co ? co + ': ' : ''}${sent} sent${errors.length ? `, ${errors.length} failed` : ''}${blocked ? ` (waiting: ${blocked})` : ''}`;
   if (sent) inbox.notify(null, 'Auto-send', `${sent} document(s) sent automatically from Tally`);
   return { sent, errors };
 }

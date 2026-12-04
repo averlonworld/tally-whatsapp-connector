@@ -37,9 +37,9 @@ function sentInfo(docType, refs) {
 }
 r.get('/tally/vouchers', wrap(async (req, res) => {
   const vs = await tally.getVouchers(req.query);
-  const info = sentInfo('voucher', vs.map((v) => v.number));
+  const sent = inbox.sentDocs('voucher', tally.currentCompany());
   const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
-  res.json(vs.map((v) => ({ ...v, sent: info[v.number] || null, hasPhone: undefined, savedPhone: saved[v.party] || null })));
+  res.json(vs.map((v) => { const s = sent.last(v.number, v.type); return { ...v, sent: s ? { status: s.status, at: s.created_at } : null, hasPhone: undefined, savedPhone: saved[v.party] || null }; }));
 }));
 r.get('/tally/outstanding', wrap(async (req, res) => {
   const list = await tally.getOutstanding();

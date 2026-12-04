@@ -250,7 +250,7 @@ function start() {
   setInterval(() => {
     check().catch(() => {});
     const st = status();
-    const day = new Date().toISOString().slice(0, 10);
+    const day = new Date().toDateString();
     if (st.expiringSoon && warnedDay !== day) { warnedDay = day; inbox.notify(null, 'Subscription ending soon', `Your plan ${st.plan} ends on ${st.endText} (${st.daysLeft} day(s)). Renew to keep WhatsApp running.`); }
   }, 6 * 3600 * 1000);
   setInterval(applyState, 60 * 1000); // an end date passing while running

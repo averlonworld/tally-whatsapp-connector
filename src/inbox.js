@@ -21,10 +21,10 @@ function upsertContact(jid, { name, ledger, type } = {}) {
   return { contact: c, conversation: conv };
 }
 
-function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, status, sentBy, meta, party }) {
-  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,status,sent_by,meta,party)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
-    docType || null, docRef || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null, meta ? JSON.stringify(meta) : null, party || null);
+function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, docVtype, status, sentBy, meta, party }) {
+  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,doc_vtype,status,sent_by,meta,party)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
+    docType || null, docRef || null, docVtype || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null, meta ? JSON.stringify(meta) : null, party || null);
   const preview = kind === 'document' ? `📄 ${fileName || 'Document'}` : (body || '').slice(0, 120);
   db.prepare(`UPDATE conversations SET last_message=?, last_at=CURRENT_TIMESTAMP,
     unread = unread + ?, status = CASE WHEN ?='in' THEN 'open' ELSE status END WHERE id=?`)
@@ -48,4 +48,25 @@ function notify(userId, title, body) {
   emit('notification', { userId, title, body });
 }
 
-module.exports = { setIO, emit, jidFromPhone, upsertContact, addMessage, updateStatusByWaId, notify };
+/**
+ * Documents already sent (not failed) from a company: has(docType, ref, voucherType).
+ * The same voucher number can exist in another voucher type or company, so both are compared;
+ * records from before they were kept (no type / company) still count.
+ */
+function sentDocs(docType, company) {
+  const realOnly = require('./whatsapp').realOnly('wa_id');
+  const rows = db.prepare(`SELECT doc_ref, doc_vtype, company, status, created_at FROM messages WHERE direction='out' AND doc_type=? AND status!='failed' AND ${realOnly} ORDER BY id`).all(docType);
+  const byRef = new Map();
+  for (const r of rows) {
+    if (company && r.company && r.company !== company) continue;
+    if (!byRef.has(r.doc_ref)) byRef.set(r.doc_ref, []);
+    byRef.get(r.doc_ref).push(r);
+  }
+  const find = (ref, vtype) => {
+    const list = (byRef.get(ref) || []).filter((r) => !vtype || !r.doc_vtype || r.doc_vtype === vtype);
+    return list.length ? list[list.length - 1] : null; // the latest
+  };
+  return { has: (ref, vtype) => !!find(ref, vtype), last: find };
+}
+
+module.exports = { sentDocs, setIO, emit, jidFromPhone, upsertContact, addMessage, updateStatusByWaId, notify };

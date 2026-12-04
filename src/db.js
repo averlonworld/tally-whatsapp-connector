@@ -81,6 +81,8 @@ const cols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
 if (!cols.includes('meta')) db.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
 if (!cols.includes('party')) db.exec('ALTER TABLE messages ADD COLUMN party TEXT');
 if (!cols.includes('company')) db.exec('ALTER TABLE messages ADD COLUMN company TEXT');
+// voucher type of a sent voucher: numbers repeat across types (Receipt 2, Sales Order 2...)
+if (!cols.includes('doc_vtype')) db.exec('ALTER TABLE messages ADD COLUMN doc_vtype TEXT');
 const tcols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
 if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies TEXT DEFAULT '[]'");
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');

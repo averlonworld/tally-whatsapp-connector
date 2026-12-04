@@ -209,7 +209,7 @@ function pickExact(list, key, want) {
   return list.find((x) => key(x) === w) || list.find((x) => String(key(x)).toLowerCase() === w.toLowerCase()) || list[0] || null;
 }
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }; // local date (UTC was the day before until 5:30 AM in India)
 const daysBetween = (a, b) => Math.floor((new Date(b) - new Date(a)) / 86400000);
 
 function mapBill(b) {

@@ -69,7 +69,7 @@ async function build(req) {
     if (req.tallyPdf) { try { buffer = require('fs').readFileSync(req.tallyPdf); } catch { buffer = null; } }
     if (!buffer) buffer = await pdf.voucherPdf(v, party, payment);
     const text = req.message || fill(templateFor(v.type), { ...base, party: v.party, type: v.type, number: v.number, date: fmtDate(v.date), amount: inr(v.total), payment: paymentText(payment) });
-    return { buffer, fileName: `${safe(v.type)}_${safe(v.number)}.pdf`, docRef: v.number, party, partyName: v.party, text,
+    return { buffer, fileName: `${safe(v.type)}_${safe(v.number)}.pdf`, docRef: v.number, docVtype: v.type, party, partyName: v.party, text,
       title: `${v.type} ${v.number}`, amount: v.total, contactType: v.type.includes('Purchase') ? 'supplier' : 'customer' };
   }
 
@@ -117,7 +117,7 @@ async function share(req, userId) {
     phone: to, text: req.note ? `${doc.text}\n\n${req.note}` : doc.text, userId, contactName: party, ledger: party, contactType: doc.contactType,
     meta, party,
     document: doc.buffer ? { buffer: doc.buffer, fileName: doc.fileName, docType: req.docType, docRef: doc.docRef } : null,
-    docType: req.docType, docRef: doc.docRef,
+    docType: req.docType, docRef: doc.docRef, docVtype: doc.docVtype,
   });
   // Extra numbers: typed for this send, plus the party's saved "also send to" numbers
   const typed = parsePhones(req.extraPhones);

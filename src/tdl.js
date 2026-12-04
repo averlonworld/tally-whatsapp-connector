@@ -159,6 +159,11 @@ async function worker() {
           clearTimeout(limitTimer); limitTimer = setTimeout(worker, 10 * 60000);
           break;
         }
+        if (e.code === 'OFFLINE') { // WhatsApp dropped for a moment: keep the job, it goes out when WhatsApp is back
+          db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
+          clearTimeout(limitTimer); limitTimer = setTimeout(worker, 2 * 60000);
+          break;
+        }
         if (e.code === 'LIMIT') { // sending limit reached: keep the job and try again later
           db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
           clearTimeout(limitTimer); limitTimer = setTimeout(worker, 5 * 60000);
@@ -258,9 +263,14 @@ r.get('/check', (req, res) => {
     checkReady();
     const ref = String(req.query.ref || '').trim();
     if (!ref) return ok(res, '');
+    const vtype = doc === 'voucher' ? String(req.query.vtype || '').trim() : '';
+    const co = tally.currentCompany() || '';
+    // same number in another voucher type or another company is a different document
     const m = db.prepare(`SELECT m.*, COALESCE(m.party, c.name) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-      WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' AND ${wa.realOnly('m.wa_id')} ORDER BY m.id DESC LIMIT 1`).get(doc, ref);
-    const queued = db.prepare("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)").get(doc, ref, ref).n;
+      WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' AND ${wa.realOnly('m.wa_id')}
+        AND (?='' OR m.doc_vtype IS NULL OR m.doc_vtype=?) AND (?='' OR m.company IS NULL OR m.company=?) ORDER BY m.id DESC LIMIT 1`).get(doc, ref, vtype, vtype, co, co);
+    const queued = db.prepare(`SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)
+        AND (?='' OR json_extract(req,'$.vtype') IS NULL OR json_extract(req,'$.vtype')=?) AND (?='' OR json_extract(req,'$.co') IS NULL OR json_extract(req,'$.co')=?)`).get(doc, ref, ref, vtype, vtype, co, co).n;
     if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.' });
     if (!m) return ok(res, '');
     const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
@@ -367,6 +377,15 @@ r.get('/pdfdir', (req, res) => {
     for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); }
   } catch { /* ignore */ }
   send(res, { STATUS: 'OK', MESSAGE: dir + path.sep });
+});
+
+/** Tally F12: invoice PDF format (STATUS TALLY / CONNECTOR); with set=Tally/Connector changes it (same as dashboard > Settings > Invoice design) */
+r.get('/invoice-format', (req, res) => {
+  const inv = settings.get('invoice');
+  const want = String(req.query.set || '').toLowerCase();
+  if (want === 'tally' || want === 'connector') settings.set('invoice', { ...inv, source: want });
+  const tallyFmt = settings.get('invoice').source === 'tally';
+  send(res, { STATUS: tallyFmt ? 'TALLY' : 'CONNECTOR', MESSAGE: `Invoice PDF: ${tallyFmt ? "Tally's own print format" : "the connector's design"}.` });
 });
 
 /** Tally F12: is WhatsApp on for this company (STATUS ON/OFF); with set=Yes/No switches it */

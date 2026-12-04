@@ -50,7 +50,8 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
 - **No accidental double sends:** *"Sales INV-101 was already sent to Sharma Traders 2 hour(s) ago - Read. Send again?"* The same applies to statements and reminders, and to anything still being sent.
 - **Problems caught before you press Yes:** WhatsApp not linked, no active plan, connector not running, party without Mobile No. Each message says exactly what to do.
 - **The question shows what will be sent:** voucher type, number, amount, party and WhatsApp number (ledger balance for statements and reminders).
-- **Alt+H Shortcuts** screen in Tally with every key and troubleshooting tips; **Alt+D** opens the dashboard for subscription, support, templates, team and automation.
+- **Alt+H Shortcuts** screen in Tally with every key and troubleshooting tips; **Alt+D** (on the WhatsApp screen) or **Ctrl+Alt+D: WA Connector** (on the Gateway, in vouchers, the Day Book and ledgers) opens the dashboard for subscription, support, templates, team and automation.
+- **Invoice PDF format** can be chosen in the dashboard (Settings > Invoice design) or in Tally (F12 > *Invoice PDF in Tally's own print format*): the connector's design, or Tally's own print (used from inside a voucher and after saving; Day Book, F9 and automatic sends use the connector design).
 
 Optional **`WhatsAppConnector-Extras.tdl`** adds the same keys to more screens: Ledger Outstandings (Ctrl+Alt+S statement, Ctrl+Alt+W reminder), Group Outstandings (Ctrl+Alt+W opens a small form to choose the party) and Balance Sheet / Profit & Loss (Alt+W). Sales invoices in Item Invoice mode are already covered by the main file. Bills Receivable has no key (TallyPrime 7 has no screen definition to extend); use F4 Receivables on the WhatsApp screen. Tested on TallyPrime 7.1; screen names can differ between Tally releases. If Tally shows an error for this file, remove it; the main file keeps working.
 
