@@ -941,7 +941,7 @@ async function pageSettings(params) {
     const chk = (k, label) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" data-ik="${k}" ${d[k] !== false ? 'checked' : ''}> ${label}</label>`;
     P.innerHTML = `${ro}<div class="grid g2" style="align-items:start">
       <div><div class="card"><h3>Invoice PDF format</h3>
-        <div class="seg" id="iSrc" style="margin:4px 0 8px"><button data-k="connector" class="${d.source !== 'tally' ? 'on' : ''}">Connector design</button>${appSettings._tallyPrint ? `<button data-k="tally" class="${d.source === 'tally' ? 'on' : ''}">Tally's own print format (experimental)</button>` : ''}</div>
+        <div class="seg" id="iSrc" style="margin:4px 0 8px"><button data-k="connector" class="${d.source !== 'tally' ? 'on' : ''}">Connector design</button><button data-k="tally" class="${d.source === 'tally' ? 'on' : ''}">Tally's own print format (experimental)</button></div>
         <div class="hint" id="iSrcHint"></div></div>
       <div class="card" id="iDesign"><h3>Design</h3>
         <label class="f">Style</label><div class="seg" id="iStyle">${[['modern', 'Modern'], ['classic', 'Classic'], ['compact', 'Compact (Tally-like)']].map(([k, l]) => `<button data-k="${k}" class="${(d.style || 'modern') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
@@ -958,9 +958,9 @@ async function pageSettings(params) {
       <div class="card" style="position:sticky;top:12px"><div style="display:flex;align-items:center;gap:8px"><h3 class="grow" style="margin:0">Live preview</h3>
         <input id="iNum" placeholder="Sample, or a Tally voucher no." style="max-width:210px"><button class="sec sm" id="iRef">${ic('refresh')}</button></div>
         <iframe id="iFrame" title="Invoice preview" style="width:100%;height:760px;border:1px solid var(--bd);border-radius:8px;margin-top:10px;background:#fff"></iframe></div></div>`;
-    let src = d.source === 'tally' && appSettings._tallyPrint ? 'tally' : 'connector'; let style = d.style || 'modern'; let sig = d.signatureImage || '';
+    let src = d.source === 'tally' ? 'tally' : 'connector'; let style = d.style || 'modern'; let sig = d.signatureImage || '';
     const hint = () => { $('#iSrcHint').innerHTML = src === 'tally'
-      ? "Tally makes the PDF with its own invoice print (the same as Print / Export in Tally, with your print configuration). Used when you send from inside a voucher or right after saving it. Sending from the Day Book, F9 / daily send, automation and this dashboard uses the connector design below, because Tally can only print the voucher that is open on screen."
+      ? "Tally makes the PDF with its own invoice print (the same as Print / Export in Tally, with your print configuration). Used when you send from inside a voucher or right after saving it: Tally shows its Export screen, press E: Export (the PDF is also kept in Tally's export folder). Sending from the Day Book, F9 / daily send, automation and this dashboard uses the connector design below, because Tally can only print the voucher that is open on screen."
       : 'The connector makes the PDF with the design below: your logo, colours and the columns you choose. Used for every send (Tally, dashboard, automation).';
       $('#iDesign').style.opacity = 1; };
     hint();

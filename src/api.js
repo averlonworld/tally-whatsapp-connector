@@ -269,7 +269,7 @@ r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
 }));
 
 // ---- Settings ----
-r.get('/settings', (req, res) => res.json({ ...settings.all(), _tallyPrint: /^(1|true|yes)$/i.test(process.env.TALLY_PRINT_EXPORT || '') }));
+r.get('/settings', (req, res) => res.json(settings.all()));
 r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
   const key = req.params.key;
   if (!settings.DEFAULTS[key]) throw new Error('Unknown setting');

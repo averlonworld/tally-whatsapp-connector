@@ -332,18 +332,22 @@
     10 : IF : NOT (##vWACStatus = "OK")
     20 :   RETURN : ""
     30 : END IF
-    40 : SET : vF : ##vR + "vch_" + ##pTag + "_" + ($$String:##vWACSeq) + ".pdf"
-    ;; Tally's export settings are global: change them for this export only, then put the user's back
+    40 : SET : vF : "vch_" + ##pTag + "_" + ($$String:##vWACSeq) + ".pdf"
+    ;; Tally's export settings are global: change them for this export only, then put the user's back.
+    ;; Tally's own Export screen is shown (E: Export): exporting without it crashed TallyPrime 7.1
+    ;; ("Form: Printed Invoice - Vertical Page Breaks are too big"), the screen sets up the page first.
     42 : SET : vOF : ##SVExportFormat
     44 : SET : vOP : ##SVPrintFileName
     46 : SET : vOO : ##SVOpenFileAfterExport
     50 : SET : SVExportFormat        : $$SysName:PDF
     60 : SET : SVPrintFileName       : ##vF
     70 : SET : SVOpenFileAfterExport : No
-    80 : EXPORT REPORT : . : TRUE
+    80 : EXPORT REPORT : . : FALSE
+    81 : SET : vF : ##SVPrintFileName
     82 : SET : SVExportFormat        : ##vOF
     84 : SET : SVPrintFileName       : ##vOP
     86 : SET : SVOpenFileAfterExport : ##vOO
+    ;; Tally's Export screen keeps its own folder and file name: report the file it actually wrote
     90 : RETURN : ##vF
 
 [Function: WACSendVoucher]

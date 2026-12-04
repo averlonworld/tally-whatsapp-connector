@@ -27,11 +27,24 @@ const licence = require('./licence');
 const fs = require('fs');
 const path = require('path');
 const tallyPdfDir = () => { const d = path.join(require('./config').dataDir, 'tally-pdf'); fs.mkdirSync(d, { recursive: true }); return path.resolve(d); };
-/** A PDF Tally exported for this send: only files inside our own folder are accepted */
+/**
+ * A PDF Tally exported for this send. Tally's Export screen saves into the user's own export folder, so a
+ * file outside ours is taken only if it is a PDF Tally wrote in the last 5 minutes; we keep a copy of it.
+ */
 function tallyFile(f) {
   if (!f) return '';
-  const p = path.resolve(String(f));
-  return p.startsWith(tallyPdfDir() + path.sep) && p.toLowerCase().endsWith('.pdf') && fs.existsSync(p) ? p : '';
+  const s = String(f);
+  const p = /[\\/]/.test(s) ? path.resolve(s) : path.join(tallyPdfDir(), s);
+  try {
+    if (!p.toLowerCase().endsWith('.pdf') || !fs.existsSync(p)) return '';
+    const dir = tallyPdfDir();
+    if (p.startsWith(dir + path.sep)) return p;
+    const st = fs.statSync(p);
+    if (!st.isFile() || Date.now() - st.mtimeMs > 5 * 60000 || st.size > 25 * 1024 * 1024) return '';
+    const copy = path.join(dir, `vch_${Date.now()}_${path.basename(p).replace(/[^\w.-]/g, '_')}`);
+    fs.copyFileSync(p, copy);
+    return copy;
+  } catch { return ''; }
 }
 
 const r = express.Router();
@@ -208,6 +221,7 @@ r.get('/queue', (req, res) => {
     if ((doc === 'balance-sheet' || doc === 'profit-loss') && !digits(q.phone)) throw new Error('Choose a party with a mobile number, or type a WhatsApp number.');
     const label = doc === 'voucher' ? `${q.vtype || 'Voucher'} ${q.num || ''}`.trim() : LABEL[doc];
     const party = String(q.party || q.ledger || '').trim();
+    if (q.file) q.file = tallyFile(q.file); // keep Tally's PDF now, the job may run later
     db.prepare('INSERT INTO jobs (req, label, party) VALUES (?,?,?)').run(JSON.stringify(q), label, party);
     const ahead = db.prepare("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')").get().n;
     ok(res, `${label}${party ? ' for ' + party : ''} is being sent on WhatsApp${ahead > 1 ? ` (${ahead - 1} ahead in queue)` : ''}. You can continue working. Check Gateway > WhatsApp > Sent Log for delivery.`);
@@ -348,12 +362,10 @@ r.get('/preview', async (req, res) => {
   } catch (e) { res.status(400).type('text/plain').send(`Preview failed: ${e.message}`); }
 });
 
-// Tally's own invoice print: when chosen in Settings > Invoice design, tell the add-on where to export the PDF.
-// Off unless TALLY_PRINT_EXPORT=true: on TallyPrime 7.1 exporting the open voucher crashed Tally
-// ("Form: Printed Invoice - Vertical Page Breaks are too big", then a memory access violation).
-const tallyPrintAllowed = () => /^(1|true|yes)$/i.test(process.env.TALLY_PRINT_EXPORT || '');
+// Tally's own invoice print: when chosen in Settings > Invoice design, the add-on exports the voucher with
+// Tally's Export screen (exporting without that screen crashed TallyPrime 7.1) and sends the file it wrote.
 r.get('/pdfdir', (req, res) => {
-  if (!tallyPrintAllowed() || settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
+  if (settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
   const dir = tallyPdfDir();
   try { // tidy up: exported PDFs older than 2 days
     for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); }
