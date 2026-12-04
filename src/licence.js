@@ -3,8 +3,8 @@
  *
  * This is the only way to pay: LICENTIC_PRODUCT in .env is this connector's product code (or id) in Licentic.
  * Without it nothing can be sent ("subscription not set up"). Safe mode (WA_MOCK=true) only simulates WhatsApp,
- * so it does not check the subscription. The customer signs in with their own Licentic customer account (or starts the free plan from
- * the dashboard), so no Licentic organization API key is ever stored on the customer's PC: the connector only
+ * so it does not check the subscription. The customer signs in with their own Licentic customer account (a free-plan form shows only if
+ * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses).
  *
  * When the subscription has ended (or cannot be verified for 72 hours), WhatsApp is paused: messages are refused,
@@ -17,7 +17,7 @@ const inbox = require('./inbox');
 const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, '');
 const PRODUCT = (process.env.LICENTIC_PRODUCT || '').trim(); // product code (pricing, sign-up)
 const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
-const FREE_PLAN = process.env.LICENTIC_FREE_PLAN || 'Free';
+const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no free plan (paid subscription only)
 const TENANT = process.env.LICENTIC_TENANT || '';
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
 const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
@@ -63,6 +63,7 @@ async function login(email, password, mfaCode, mfaToken) {
 /** Free plan from inside the connector: Licentic creates the account and emails a link to set the password */
 async function register({ name, mobile, email }) {
   if (!configured()) throw new Error(NOT_SET_UP);
+  if (!FREE_PLAN) throw new Error('There is no free plan. Buy a subscription below, then sign in with the account Licentic emails you.');
   const r = await call('POST', '/api/external/register', { name, mobile, email: String(email).trim().toLowerCase(), productId: PRODUCT, plan: FREE_PLAN });
   const s = load();
   const l = r.license || {};
@@ -144,7 +145,7 @@ function status() {
   const daysLeft = s.endDate ? Math.ceil((new Date(s.endDate) - Date.now()) / 86400000) : null;
   const text = {
     NOT_SET_UP,
-    NO_ACCOUNT: 'Sign in with your Licentic account or start the free plan.',
+    NO_ACCOUNT: FREE_PLAN ? 'Sign in with your Licentic account or start the free plan.' : 'Buy a subscription, then sign in with your Licentic account.',
     NO_PLAN: 'No active plan. Buy a plan to start sending on WhatsApp.',
     EXPIRED: `Your plan${s.plan ? ` (${s.plan})` : ''} ended on ${fmt(s.endDate)}. Buy or renew a plan to send on WhatsApp again.`,
     UNVERIFIED: (s.token || s.refreshToken)
@@ -157,7 +158,7 @@ function status() {
     email: s.email || '', name: s.name || '', signedIn: !!(s.token || s.refreshToken), plan: s.plan || '', status: s.status || '',
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
-    portalUrl: URL_, product: PRODUCT,
+    portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
   };
 }
 
@@ -182,8 +183,16 @@ function assertActive() {
 async function plans() {
   if (!configured()) return [];
   const r = await call('GET', `/api/public/pricing/${encodeURIComponent(PRODUCT)}`);
-  return (r.plans || r.data?.plans || []).map((p) => ({ name: p.name || p.plan, price: p.unitPrice, users: p.users, features: p.features || [],
-    cycles: p.cycles || p.billing || {}, checkoutUrl: p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}?cycle=yearly` : '') }));
+  // A fixed-length plan (fixedDays) has one price for its whole term: Licentic's checkout offers only its "monthly" cycle, labelled
+  // with the term, so that is the price shown and the checkout link carries no cycle (a cycle=yearly link would charge 12 terms).
+  return (r.plans || r.data?.plans || []).filter((p) => p.available !== false).map((p) => {
+    const cycles = p.cycles || p.billing || {};
+    const fixedDays = Number(p.fixedDays) || 0;
+    const link = p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}` : '');
+    return { name: p.name || p.plan, price: p.unitPrice, users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
+      features: p.features || [], fixedDays, term: fixedDays ? cycles.monthly || null : null, cycles: fixedDays ? {} : cycles,
+      checkoutUrl: !link || fixedDays || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=yearly` };
+  });
 }
 
 /** Support ticket into Licentic's Customer Support inbox (source TALLY); public endpoint, no API key */

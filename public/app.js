@@ -244,7 +244,7 @@ async function pageHome() {
   const o = s.onboarding; const steps = [
     ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp || waState.status === 'connected', null],
     ['Add your business details', 'Name, GSTIN, UPI ID & logo for documents', o.business, ['Open settings', '#settings']],
-    ['Choose your plan', 'Sign in to Licentic or start the free plan', o.plan, ['Open', '#subscription']],
+    ['Choose your plan', 'Buy the subscription and sign in to Licentic', o.plan, ['Open', '#subscription']],
     ['Install the Tally add-on', 'Adds a WhatsApp (Alt+W) button inside Tally', o.tdl, ['How to install', 'tdl']],
     ['Send your first document', 'Share an invoice from Tally', o.firstSend, ['Send now', '#send']],
   ];
@@ -747,7 +747,7 @@ function paintLic() {
   $('#planAmt').textContent = lic.safeMode ? 'Safe mode' : lic.active ? `${lic.plan || 'Plan'} · ${lic.daysLeft ?? '-'}d` : 'Not active';
   chip.style.color = !lic.active || lic.expiringSoon ? 'var(--red)' : '';
   ban.innerHTML = !lic.active && page !== 'subscription'
-    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div>${lic.configured ? `<a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Sign in or start free'}</a>` : ''}</div>`
+    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div>${lic.configured ? `<a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Buy or sign in'}</a>` : ''}</div>`
     : lic.expiringSoon && page !== 'subscription' ? `<div style="margin:12px 24px 0;padding:10px 16px;border-radius:10px;background:var(--amber-l);display:flex;gap:12px;align-items:center">${ic('clock')}<div class="grow">Your plan <b>${esc(lic.plan)}</b> ends on <b>${esc(lic.endText)}</b> (${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'}). Renew to keep WhatsApp running.</div><a class="btn sm sec" href="#subscription">Renew</a></div>` : '';
 }
 
@@ -773,7 +773,7 @@ async function pageSubscription() {
       <label class="f">Your name</label><input id="lrName"><label class="f">Mobile</label><input id="lrMob" inputmode="tel" placeholder="10-digit mobile"><label class="f">Email</label><input id="lrEmail" type="email">
       <button class="sec" id="lrGo" style="margin-top:12px">${ic('plus')} Start free plan</button></div>`;
   M.innerHTML = `${statusCard}
-    ${!lic.signedIn && admin ? `<div class="grid g2" style="align-items:start">${signIn}${lic.email ? '' : freeCard}</div>` : ''}
+    ${!lic.signedIn && admin ? (lic.freePlan && !lic.email ? `<div class="grid g2" style="align-items:start">${signIn}${freeCard}</div>` : signIn) : ''}
     <div class="card"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">${lic.active ? 'Upgrade or renew' : 'Buy a plan'}</h3><span class="mut" style="font-size:12.5px">Secure checkout by Licentic (Razorpay). GST invoice by email.</span></div>
       <div id="lcPlans" class="mut" style="margin-top:12px">Loading plans…</div>
       <div class="hint" style="margin-top:10px">After paying, come back and press <b>Check again</b>. WhatsApp turns back on by itself, no new QR scan needed.</div></div>`;
@@ -798,11 +798,15 @@ async function pageSubscription() {
     const plans = await api('/license/plans');
     const money = (n) => (n || n === 0 ? '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '');
     $('#lcPlans').innerHTML = plans.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">${plans.map((p) => {
-      const y = p.cycles?.yearly; const m = p.cycles?.monthly; const cur = lic.plan && p.name && lic.plan.toLowerCase() === String(p.name).toLowerCase();
+      const y = p.cycles?.yearly; const m = p.cycles?.monthly; const t = p.term; const cur = lic.plan && p.name && lic.plan.toLowerCase() === String(p.name).toLowerCase();
+      const per = /number/i.test(p.unit || p.unitLabel || '') ? 'WhatsApp number' : (p.unit || 'user').replace(/s$/, '');
+      const termText = p.fixedDays === 365 ? 'year' : `${p.fixedDays} days`;
       return `<div style="border:1px solid ${cur ? 'var(--green, #16a34a)' : 'var(--bd)'};border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px">
         <div style="display:flex;align-items:center;gap:6px"><b class="grow" style="font-size:15px">${esc(p.name)}</b>${cur ? '<span class="pill ok">Current</span>' : ''}</div>
-        <div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
-        ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}
+        ${p.fixedDays ? `<div style="font-size:20px;font-weight:700">${money(t?.subtotal ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> + GST per ${esc(per)} / ${esc(termText)}</span></div>
+        <div class="mut" style="font-size:12px">${t ? `${money(t.total)} incl. GST · ` : ''}valid ${p.fixedDays} days · one ${esc(per)} each</div>`
+        : `<div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
+        ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}`}
         <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 6).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
         ${p.checkoutUrl ? `<a class="btn${cur ? ' sec' : ''}" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">${cur ? 'Renew' : 'Buy'} ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px;margin-top:auto">Contact us for this plan</span>'}</div>`; }).join('')}</div>`
       : `<div>No plans published yet. <a href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">Open the Licentic portal</a> or raise a ticket under Support.</div>`;
