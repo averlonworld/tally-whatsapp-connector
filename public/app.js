@@ -179,7 +179,10 @@ function paintChips() {
 async function boot() {
   renderShell();
   socket = io({ auth: { token } });
-  socket.on('wa-state', (s) => { waState = s; paintChips(); if (page === 'home') renderWACard(); });
+  socket.on('wa-state', (s) => {
+    const was = waState.status; waState = s; paintChips();
+    if (page === 'home') { if ((was === 'connected') !== (s.status === 'connected')) route(); else renderWACard(); } // keep "Get started" ticks live
+  });
   socket.on('message', (m) => { refreshBadges(); window.onMessage && window.onMessage(m); if (m.direction === 'in' && page !== 'inbox') toast('New message: ' + (m.body || '').slice(0, 60)); });
   socket.on('status', (s) => { $$(`[data-mid="${s.id}"] .st`).forEach((el) => (el.innerHTML = tick(s.status))); window.onStatus && window.onStatus(s); });
   socket.on('wallet', (w) => ($('#walletAmt').textContent = inr(w.balance)));
@@ -236,7 +239,7 @@ async function pageHome() {
   const kp = [['send', 'Sent today', s.sentToday], ['file', 'Documents today', s.docsToday], ['inbox', 'Unread chats', s.unread], ['rupee', 'Reminders (7 days)', s.remindersWeek], ['wallet', 'Wallet balance', inr(s.balance)]];
   $('#kpis').innerHTML = kp.map(([i, l, v]) => `<div class="card kpi"><div class="ic">${ic(i)}</div><div><span>${l}</span><b>${v}</b></div></div>`).join('');
   const o = s.onboarding; const steps = [
-    ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp, null],
+    ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp || waState.status === 'connected', null],
     ['Add your business details', 'Name, GSTIN, UPI ID & logo for documents', o.business, ['Open settings', '#settings']],
     ['Recharge your wallet', 'Add balance to start sending', o.wallet, ['Recharge', '#wallet']],
     ['Install the Tally add-on', 'Adds a WhatsApp (Alt+W) button inside Tally', o.tdl, ['How to install', 'tdl']],
@@ -638,7 +641,7 @@ async function pageHistory() {
     <div class="card p0" style="margin-top:16px" id="hlist">${loading()}</div>`;
   const load = async () => {
     const rows = await api(`/history?q=${encodeURIComponent($('#hq').value)}&docType=${$('#ht').value}&status=${$('#hs').value}`);
-    $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>What</th><th>Status</th><th>By</th><th class="right">Cost</th><th></th></tr></thead><tbody>
+    $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>Documents</th><th>Status</th><th>By</th><th class="right">Cost</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
         <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
         <td>${r.doc_type ? `${ic('file')} <b>${esc(docLabel(r.doc_type))}</b>${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>

@@ -48,7 +48,11 @@ r.use((req, res, next) => {
   const ip = req.socket.remoteAddress || '';
   const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
   const key = process.env.TDL_KEY || '';
-  if (local || (key && req.query.key === key)) return next();
+  if (local || (key && req.query.key === key)) {
+    // Tally is calling us, so the add-on is installed: tick "Install the Tally add-on" on the dashboard
+    if (settings.raw('tdlDownloaded') !== 'true') settings.setRaw('tdlDownloaded', 'true');
+    return next();
+  }
   return fail(res, new Error('Access denied: the Tally add-on must run on the same computer as the connector (or set TDL_KEY).'));
 });
 
@@ -82,6 +86,9 @@ async function toRequest(q) {
   if (doc === 'voucher') {
     let v = null;
     if (q.id && Number(q.id) > 0) v = await tally.getVoucherById(q.id);
+    // A voucher made with Duplicate Vch still carries the ORIGINAL voucher's MasterId when it is saved,
+    // so the id can point at a different voucher: trust it only if the number matches what Tally showed.
+    if (v && q.num && String(v.number || '').trim() !== String(q.num).trim()) v = null;
     if (!v && q.num) v = (await tally.getVoucher(q.num, q.vtype)) || (await tally.getVoucher(q.num));
     if (!v) throw new Error(`Voucher ${q.num || q.id} was not found in Tally (save it first).`);
     Object.assign(req, { number: v.number, voucherType: v.type });

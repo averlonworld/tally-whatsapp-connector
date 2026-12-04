@@ -130,7 +130,7 @@ function balanceSheetPdf(bs) {
 function profitLossPdf(pl) {
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return toBuffer((doc) => {
-    header(doc, 'PROFIT & LOSS ACCOUNT', `${pl.from || pl.to ? `Period: ${td(pl.from) || 'start'} to ${td(pl.to) || td(new Date())}` : `Up to ${td(new Date())}`}`);
+    header(doc, 'PROFIT & LOSS ACCOUNT', `${pl.from || pl.to ? `Period: ${td(pl.from) || 'beginning of the year'} to ${td(pl.to) || td(new Date())}` : `Up to ${td(new Date())}`}`);
     doc.font('Helvetica-Bold').fontSize(11).text('Income');
     table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.income.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Income', inr(sum(pl.income))], bold: true }]);
     doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Expenses');

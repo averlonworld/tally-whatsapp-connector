@@ -279,10 +279,10 @@ async function getBalanceSheet(asOn) {
 
 async function getProfitLoss(from, to) {
   if (config.tally.mock) return mock.profitLoss;
-  const vars = {};
-  if (from) vars.SVFROMDATE = tDate(from);
-  if (to) vars.SVTODATE = tDate(to);
-  const all = await getGroups(vars);
+  // Same request as the Balance Sheet (to-date only): asking Tally for group balances with a from-date as well
+  // made TallyPrime 7 hang at 100% CPU. Revenue group balances up to the to-date are the year-to-date P&L.
+  const all = await getGroups(to ? { SVTODATE: tDate(to) } : {});
+  from = '';
   const groups = all.filter((g) => g.revenue && g.amount !== 0);
   const income = groups.filter((g) => g.amount > 0).map((g) => ({ name: g.name, amount: g.amount }));
   const expenses = groups.filter((g) => g.amount < 0).map((g) => ({ name: g.name, amount: -g.amount }));
