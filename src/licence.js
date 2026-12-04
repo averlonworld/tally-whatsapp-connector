@@ -5,7 +5,7 @@
  * Without it nothing can be sent ("subscription not set up"). Safe mode (WA_MOCK=true) only simulates WhatsApp,
  * so it does not check the subscription. The customer signs in with their own Licentic customer account (a free-plan form shows only if
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
- * reads that customer's own licences (GET /api/renewal/my-licenses).
+ * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
  *
  * When the subscription has ended (or cannot be verified for 72 hours), WhatsApp is paused: messages are refused,
  * the WhatsApp session is disconnected (kept linked, no new QR needed) and the dashboard and Tally show "buy a plan".
@@ -92,7 +92,9 @@ const matchesProduct = (l) => {
   if (PRODUCT_NAME) return p === PRODUCT_NAME.toLowerCase();
   const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
   const code = norm(PRODUCT.replace(/_[A-Za-z0-9]{3,5}$/, '')); // TALLY-WHATSAPP-CONNECTOR_NDPH -> "tallywhatsappconnector"
-  return (code && norm(p).includes(code)) || /whatsapp/.test(p); // a product id (not a code) is matched by the name
+  // A product id (not a code) is matched by this product's own name only: other WhatsApp products of the same
+  // seller (e.g. "Averlon WhatsApp Connector" for Bitrix24) must not unlock this connector.
+  return norm(p) === (/^[a-f0-9]{24}$/i.test(PRODUCT) ? 'tallywhatsappconnector' : code);
 };
 
 let checking = null;
@@ -110,7 +112,14 @@ function check({ force = false } = {}) {
           s = await refresh(s);
           r = await call('GET', '/api/renewal/my-licenses', null, s.token);
         }
-        const all = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])].filter(matchesProduct);
+        // my-licenses lists only licences bought at checkout; own-licenses also has the ones the seller assigned by hand
+        const own = await call('GET', '/api/license/own-licenses', null, s.token).catch(() => ({}));
+        const bought = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])];
+        const keys = new Set(bought.map((l) => l.licenseKey).filter(Boolean));
+        const assigned = (own.licenses || []).filter((l) => !l.licenseKey || !keys.has(l.licenseKey)).map((l) => ({
+          product: l.productId?.name || '', licenseType: l.licenseTypeId?.name || '', licenseKey: l.licenseKey || '', status: l.status,
+          endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
+        const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
         all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
         const best = all.pop();
         s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
