@@ -551,7 +551,7 @@
     Local  : Field : WAC HV        : Set As : $$CollectionField:$NUMBER:1:WACStatusColl
 [Line: WAC HL Wallet]
     Fields : Medium Prompt, WAC HV
-    Local  : Field : Medium Prompt : Info   : "Wallet balance:"
+    Local  : Field : Medium Prompt : Info   : "Plan:"
     Local  : Field : WAC HV        : Set As : $$CollectionField:$WALLET:1:WACStatusColl
 [Line: WAC HL Tally]
     Fields : Medium Prompt, WAC HV

@@ -199,6 +199,58 @@ r.post('/conversations/start', wrap(async (req, res) => {
   res.json({ id: conversation.id });
 }));
 
+// ---- Subscription (Licentic) ----
+const licence = require('./licence');
+r.get('/license', (req, res) => res.json(licence.status()));
+r.post('/license/check', wrap(async (req, res) => res.json(await licence.check({ force: true }))));
+r.post('/license/login', auth.requireAdmin, wrap(async (req, res) => {
+  const { email, password, code, mfaToken } = req.body;
+  if (!mfaToken && (!email || !password)) throw new Error('Enter your Licentic email and password');
+  res.json(await licence.login(email, password, code, mfaToken));
+}));
+r.post('/license/register', auth.requireAdmin, wrap(async (req, res) => {
+  const { name, mobile, email } = req.body;
+  if (!name || !email || !/^\d{10}$/.test(String(mobile || '').replace(/\D/g, '').slice(-10))) throw new Error('Enter your name, email and 10-digit mobile number');
+  res.json(await licence.register({ name: String(name).trim(), mobile: String(mobile).replace(/\D/g, '').slice(-10), email }));
+}));
+r.post('/license/logout', auth.requireAdmin, wrap(async (req, res) => res.json(await licence.logout())));
+r.get('/license/plans', wrap(async (req, res) => res.json(await licence.plans())));
+
+// ---- Support tickets (go to Licentic's Customer Support, source TALLY) ----
+const TICKET_TYPES = ['TECHNICAL_SUPPORT', 'BUG_REPORT', 'BILLING_QUESTION', 'FEATURE_REQUEST', 'SALES_INQUIRY', 'DEMO_REQUEST', 'ENTERPRISE_CUSTOM_PLAN', 'OTHER'];
+r.get('/support/tickets', (req, res) => res.json(db.prepare('SELECT t.*, u.name by_name FROM tickets t LEFT JOIN users u ON u.id=t.created_by ORDER BY t.id DESC LIMIT 100').all()));
+r.post('/support/tickets', wrap(async (req, res) => {
+  const type = TICKET_TYPES.includes(req.body.type) ? req.body.type : 'TECHNICAL_SUPPORT';
+  const subject = String(req.body.subject || '').trim(); let message = String(req.body.message || '').trim();
+  if (!subject || !message) throw new Error('Enter a subject and describe the problem');
+  const b = settings.get('business'); const lic = licence.status(); const me = db.prepare('SELECT name, email FROM users WHERE id=?').get(req.user.id) || {};
+  if (req.body.attach !== false) { // system details help support answer faster
+    const s = wa.getState();
+    const jobsFailed = db.prepare("SELECT label, error FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 3").all();
+    message += `\n\n--- System details (added by the connector) ---\nVersion: ${require('../package.json').version}\nWhatsApp: ${s.status}${s.error ? ' (' + s.error + ')' : ''}\nTally company: ${tally.currentCompany() || '-'}`
+      + `\nPlan: ${lic.enabled ? `${lic.plan || '-'} (${lic.active ? 'active' : lic.reason}), till ${lic.endText || '-'}` : 'wallet'}`
+      + (jobsFailed.length ? `\nRecent failures: ${jobsFailed.map((j) => `${j.label}: ${j.error}`).join(' | ')}` : '');
+  }
+  const row = db.prepare('INSERT INTO tickets (type, subject, message, created_by) VALUES (?,?,?,?)').run(type, subject, message, req.user.id);
+  try {
+    const t = await licence.submitTicket({ fullName: lic.name || me.name || b.name || 'Customer', email: lic.email || b.email || me.email, phoneNumber: b.phone || '',
+      companyName: b.name || '', inquiryType: type, subject, message });
+    db.prepare('UPDATE tickets SET remote_id=?, status=?, error=NULL WHERE id=?').run(String(t.ticketId || t._id || ''), t.status || 'OPEN', row.lastInsertRowid);
+  } catch (e) {
+    db.prepare("UPDATE tickets SET status='NOT_SENT', error=? WHERE id=?").run(e.message, row.lastInsertRowid);
+    throw new Error(`Saved, but not delivered to support yet: ${e.message}`);
+  }
+  res.json(db.prepare('SELECT * FROM tickets WHERE id=?').get(row.lastInsertRowid));
+}));
+r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
+  const t = db.prepare('SELECT * FROM tickets WHERE id=?').get(req.params.id);
+  if (!t) throw new Error('Ticket not found');
+  const b = settings.get('business'); const lic = licence.status(); const me = db.prepare('SELECT name, email FROM users WHERE id=?').get(req.user.id) || {};
+  const r2 = await licence.submitTicket({ fullName: lic.name || me.name || b.name || 'Customer', email: lic.email || b.email || me.email, phoneNumber: b.phone || '', companyName: b.name || '', inquiryType: t.type, subject: t.subject, message: t.message });
+  db.prepare('UPDATE tickets SET remote_id=?, status=?, error=NULL WHERE id=?').run(String(r2.ticketId || ''), r2.status || 'OPEN', t.id);
+  res.json({ ok: true });
+}));
+
 // ---- Settings ----
 r.get('/settings', (req, res) => res.json(settings.all()));
 r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
@@ -273,7 +325,7 @@ r.get('/stats', (req, res) => {
     onboarding: {
       whatsapp: wa.isConnected(),
       business: !!(settings.raw('business')),
-      wallet: wallet.balance() > 0,
+      wallet: require('./licence').enabled() ? require('./licence').status().active : wallet.balance() > 0,
       firstSend: s("SELECT COUNT(*) n FROM messages WHERE direction='out'") > 0,
       tdl: settings.raw('tdlDownloaded') === 'true',
     },

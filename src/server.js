@@ -52,6 +52,7 @@ process.on('uncaughtException', (e) => console.error('Unexpected error (connecto
 server.listen(config.port, () => {
   console.log(`\n  Tally WhatsApp Connector is running → http://localhost:${config.port}\n`);
   console.log(`  Tally: ${config.tally.mock ? 'DEMO data mode' : settings.get('tally').url}`);
+  require('./licence').start(); // subscription (Licentic): pauses WhatsApp when the plan has ended
   wa.start().catch((e) => console.error('WhatsApp start failed:', e.message));
   automation.start();
 });

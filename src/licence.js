@@ -1,0 +1,203 @@
+/**
+ * Subscription licensing through Licentic (https://dashboard.licentic.org).
+ *
+ * On when LICENTIC_PRODUCT is set in .env (the product's code in Licentic); otherwise the connector keeps the
+ * prepaid wallet. The customer signs in with their own Licentic customer account (or starts the free plan from
+ * the dashboard), so no Licentic organization API key is ever stored on the customer's PC: the connector only
+ * reads that customer's own licences (GET /api/renewal/my-licenses).
+ *
+ * When the subscription has ended (or cannot be verified for 72 hours), WhatsApp is paused: messages are refused,
+ * the WhatsApp session is disconnected (kept linked, no new QR needed) and the dashboard and Tally show "buy a plan".
+ * After renewing, "Check again" (or the 6-hourly check) resumes everything.
+ */
+const settings = require('./settings');
+const inbox = require('./inbox');
+
+const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, '');
+const PRODUCT = (process.env.LICENTIC_PRODUCT || '').trim(); // product code (pricing, sign-up)
+const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
+const FREE_PLAN = process.env.LICENTIC_FREE_PLAN || 'Free';
+const TENANT = process.env.LICENTIC_TENANT || '';
+const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
+const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
+
+const enabled = () => !!PRODUCT;
+const load = () => { try { return JSON.parse(settings.raw(KEY) || '{}'); } catch { return {}; } };
+const store = (s) => { settings.setRaw(KEY, JSON.stringify(s)); return s; };
+
+async function call(method, path, body, token) {
+  const ctrl = new AbortController();
+  const t = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(URL_ + path, {
+      method, signal: ctrl.signal,
+      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(data.message || data.error?.message || `Licentic answered ${res.status}`), { status: res.status, code: data.code || data.error?.code });
+    // the refresh token comes as a cookie for browsers; API clients keep it from the header
+    const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
+    const rt = cookies.map((c) => /(?:^|,\s*)refreshToken=([^;]+)/.exec(c)?.[1]).find(Boolean);
+    return { ...data, _refreshToken: rt ? decodeURIComponent(rt) : undefined };
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('Licentic did not answer. Check the internet connection.');
+    if (!e.status) throw new Error(`Cannot reach Licentic (${e.cause?.code || e.message}). Check the internet connection.`);
+    throw e;
+  } finally { clearTimeout(t); }
+}
+
+/* ---------------------------------------------------------------- account */
+async function login(email, password, mfaCode, mfaToken) {
+  const r = mfaToken
+    ? await call('POST', '/api/user/login/mfa', { mfaToken, code: mfaCode })
+    : await call('POST', '/api/user/login', { email: String(email).trim().toLowerCase(), password, role: 'customer', ...(TENANT ? { tenant: TENANT } : {}) });
+  if (r.mfaRequired) return { mfaRequired: true, mfaToken: r.mfaToken };
+  const s = load();
+  store({ ...s, email: r.user?.email || email || s.email, name: r.user?.name || s.name || '', token: r.token, refreshToken: r._refreshToken || s.refreshToken || '', signedInAt: new Date().toISOString() });
+  return check({ force: true });
+}
+
+/** Free plan from inside the connector: Licentic creates the account and emails a link to set the password */
+async function register({ name, mobile, email }) {
+  const r = await call('POST', '/api/external/register', { name, mobile, email: String(email).trim().toLowerCase(), productId: PRODUCT, plan: FREE_PLAN });
+  const s = load();
+  const l = r.license || {};
+  store({ ...s, email: r.user?.email || email, name, token: '', refreshToken: '', licenseKey: l.licenseKey || '', plan: l.plan || FREE_PLAN, status: l.status || 'active',
+    endDate: l.endDate || '', lastOk: new Date().toISOString(), message: r.message || '' });
+  await check({ force: true }).catch(() => {});
+  return { message: r.message || 'Registered. Check your email to set a password.', emailSent: r.emailSent };
+}
+
+async function logout() {
+  const s = load();
+  if (s.refreshToken) await call('POST', '/api/user/logout', { refreshToken: s.refreshToken }, s.token).catch(() => {});
+  store({});
+  return check({ force: true });
+}
+
+async function refresh(s) {
+  if (!s.refreshToken) throw Object.assign(new Error('Please sign in to Licentic again.'), { status: 401 });
+  const r = await call('POST', '/api/user/refresh', { refreshToken: s.refreshToken });
+  return store({ ...s, token: r.token, refreshToken: r._refreshToken || s.refreshToken });
+}
+
+/* ---------------------------------------------------------------- licence state */
+const matchesProduct = (l) => {
+  const p = String(l.product || '').toLowerCase();
+  if (PRODUCT_NAME) return p === PRODUCT_NAME.toLowerCase();
+  const code = PRODUCT.toLowerCase().replace(/_[a-z0-9]{3,5}$/, '').replace(/_/g, ' '); // TALLY_WHATSAPP_X1Y2 -> "tally whatsapp"
+  return p.includes(code) || p.replace(/\s+/g, '').includes(code.replace(/\s+/g, '')) || /whatsapp/.test(p);
+};
+
+let checking = null;
+let lastActive = null;
+function check({ force = false } = {}) {
+  if (!enabled()) return Promise.resolve(status());
+  if (checking && !force) return checking;
+  checking = (async () => {
+    let s = load();
+    if (s.token || s.refreshToken) {
+      try {
+        let r;
+        try { r = await call('GET', '/api/renewal/my-licenses', null, s.token); } catch (e) {
+          if (e.status !== 401) throw e;
+          s = await refresh(s);
+          r = await call('GET', '/api/renewal/my-licenses', null, s.token);
+        }
+        const all = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])].filter(matchesProduct);
+        all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
+        const best = all.pop();
+        s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
+          autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
+      } catch (e) {
+        s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
+      }
+    }
+    applyState();
+    return status();
+  })().finally(() => { checking = null; });
+  return checking;
+}
+
+function evaluate(s = load()) {
+  if (!enabled()) return { active: true, reason: '' };
+  if (!s.email) return { active: false, reason: 'NO_ACCOUNT' };
+  if (!s.endDate) return { active: false, reason: 'NO_PLAN' };
+  if (s.status && !['active'].includes(s.status)) return { active: false, reason: String(s.status).toUpperCase() };
+  if (new Date(s.endDate) <= new Date()) return { active: false, reason: 'EXPIRED' };
+  if (!s.lastOk || Date.now() - new Date(s.lastOk).getTime() > GRACE_MS) return { active: false, reason: 'UNVERIFIED' };
+  return { active: true, reason: '' };
+}
+
+const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
+
+function status() {
+  const s = load();
+  const e = evaluate(s);
+  const daysLeft = s.endDate ? Math.ceil((new Date(s.endDate) - Date.now()) / 86400000) : null;
+  const text = {
+    NO_ACCOUNT: 'Sign in with your Licentic account or start the free plan.',
+    NO_PLAN: 'No active plan. Buy a plan to start sending on WhatsApp.',
+    EXPIRED: `Your plan${s.plan ? ` (${s.plan})` : ''} ended on ${fmt(s.endDate)}. Buy or renew a plan to send on WhatsApp again.`,
+    UNVERIFIED: (s.token || s.refreshToken)
+      ? 'The subscription could not be checked for 3 days. Connect to the internet and press "Check again".'
+      : 'Set your Licentic password from the email we sent, then sign in here to keep your plan verified.',
+    SUSPENDED: 'Your subscription is suspended. Contact support.', REVOKED: 'Your subscription was cancelled. Buy a plan to continue.',
+  }[e.reason] || (e.active ? '' : 'Your subscription is not active. Buy a plan to continue.');
+  return {
+    enabled: enabled(), active: e.active, reason: e.reason, message: text, notice: s.message || '',
+    email: s.email || '', name: s.name || '', signedIn: !!(s.token || s.refreshToken), plan: s.plan || '', status: s.status || '',
+    endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
+    licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
+    portalUrl: URL_, product: PRODUCT,
+  };
+}
+
+/** Pause / resume WhatsApp when the subscription state changes */
+function applyState() {
+  const st = status();
+  if (lastActive === st.active) return;
+  const was = lastActive; lastActive = st.active;
+  const wa = require('./whatsapp');
+  if (!st.active) { wa.suspend(st.message); if (was === true) inbox.notify(null, 'Subscription ended – WhatsApp paused', st.message); }
+  else { wa.resume(); setTimeout(() => require('./tdl').worker(), 8000); if (was === false) inbox.notify(null, 'Subscription active', `WhatsApp is back on. Plan ${st.plan}, valid till ${st.endText}.`); }
+  inbox.emit('license', st);
+}
+
+/** Throws (code LICENSE) when sending is not allowed */
+function assertActive() {
+  const st = status();
+  if (!st.active) throw Object.assign(new Error(`WhatsApp is paused: ${st.message}`), { code: 'LICENSE' });
+}
+
+/** Plans for the "Buy plan" screen (Licentic's public pricing feed, each with its checkout link) */
+async function plans() {
+  if (!enabled()) return [];
+  const r = await call('GET', `/api/public/pricing/${encodeURIComponent(PRODUCT)}`);
+  return (r.plans || r.data?.plans || []).map((p) => ({ name: p.name || p.plan, price: p.unitPrice, users: p.users, features: p.features || [],
+    cycles: p.cycles || p.billing || {}, checkoutUrl: p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}?cycle=yearly` : '') }));
+}
+
+/** Support ticket into Licentic's Customer Support inbox (source TALLY); public endpoint, no API key */
+async function submitTicket({ fullName, email, phoneNumber, companyName, inquiryType, subject, message }) {
+  const r = await call('POST', `/api/customer-support${TENANT ? `?tenant=${encodeURIComponent(TENANT)}` : ''}`,
+    { fullName, email, phoneNumber, companyName, inquiryType, subject, message, source: 'TALLY' });
+  return r.data || r;
+}
+
+let warnedDay = '';
+function start() {
+  if (!enabled()) return;
+  applyState();
+  setTimeout(() => check().catch(() => {}), 4000);
+  setInterval(() => {
+    check().catch(() => {});
+    const st = status();
+    const day = new Date().toISOString().slice(0, 10);
+    if (st.expiringSoon && warnedDay !== day) { warnedDay = day; inbox.notify(null, 'Subscription ending soon', `Your plan ${st.plan} ends on ${st.endText} (${st.daysLeft} day(s)). Renew to keep WhatsApp running.`); }
+  }, 6 * 3600 * 1000);
+  setInterval(applyState, 60 * 1000); // an end date passing while running
+}
+
+module.exports = { enabled, start, check, status, login, register, logout, plans, submitTicket, assertActive, portal: () => URL_ };

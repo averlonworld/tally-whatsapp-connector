@@ -51,6 +51,7 @@ const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n
 let token = null, me = null;
 try { token = localStorage.getItem('token'); me = JSON.parse(localStorage.getItem('me') || 'null'); } catch { /* storage blocked */ }
 let socket, waState = {}, tallyState = null, users = [], appSettings = {}, page = 'home';
+let lic = { enabled: false, active: true }; // subscription (Licentic) state
 
 /* ---------- UI primitives ---------- */
 function toast(msg, type = '') {
@@ -135,18 +136,20 @@ function renderLogin() {
 }
 
 /* ---------- Shell ---------- */
-const NAV = [
+const NAV = () => [
   ['home', 'Home', 'home'], ['send', 'Send from Tally', 'send'], ['inbox', 'Inbox', 'inbox'], ['history', 'Sent History', 'history'],
-  ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['wallet', 'Wallet', 'wallet'], ['team', 'Team', 'users'], ['settings', 'Settings', 'settings'],
+  ['-', 'Manage'], ['automation', 'Automation', 'zap'], lic.enabled ? ['subscription', 'Subscription', 'wallet'] : ['wallet', 'Wallet', 'wallet'], ['team', 'Team', 'users'],
+  ['support', 'Support', 'info'], ['settings', 'Settings', 'settings'],
 ];
 const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], send: ['Send from Tally', 'Share invoices, statements, reminders & reports'], inbox: ['Inbox', 'Customer & supplier conversations'],
   history: ['Sent History', 'Every message and document sent, with delivery status'], automation: ['Automation', 'Let the connector work for you'], wallet: ['Wallet', 'Messaging balance & usage'],
-  team: ['Team', 'Users, roles & workload'], settings: ['Settings', 'Business profile, templates & Tally connection'] };
+  team: ['Team', 'Users, roles & workload'], settings: ['Settings', 'Business profile, templates & Tally connection'],
+  subscription: ['Subscription', 'Your plan, renewal and billing (Licentic)'], support: ['Support', 'Raise a ticket with our support team'] };
 
 function renderShell() {
   $('#root').innerHTML = `<div class="app"><aside class="side" id="side">
     <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>Connector</small></div></div>
-    <nav class="nav">${NAV.map(([k, l, i]) => k === '-' ? `<div class="sec-l">${l}</div>` : `<a href="#${k}" data-p="${k}">${ic(i)}<span>${l}</span>${k === 'inbox' ? '<span class="badge hidden" id="unreadBadge"></span>' : ''}</a>`).join('')}</nav>
+    <nav class="nav">${NAV().map(([k, l, i]) => k === '-' ? `<div class="sec-l">${l}</div>` : `<a href="#${k}" data-p="${k}">${ic(i)}<span>${l}</span>${k === 'inbox' ? '<span class="badge hidden" id="unreadBadge"></span>' : ''}</a>`).join('')}</nav>
     <div class="me">${avatar(me.name)}<div class="grow" style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(me.name)}</div><div class="mut" style="font-size:12px">${me.role === 'admin' ? 'Administrator' : 'Agent'}</div></div>
       <button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
     <div class="content"><header class="top"><button class="ghost menu-btn" id="menuBtn">${ic('menu')}</button>
@@ -156,11 +159,11 @@ function renderShell() {
       <span class="chip" id="walletChip" title="Wallet">${ic('wallet')}<span id="walletAmt">—</span></span>
       <button class="ghost" id="bellBtn" style="position:relative">${ic('bell')}<span class="badge hidden" id="notifBadge" style="position:absolute;top:0;right:0;font-size:10px;padding:0 5px"></span></button>
       <button class="ghost" id="themeBtn" title="Toggle dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
-    </header><main class="main" id="main"></main></div></div>`;
+    </header><div id="licBanner"></div><main class="main" id="main"></main></div></div>`;
   $('#logoutBtn').onclick = logout;
   $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
   $('#themeBtn').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); $('#themeBtn').innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
-  $('#walletChip').onclick = () => (location.hash = 'wallet');
+  $('#walletChip').onclick = () => (location.hash = lic.enabled ? 'subscription' : 'wallet');
   $('#waChip').onclick = () => (location.hash = 'home');
   $('#tallyChip').onclick = () => (location.hash = 'settings?tab=tally');
   $('#bellBtn').onclick = showNotifications;
@@ -177,7 +180,8 @@ function paintChips() {
 }
 
 async function boot() {
-  renderShell();
+  try { lic = await api('/license'); } catch { /* older server */ }
+  renderShell(); paintLic();
   socket = io({ auth: { token } });
   socket.on('wa-state', (s) => {
     const was = waState.status; waState = s; paintChips();
@@ -185,7 +189,8 @@ async function boot() {
   });
   socket.on('message', (m) => { refreshBadges(); window.onMessage && window.onMessage(m); if (m.direction === 'in' && page !== 'inbox') toast('New message: ' + (m.body || '').slice(0, 60)); });
   socket.on('status', (s) => { $$(`[data-mid="${s.id}"] .st`).forEach((el) => (el.innerHTML = tick(s.status))); window.onStatus && window.onStatus(s); });
-  socket.on('wallet', (w) => ($('#walletAmt').textContent = inr(w.balance)));
+  socket.on('wallet', (w) => { if (!lic.enabled) $('#walletAmt').textContent = inr(w.balance); });
+  socket.on('license', (s) => { const was = lic.active; lic = s; paintLic(); if (page === 'subscription' || was !== s.active) route(); });
   socket.on('notification', () => refreshBadges());
   socket.on('conversation', () => window.onConversation && window.onConversation());
   try { [users, appSettings] = await Promise.all([api('/users'), api('/settings')]); } catch { /* */ }
@@ -199,8 +204,7 @@ async function refreshBadges() {
     const [s, n] = await Promise.all([api('/stats'), api('/notifications')]);
     const ub = $('#unreadBadge'); if (ub) { ub.textContent = s.unread; ub.classList.toggle('hidden', !s.unread); }
     const un = n.filter((x) => !x.read).length; const nb = $('#notifBadge'); if (nb) { nb.textContent = un; nb.classList.toggle('hidden', !un); }
-    $('#walletAmt').textContent = inr(s.balance);
-    $('#walletChip').style.color = s.balance < (appSettings.pricing?.lowBalance || 50) ? 'var(--red)' : '';
+    if (!lic.enabled) { $('#walletAmt').textContent = inr(s.balance); $('#walletChip').style.color = s.balance < (appSettings.pricing?.lowBalance || 50) ? 'var(--red)' : ''; }
   } catch { /* */ }
 }
 async function showNotifications() {
@@ -217,12 +221,14 @@ function route() {
   if (!$('#pgTitle')) return;
   const [p, qs] = (location.hash.slice(1) || 'home').split('?');
   page = TITLES[p] ? p : 'home';
+  if (page === 'wallet' && lic.enabled) page = 'subscription';
   window.onMessage = window.onStatus = window.onConversation = null;
   $$('.nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === page));
   $('#side')?.classList.remove('open');
   $('#pgTitle').textContent = TITLES[page][0]; $('#pgSub').textContent = TITLES[page][1];
   const params = new URLSearchParams(qs || '');
-  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, wallet: pageWallet, team: pageTeam, settings: pageSettings }[page])(params);
+  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, wallet: pageWallet, team: pageTeam, settings: pageSettings, subscription: pageSubscription, support: pageSupport }[page])(params);
+  paintLic();
 }
 
 /* ---------- Home ---------- */
@@ -241,7 +247,7 @@ async function pageHome() {
   const o = s.onboarding; const steps = [
     ['Connect your WhatsApp', 'Scan the QR code with your phone', o.whatsapp || waState.status === 'connected', null],
     ['Add your business details', 'Name, GSTIN, UPI ID & logo for documents', o.business, ['Open settings', '#settings']],
-    ['Recharge your wallet', 'Add balance to start sending', o.wallet, ['Recharge', '#wallet']],
+    lic.enabled ? ['Choose your plan', 'Sign in to Licentic or start the free plan', o.wallet, ['Open', '#subscription']] : ['Recharge your wallet', 'Add balance to start sending', o.wallet, ['Recharge', '#wallet']],
     ['Install the Tally add-on', 'Adds a WhatsApp (Alt+W) button inside Tally', o.tdl, ['How to install', 'tdl']],
     ['Send your first document', 'Share an invoice from Tally', o.firstSend, ['Send now', '#send']],
   ];
@@ -742,6 +748,101 @@ async function pageAutomation() {
 }
 
 /* ---------- Wallet ---------- */
+/* ---------- Subscription (Licentic) ---------- */
+function paintLic() {
+  const chip = $('#walletChip'); const ban = $('#licBanner'); if (!chip || !ban) return;
+  if (!lic.enabled) { chip.title = 'Wallet'; ban.innerHTML = ''; return; }
+  chip.title = 'Subscription';
+  $('#walletAmt').textContent = lic.active ? `${lic.plan || 'Plan'} · ${lic.daysLeft ?? '-'}d` : 'Not active';
+  chip.style.color = !lic.active || lic.expiringSoon ? 'var(--red)' : '';
+  ban.innerHTML = !lic.active && page !== 'subscription'
+    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div><a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Sign in or start free'}</a></div>`
+    : lic.expiringSoon && page !== 'subscription' ? `<div style="margin:12px 24px 0;padding:10px 16px;border-radius:10px;background:var(--amber-l);display:flex;gap:12px;align-items:center">${ic('clock')}<div class="grow">Your plan <b>${esc(lic.plan)}</b> ends on <b>${esc(lic.endText)}</b> (${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'}). Renew to keep WhatsApp running.</div><a class="btn sm sec" href="#subscription">Renew</a></div>` : '';
+}
+
+async function pageSubscription() {
+  lic = await api('/license').catch(() => lic); paintLic();
+  const M = $('#main');
+  if (!lic.enabled) { M.innerHTML = `<div class="card"><h3>Prepaid wallet</h3><p class="mut">Subscriptions are not set up on this connector (LICENTIC_PRODUCT in the .env file), so the prepaid wallet is used.</p><a class="btn" href="#wallet">Open wallet</a></div>`; return; }
+  const admin = isAdmin();
+  const statusCard = !lic.email ? '' : `<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><div class="grow">
+      <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
+      ${lic.endDate ? `<div>${lic.daysLeft !== null && lic.daysLeft <= 0 ? 'Ended on' : 'Valid till'} <b>${esc(lic.endText)}</b>${lic.daysLeft > 0 ? ` · ${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'} left` : ''}${lic.autoRenew ? ' · auto-renew on' : ''}</div>` : ''}
+      <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
+    ${!lic.active ? `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c)"><b>WhatsApp is paused.</b> ${esc(lic.message)} Queued documents go out automatically once the plan is active.</div>` : ''}
+    ${lic.notice ? `<div class="hint" style="margin-top:8px">${esc(lic.notice)}</div>` : ''}</div>`;
+  const signIn = `<div class="card"><h3>Sign in with your Licentic account</h3><p class="mut" style="margin-top:0">Use the email and password of your Licentic customer account (the one your licence was issued to).</p>
+      <label class="f">Email</label><input id="lcEmail" type="email" value="${esc(lic.email || '')}" autocomplete="username">
+      <label class="f">Password</label><input id="lcPass" type="password" autocomplete="current-password">
+      <div id="lcMfa" style="display:none"><label class="f">Code from your authenticator app</label><input id="lcCode" inputmode="numeric" maxlength="8"></div>
+      <div style="display:flex;gap:10px;align-items:center;margin-top:12px;flex-wrap:wrap"><button id="lcIn">${ic('check')} Sign in</button><a href="${esc(lic.portalUrl)}/forgot-password" target="_blank" rel="noopener" class="mut" style="font-size:12.5px">Forgot password?</a></div></div>`;
+  const freeCard = `<div class="card"><h3>New here? Start the free plan</h3><p class="mut" style="margin-top:0">We create your account and email you a link to set a password. Then sign in on the left.</p>
+      <label class="f">Your name</label><input id="lrName"><label class="f">Mobile</label><input id="lrMob" inputmode="tel" placeholder="10-digit mobile"><label class="f">Email</label><input id="lrEmail" type="email">
+      <button class="sec" id="lrGo" style="margin-top:12px">${ic('plus')} Start free plan</button></div>`;
+  M.innerHTML = `${statusCard}
+    ${!lic.signedIn && admin ? `<div class="grid g2" style="align-items:start">${signIn}${lic.email ? '' : freeCard}</div>` : ''}
+    <div class="card"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">${lic.active ? 'Upgrade or renew' : 'Buy a plan'}</h3><span class="mut" style="font-size:12.5px">Secure checkout by Licentic (Razorpay). GST invoice by email.</span></div>
+      <div id="lcPlans" class="mut" style="margin-top:12px">Loading plans…</div>
+      <div class="hint" style="margin-top:10px">After paying, come back and press <b>Check again</b>. WhatsApp turns back on by itself, no new QR scan needed.</div></div>`;
+  $('#lcCheck')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { lic = await api('/license/check', { method: 'POST' }); toast(lic.active ? 'Subscription is active' : lic.message, lic.active ? 'ok' : 'err'); } catch (err) { toast(err.message, 'err'); } pageSubscription(); });
+  $('#lcOut')?.addEventListener('click', async () => { if (!await confirmBox('Sign out of Licentic?', 'WhatsApp will be paused until you sign in again.', 'Sign out', true)) return; lic = await api('/license/logout', { method: 'POST' }); pageSubscription(); });
+  let mfaToken = null;
+  $('#lcIn')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try {
+      const r = await api('/license/login', { method: 'POST', body: mfaToken ? { mfaToken, code: $('#lcCode').value.trim() } : { email: $('#lcEmail').value.trim(), password: $('#lcPass').value } });
+      if (r.mfaRequired) { mfaToken = r.mfaToken; $('#lcMfa').style.display = ''; $('#lcCode').focus(); toast('Enter the code from your authenticator app'); }
+      else { lic = r; toast(r.active ? `Signed in. ${r.plan} active till ${r.endText}` : r.message, r.active ? 'ok' : 'err'); return pageSubscription(); }
+    } catch (err) { toast(err.message, 'err'); }
+    b.disabled = false;
+  });
+  $('#lrGo')?.addEventListener('click', async (e) => {
+    e.currentTarget.disabled = true;
+    try { const r = await api('/license/register', { method: 'POST', body: { name: $('#lrName').value.trim(), mobile: $('#lrMob').value.trim(), email: $('#lrEmail').value.trim() } }); toast(r.message, 'ok'); return pageSubscription(); }
+    catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; }
+  });
+  try {
+    const plans = await api('/license/plans');
+    const money = (n) => (n || n === 0 ? '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '');
+    $('#lcPlans').innerHTML = plans.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">${plans.map((p) => {
+      const y = p.cycles?.yearly; const m = p.cycles?.monthly; const cur = lic.plan && p.name && lic.plan.toLowerCase() === String(p.name).toLowerCase();
+      return `<div style="border:1px solid ${cur ? 'var(--green, #16a34a)' : 'var(--bd)'};border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px">
+        <div style="display:flex;align-items:center;gap:6px"><b class="grow" style="font-size:15px">${esc(p.name)}</b>${cur ? '<span class="pill ok">Current</span>' : ''}</div>
+        <div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
+        ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}
+        <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 6).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
+        ${p.checkoutUrl ? `<a class="btn${cur ? ' sec' : ''}" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">${cur ? 'Renew' : 'Buy'} ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px;margin-top:auto">Contact us for this plan</span>'}</div>`; }).join('')}</div>`
+      : `<div>No plans published yet. <a href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">Open the Licentic portal</a> or raise a ticket under Support.</div>`;
+  } catch (e) { $('#lcPlans').innerHTML = `<div style="color:var(--red)">Could not load plans: ${esc(e.message)}</div><a href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">Open the Licentic portal</a>`; }
+}
+
+/* ---------- Support tickets ---------- */
+const TICKET_TYPES = [['TECHNICAL_SUPPORT', 'Technical problem'], ['BUG_REPORT', 'Something is not working (bug)'], ['BILLING_QUESTION', 'Billing / subscription'], ['FEATURE_REQUEST', 'Feature request'],
+  ['SALES_INQUIRY', 'Sales question'], ['DEMO_REQUEST', 'Book a demo / training'], ['ENTERPRISE_CUSTOM_PLAN', 'Enterprise / custom plan'], ['OTHER', 'Other']];
+async function pageSupport() {
+  const list = await api('/support/tickets').catch(() => []);
+  const tl = (k) => (TICKET_TYPES.find((t) => t[0] === k) || [k, k])[1];
+  const sp = (s) => ({ OPEN: '<span class="pill blue">Open</span>', IN_PROGRESS: '<span class="pill">In progress</span>', RESOLVED: '<span class="pill ok">Resolved</span>', CLOSED: '<span class="pill">Closed</span>', NOT_SENT: '<span class="pill bad">Not sent</span>' }[s] || `<span class="pill">${esc(s)}</span>`);
+  $('#main').innerHTML = `<div class="grid g2" style="align-items:start"><div class="card"><h3>Raise a ticket</h3><p class="mut" style="margin-top:0">Goes straight to our support team. We reply on your email / phone from the Business profile${lic.email ? ` and your Licentic account (${esc(lic.email)})` : ''}.</p>
+      <label class="f">What is it about?</label><select id="tkType">${TICKET_TYPES.map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+      <label class="f">Subject</label><input id="tkSub" maxlength="150" placeholder="e.g. Invoice PDF not sent after saving in Tally">
+      <label class="f">Describe the problem</label><textarea id="tkMsg" rows="6" placeholder="What did you do, what happened, and what did you expect? Voucher numbers and screenshots help."></textarea>
+      <label style="display:flex;gap:8px;align-items:center;margin:10px 0"><input type="checkbox" id="tkAtt" checked> Attach system details (WhatsApp &amp; Tally status, plan, recent failures; no customer data)</label>
+      <button id="tkGo">${ic('send')} Send ticket</button></div>
+    <div class="card"><h3>Your tickets</h3>${list.length ? `<div class="tbl-wrap"><table class="tbl"><thead><tr><th>Date</th><th>Subject</th><th>Status</th></tr></thead><tbody>${list.map((t) => `<tr>
+        <td style="white-space:nowrap">${ago(t.created_at)}</td><td><b>${esc(t.subject)}</b><div class="mut" style="font-size:12px">${esc(tl(t.type))}${t.remote_id ? ` · Ticket ${esc(String(t.remote_id).slice(-6).toUpperCase())}` : ''}${t.by_name ? ' · ' + esc(t.by_name) : ''}</div>${t.error ? `<div style="color:var(--red);font-size:12px">${esc(t.error)}</div>` : ''}</td>
+        <td>${sp(t.status)}${t.status === 'NOT_SENT' ? ` <button class="ghost sm" data-retry="${t.id}">Retry</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : empty('info', 'No tickets yet', 'Problems, questions or ideas: send them on the left.')}
+      <div class="hint" style="margin-top:8px">Replies and status updates come by email from our support team.</div></div></div>`;
+  $('#tkGo').onclick = async (e) => {
+    const b = e.currentTarget; b.disabled = true;
+    try { await api('/support/tickets', { method: 'POST', body: { type: $('#tkType').value, subject: $('#tkSub').value, message: $('#tkMsg').value, attach: $('#tkAtt').checked } }); toast('Ticket sent to support', 'ok'); return pageSupport(); }
+    catch (err) { toast(err.message, 'err'); b.disabled = false; if (/Saved/.test(err.message)) pageSupport(); }
+  };
+  $$('[data-retry]').forEach((x) => (x.onclick = async () => { try { await api(`/support/tickets/${x.dataset.retry}/retry`, { method: 'POST' }); toast('Ticket sent', 'ok'); } catch (e) { toast(e.message, 'err'); } pageSupport(); }));
+}
+
 async function pageWallet() {
   const w = await api('/wallet');
   const days = Array.from({ length: 30 }, (_, i) => daysAgo(29 - i)); const map = Object.fromEntries(w.usage.map((u) => [u.day, u])); const max = Math.max(0.01, ...w.usage.map((u) => u.spent));

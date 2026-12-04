@@ -23,6 +23,7 @@ const settings = require('./settings');
 const automation = require('./automation');
 const inbox = require('./inbox');
 const companies = require('./companies');
+const licence = require('./licence');
 const fs = require('fs');
 const path = require('path');
 const tallyPdfDir = () => { const d = path.join(require('./config').dataDir, 'tally-pdf'); fs.mkdirSync(d, { recursive: true }); return path.resolve(d); };
@@ -141,6 +142,11 @@ async function worker() {
         const m = await tally.withCompany(q.co, async () => share.share(await toRequest(q), null));
         db.prepare("UPDATE jobs SET status='sent', message_id=?, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(m.id, job.id);
       } catch (e) {
+        if (e.code === 'LICENSE') { // subscription ended: keep the job, it goes out once the plan is renewed
+          db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
+          clearTimeout(limitTimer); limitTimer = setTimeout(worker, 10 * 60000);
+          break;
+        }
         if (e.code === 'LIMIT') { // sending limit reached: keep the job and try again later
           db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
           clearTimeout(limitTimer); limitTimer = setTimeout(worker, 5 * 60000);
@@ -167,9 +173,11 @@ function checkCompany() {
 }
 function checkReady(kind = 'document') {
   checkCompany();
+  const lic = licence.status();
+  if (!lic.active) throw Object.assign(new Error(`WhatsApp is paused. ${lic.message} Buy or renew: dashboard > Subscription (Alt+D), or ${lic.portalUrl}`), { code: 'EXPIRED' });
   if (!wa.isConnected()) throw new Error('WhatsApp is not linked. Open Gateway of Tally > WhatsApp > Link WhatsApp (Alt+L).');
   const cost = wallet.costFor(kind);
-  if (wallet.balance() < cost) throw new Error(`Wallet balance is ${rs(wallet.balance())}. Please recharge (dashboard > Wallet) to send.`);
+  if (!lic.enabled && wallet.balance() < cost) throw new Error(`Wallet balance is ${rs(wallet.balance())}. Please recharge (dashboard > Wallet) to send.`);
   wa.checkLimit(); // shows the hourly / daily limit message inside Tally
 }
 
@@ -217,7 +225,7 @@ r.get('/reply', async (req, res) => {
     const phone = digits(req.query.phone) || (to && (db.prepare('SELECT phone FROM contacts WHERE name=? OR ledger=? ORDER BY id DESC').get(to, to)?.phone || share.savedPhone(to))) || '';
     if (!phone) throw new Error('Choose a party with a mobile number, or type a WhatsApp number.');
     const m = await wa.send({ phone, text, userId: null, contactName: to || null, ledger: to || null, party: to || null, meta: { source: 'tally' } });
-    ok(res, `Message sent to ${to || '+' + phone}. Wallet balance ${rs(m.balance)}.`);
+    ok(res, `Message sent to ${to || '+' + phone}.${m.balance !== null && m.balance !== undefined ? ` Wallet balance ${rs(m.balance)}.` : ''}`);
   } catch (e) { fail(res, new Error('Not sent: ' + e.message)); }
 });
 
@@ -256,14 +264,22 @@ r.get('/phone', (req, res) => {
   send(res, { STATUS: phone ? 'OK' : 'NONE', MESSAGE: phone || '' });
 });
 
+/** "Plan" line on Tally's WhatsApp screen: the subscription, or the wallet balance when there is no subscription */
+function planText() {
+  const l = licence.status();
+  if (!l.enabled) return `Wallet ${rs(wallet.balance())}`;
+  if (!l.active) return `NOT ACTIVE - ${l.message}`;
+  return `${l.plan || 'Active'} - valid till ${l.endText}${l.daysLeft !== null ? ` (${l.daysLeft} day${l.daysLeft === 1 ? '' : 's'} left${l.expiringSoon ? ' - renew soon' : ''})` : ''}`;
+}
+
 r.get('/status', (req, res) => {
   const s = wa.getState(); const a = companies.automationFor(tally.currentCompany());
   const n = (sql) => db.prepare(sql).get().n;
   const last = db.prepare('SELECT j.*, m.status ms FROM jobs j LEFT JOIN messages m ON m.id=j.message_id ORDER BY j.id DESC LIMIT 1').get();
   const lastText = last ? `${last.label}${last.party ? ' - ' + last.party : ''}: ${last.status === 'sent' ? (STATUS[last.ms] || 'Sent') : last.status === 'failed' ? 'FAILED (' + last.error + ')' : 'Sending...'} (${when(last.created_at)})` : '-';
   ok(res, '', {
-    WHATSAPP: s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
-    NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', WALLET: rs(wallet.balance()),
+    WHATSAPP: s.status === 'expired' ? 'PAUSED - subscription ended (Alt+D > Subscription to renew)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
+    NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', WALLET: planText(),
     TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
     SENTTODAY: n("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     UNREAD: n('SELECT COALESCE(SUM(unread),0) n FROM conversations'),

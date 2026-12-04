@@ -36,7 +36,22 @@ function demoSock() {
   };
 }
 
+let suspended = false; // subscription ended: WhatsApp paused (session kept, no new QR needed later)
+function suspend(reason) {
+  if (suspended) return;
+  suspended = true;
+  try { if (sock && !DEMO) sock.end?.(undefined); } catch { /* ignore */ }
+  setState({ status: 'expired', qr: null, error: reason || 'Subscription ended' });
+}
+function resume() {
+  if (!suspended) return;
+  suspended = false;
+  setState({ status: 'connecting', error: null });
+  start().catch((e) => console.error('WhatsApp start failed:', e.message));
+}
+
 async function start() {
+  if (suspended) return;
   if (DEMO) {
     sock = demoSock();
     setState({ status: 'connected', qr: null, error: null, me: { id: sock.user.id, name: sock.user.name } });
@@ -66,6 +81,7 @@ async function start() {
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
+      if (suspended) return; // paused on purpose (subscription): stay off until resumed
       setState({ status: 'disconnected', qr: null, me: null, error: lastDisconnect?.error?.message || null });
       if (loggedOut) { fs.rmSync(authDir, { recursive: true, force: true }); }
       setTimeout(() => start().catch(console.error), loggedOut ? 1000 : 3000);
@@ -157,12 +173,15 @@ function send(opts) {
 }
 
 async function sendNow(opts) {
+  const licence = require('./licence');
+  licence.assertActive();
   if (state.status !== 'connected' || !sock) throw new Error('WhatsApp is not connected. Scan the QR code first.');
   checkLimit();
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
   const kind = opts.document ? 'document' : 'text';
-  if (!wallet.canAfford(kind)) throw new Error(`Insufficient wallet balance (₹${wallet.balance().toFixed(2)}). Please recharge.`);
+  const sub = licence.enabled(); // subscription instead of the prepaid wallet
+  if (!sub && !wallet.canAfford(kind)) throw new Error(`Insufficient wallet balance (₹${wallet.balance().toFixed(2)}). Please recharge.`);
   if (!(await checkNumber(jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
 
   const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
@@ -183,9 +202,9 @@ async function sendNow(opts) {
     }
     if (opts.image) await sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
     require('./db').prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
-    const w = wallet.debit(kind, msg.id, opts.userId);
+    const w = sub ? { amount: 0, balance: null, low: false } : wallet.debit(kind, msg.id, opts.userId);
     inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
-    inbox.emit('wallet', { balance: w.balance });
+    if (!sub) inbox.emit('wallet', { balance: w.balance });
     if (w.low) inbox.notify(null, 'Low wallet balance', `Balance is ₹${w.balance}. Recharge to keep sending.`);
     return { ...msg, wa_id: res.key.id, status: 'sent', cost: w.amount, balance: w.balance };
   } catch (e) {
@@ -198,4 +217,4 @@ async function sendNow(opts) {
 /** SQL condition that leaves out messages simulated in safe mode (ids start with DEMO) unless we are in safe mode */
 const realOnly = (col = 'wa_id') => (DEMO ? '1=1' : `(${col} IS NULL OR ${col} NOT LIKE 'DEMO%')`);
 
-module.exports = { start, logout, pair, send, realOnly, checkLimit, limitStatus, getState: () => state, isConnected: () => state.status === 'connected' };
+module.exports = { start, suspend, resume, isSuspended: () => suspended, logout, pair, send, realOnly, checkLimit, limitStatus, getState: () => state, isConnected: () => state.status === 'connected' };

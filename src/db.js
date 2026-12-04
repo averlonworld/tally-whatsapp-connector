@@ -56,6 +56,17 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS ledger_phones (ledger TEXT PRIMARY KEY, phone TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS ledger_cc (ledger TEXT PRIMARY KEY, phones TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS auto_seen (key TEXT PRIMARY KEY, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS tickets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  remote_id TEXT,
+  type TEXT,
+  subject TEXT,
+  message TEXT,
+  status TEXT DEFAULT 'OPEN',
+  error TEXT,
+  created_by INTEGER,
+  created_at TEXT DEFAULT (datetime('now'))
+);
 CREATE TABLE IF NOT EXISTS jobs (
   id INTEGER PRIMARY KEY AUTOINCREMENT, req TEXT NOT NULL, label TEXT, party TEXT,
   status TEXT NOT NULL DEFAULT 'queued', error TEXT, attempts INTEGER NOT NULL DEFAULT 0, message_id INTEGER,
