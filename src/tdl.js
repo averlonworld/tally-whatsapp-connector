@@ -83,6 +83,8 @@ async function toRequest(q) {
   if (q.phone) req.phone = digits(q.phone);
   if (q.party) req.recipientName = String(q.party).trim();
   if (q.note && String(q.note).trim()) req.note = String(q.note).trim();
+  if (q.more) req.extraPhones = String(q.more);
+  if (yes(q.savemore, false)) req.saveExtra = true;
   if (doc === 'voucher') {
     let v = null;
     if (q.id && Number(q.id) > 0) v = await tally.getVoucherById(q.id);
@@ -108,6 +110,7 @@ async function toRequest(q) {
 const sleep = (ms) => new Promise((x) => setTimeout(x, ms));
 const busyTally = (e) => /timed out|abort|ECONNREFUSED|not running|fetch failed|socket/i.test(`${e.message} ${e.cause?.code || ''}`);
 let working = false;
+let limitTimer = null;
 
 async function worker() {
   if (working) return;
@@ -123,6 +126,11 @@ async function worker() {
         const m = await share.share(await toRequest(q), null);
         db.prepare("UPDATE jobs SET status='sent', message_id=?, error=NULL, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(m.id, job.id);
       } catch (e) {
+        if (e.code === 'LIMIT') { // sending limit reached: keep the job and try again later
+          db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
+          clearTimeout(limitTimer); limitTimer = setTimeout(worker, 5 * 60000);
+          break;
+        }
         if (busyTally(e) && job.attempts < 3) {
           db.prepare("UPDATE jobs SET status='queued', error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run('Waiting for Tally… ' + e.message, job.id);
           await sleep(5000 * (job.attempts + 1));
@@ -141,7 +149,25 @@ function checkReady(kind = 'document') {
   if (!wa.isConnected()) throw new Error('WhatsApp is not linked. Open Gateway of Tally > WhatsApp > Link WhatsApp (Alt+L).');
   const cost = wallet.costFor(kind);
   if (wallet.balance() < cost) throw new Error(`Wallet balance is ${rs(wallet.balance())}. Please recharge (dashboard > Wallet) to send.`);
+  wa.checkLimit(); // shows the hourly / daily limit message inside Tally
 }
+
+/** F9 on the WhatsApp screen: send all of the day's vouchers that were not sent yet */
+r.get('/bulk-today', async (req, res) => {
+  try {
+    checkReady();
+    const a = settings.get('automation');
+    const types = req.query.types ? String(req.query.types).split(',').map((s) => s.trim()).filter(Boolean) : a.dailySendTypes;
+    const date = tdate(req.query.date) || undefined;
+    // Tally waits for this answer and cannot answer our questions meanwhile, so reply first and read Tally afterwards
+    ok(res, `Today's vouchers${req.query.date ? ' (' + req.query.date + ')' : ''} are being collected and sent in the background, one by one, to parties with a mobile number. You can continue working. Check Gateway > WhatsApp > Sent Log.`);
+    setTimeout(async () => {
+      const bulk = require('./bulk');
+      try { inbox.notify(null, "Today's vouchers", bulk.summary(await bulk.queueDay({ date, types, pay: yes(req.query.pay) }))); }
+      catch (e) { inbox.notify(null, "Today's vouchers not sent", e.message); }
+    }, 2000);
+  } catch (e) { fail(res, e); }
+});
 
 /** Queue a document send. Responds immediately; the worker sends it a moment later. */
 r.get('/queue', (req, res) => {

@@ -67,7 +67,7 @@ r.get('/documents/preview', wrap(async (req, res) => {
 }));
 r.get('/documents/draft', wrap(async (req, res) => {
   const doc = await share.build({ ...req.query, includePayment: req.query.includePayment !== 'false' });
-  res.json({ fileName: doc.fileName, text: doc.text, phone: doc.party?.phone || '', party: doc.partyName || '' });
+  res.json({ fileName: doc.fileName, text: doc.text, phone: doc.party?.phone || '', party: doc.partyName || '', extraPhones: share.savedExtra(doc.partyName) });
 }));
 r.post('/share', wrap(async (req, res) => res.json(await share.share(req.body, req.user.id))));
 r.post('/share/bulk', wrap(async (req, res) => {
@@ -204,6 +204,16 @@ r.get('/templates/preview', wrap(async (req, res) => {
 r.get('/automation/status', (req, res) => res.json({ ...automation.status, settings: settings.get('automation') }));
 r.post('/automation/poll', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.pollVouchers({ force: true }))));
 r.post('/automation/reminders', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runReminders({ force: true }))));
+// send all of a day's vouchers (not sent yet) now; body: { date?, types? }
+r.post('/automation/send-day', wrap(async (req, res) => {
+  const bulk = require('./bulk');
+  const out = await bulk.queueDay({ date: req.body.date || undefined, types: req.body.types || settings.get('automation').dailySendTypes, pay: settings.get('automation').includePayment });
+  res.json({ ...out, message: bulk.summary(out) });
+}));
+r.get('/limits', (req, res) => res.json(wa.limitStatus()));
+// a party's extra WhatsApp numbers (documents go to these as well as the ledger's Mobile No.)
+r.get('/ledger-extra', (req, res) => res.json({ ledger: req.query.ledger, phones: share.savedExtra(req.query.ledger) }));
+r.post('/ledger-extra', wrap(async (req, res) => { share.saveExtra(req.body.ledger, req.body.phones || ''); res.json({ ok: true, phones: share.savedExtra(req.body.ledger) }); }));
 
 r.get('/stats', (req, res) => {
   const s = (sql) => db.prepare(sql).get().n;

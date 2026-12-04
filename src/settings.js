@@ -31,7 +31,11 @@ const DEFAULTS = {
     autoSend: false, autoSendTypes: ['Sales'], pollMinutes: 5, includePayment: true,
     receiptThanks: true,
     reminders: false, reminderHour: 10, reminderEveryDays: 7, reminderMinAmount: 1000, reminderAttachStatement: true,
+    // send the whole day's vouchers (not sent yet) to their parties at a fixed time
+    dailySend: false, dailySendTime: '17:00', dailySendTypes: ['Sales'],
   },
+  // protect the linked WhatsApp number: pause between messages and cap per hour / day (0 = no cap)
+  limits: { gapSeconds: 4, perHour: 60, perDay: 250 },
 };
 
 function get(key) {

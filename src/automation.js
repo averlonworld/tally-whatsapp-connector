@@ -95,13 +95,33 @@ async function runReminders({ force = false } = {}) {
   return { sent, errors };
 }
 
+/** Daily schedule: at the set time, send all of today's vouchers (chosen types) that were not sent yet */
+async function runDailySend({ force = false } = {}) {
+  const a = settings.get('automation');
+  if (!force && !a.dailySend) return { skipped: 'Daily send is off' };
+  if (!wa.isConnected()) return { skipped: 'WhatsApp not connected' };
+  if (!force) {
+    const [h, m] = String(a.dailySendTime || '17:00').split(':').map(Number);
+    const now = new Date();
+    if (now.getHours() * 60 + now.getMinutes() < h * 60 + (m || 0)) return { skipped: 'Not time yet' };
+    if (settings.raw('lastDailySend') === JSON.stringify(today())) return { skipped: 'Already ran today' };
+  }
+  settings.set('lastDailySend', today());
+  const bulk = require('./bulk');
+  const r = await bulk.queueDay({ types: a.dailySendTypes || [], pay: a.includePayment });
+  status.lastDailySend = new Date().toISOString();
+  status.lastDailySendResult = bulk.summary(r);
+  inbox.notify(null, 'Daily send', status.lastDailySendResult);
+  return r;
+}
+
 function start() {
   setInterval(async () => {
     if (busy) return;
     busy = true;
-    try { await pollVouchers(); await runReminders(); } catch (e) { console.error('automation:', e.message); }
+    try { await pollVouchers(); await runReminders(); await runDailySend(); } catch (e) { console.error('automation:', e.message); }
     busy = false;
   }, 60000);
 }
 
-module.exports = { start, baseline, pollVouchers, runReminders, status };
+module.exports = { start, baseline, pollVouchers, runReminders, runDailySend, status };

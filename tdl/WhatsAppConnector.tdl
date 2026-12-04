@@ -89,6 +89,15 @@
 [Variable: vWACAttach]
     Type       : Logical
     Persistent : Yes
+[Variable: vWACAskMore]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACMore]
+    Type : String
+[Variable: vWACMoreSave]
+    Type : Logical
+[Variable: vWACPendQ]
+    Type : String
 [Variable: vWACNoMobTip]
     Type       : Logical
     Persistent : Yes
@@ -110,6 +119,10 @@
     vWACPay      : Yes
     vWACAttach   : Yes
     vWACNoMobTip : No
+    vWACAskMore  : Yes
+    vWACMore     : ""
+    vWACMoreSave : No
+    vWACPendQ    : ""
     vWACHost     : "localhost"
     vWACPort     : "3500"
     vWACKeyVal   : ""
@@ -269,6 +282,15 @@
    140 :     RETURN
    145 :   END IF
    150 : END IF
+   151 : IF : ##vWACAskMore
+   152 :   QUERY BOX : "Send only to the number in Tally?   (No = also send to other WhatsApp numbers)" : Yes : No
+   153 :   IF : NOT $$LastResult
+   154 :     SET : vWACPendQ    : ##pQuery
+   155 :     SET : vWACMore     : ""
+   156 :     MODIFY VARIABLES : WAC More Form
+   157 :     RETURN
+   158 :   END IF
+   159 : END IF
    160 : SET : vR : $$WACCall:("queue?" + ##pQuery + @@WACOpts)
    170 : IF : NOT (##vWACStatus = "OK")
    180 :   MSG BOX : "WhatsApp - not sent" : ##vR
@@ -450,7 +472,7 @@
 [Form: WAC Home]
     Part    : WAC Home Part
     Width   : 85% Page
-    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B SendBS, WAC B SendPL, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
+    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
 
 [Part: WAC Home Part]
     Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Wallet, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Price, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
@@ -560,6 +582,10 @@
     Key    : F7
     Title  : "Remind All Overdue"
     Action : Call : WACRemindAll
+[Button: WAC B Today]
+    Key    : F9
+    Title  : "Send Today's Vouchers"
+    Action : Call : WACSendToday
 [Button: WAC B SendBS]
     Key    : Alt + B
     Title  : "Send Bal. Sheet"
@@ -598,7 +624,7 @@
     On    : Form Accept : Yes : Call : WACTestConn
 
 [Part: WAC Set Part]
-    Lines : WAC SH1, WAC S1, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+    Lines : WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
 
 [Line: WAC SH1]
     Field : WAC Info Field
@@ -607,6 +633,9 @@
 [Line: WAC S1]
     Fields : WAC Prompt, WAC SF Confirm
     Local  : Field : WAC Prompt : Info : "Ask for confirmation before sending (No = send with one key)"
+[Line: WAC S1M]
+    Fields : WAC Prompt, WAC SF AskMore
+    Local  : Field : WAC Prompt : Info : "Offer to send to more WhatsApp numbers (besides the ledger's Mobile No.)"
 [Line: WAC S2]
     Fields : WAC Prompt, WAC SF Done
     Local  : Field : WAC Prompt : Info : "Show a message after sending"
@@ -659,6 +688,10 @@
     Use      : Logical Field
     Set As   : ##vWACConfirm
     Modifies : vWACConfirm
+[Field: WAC SF AskMore]
+    Use      : Logical Field
+    Set As   : ##vWACAskMore
+    Modifies : vWACAskMore
 [Field: WAC SF Done]
     Use      : Logical Field
     Set As   : ##vWACShowDone
@@ -1186,3 +1219,61 @@
     Use    : Name Field
     Set As : $NOTE
     Width  : 27% Page
+
+;; ---------------------------------------------------------------- more numbers for one send
+[Report: WAC More Form]
+    Form  : WAC More Form
+    Title : "Send to more WhatsApp numbers"
+
+[Form: WAC More Form]
+    Part  : WAC More Part
+    Width : 80% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACQueueMore
+
+[Part: WAC More Part]
+    Lines : WAC MH1, WAC M1, WAC M2
+
+[Line: WAC MH1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Sent to the party's number in Tally AND these numbers. Separate with commas, e.g. 9876543210, 9812345678"
+[Line: WAC M1]
+    Fields : WAC Prompt, WAC MF Nums
+    Local  : Field : WAC Prompt : Info : "Other WhatsApp numbers"
+[Line: WAC M2]
+    Fields : WAC Prompt, WAC MF Save
+    Local  : Field : WAC Prompt : Info : "Always send this party's documents to these numbers too"
+
+[Field: WAC MF Nums]
+    Use      : Name Field
+    Width    : 40
+    Max      : 250
+    Set As   : ##vWACMore
+    Modifies : vWACMore
+[Field: WAC MF Save]
+    Use      : Logical Field
+    Set As   : ##vWACMoreSave
+    Modifies : vWACMoreSave
+
+[Function: WACQueueMore]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:("queue?" + ##vWACPendQ + @@WACOpts + "&more=" + ($$WACEnc:##vWACMore) + "&savemore=" + (if ##vWACMoreSave then "Yes" else "No"))
+    10 : IF : NOT (##vWACStatus = "OK")
+    20 :   MSG BOX : "WhatsApp - not sent" : ##vR
+    30 :   RETURN
+    40 : END IF
+    50 : IF : ##vWACShowDone
+    60 :   MSG BOX : "WhatsApp" : ##vR
+    70 : END IF
+    80 : SET : vWACMoreSave : No
+
+;; ---------------------------------------------------------------- F9: send all of today's vouchers at once
+[Function: WACSendToday]
+    Variable : vR : String
+    00 : QUERY BOX : ("Send all vouchers of " + ($$String:##SVCurrentDate) + " that are not sent yet to their parties on WhatsApp?") : Yes : No
+    05 : IF : NOT $$LastResult
+    08 :   RETURN
+    09 : END IF
+    10 : SET : vR : $$WACCall:("bulk-today?date=" + ($$WACEnc:($$String:##SVCurrentDate)) + @@WACOpts)
+    20 : MSG BOX : "WhatsApp - today's vouchers" : ##vR
+

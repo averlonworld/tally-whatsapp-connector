@@ -126,8 +126,39 @@ async function checkNumber(jid) {
  * Send a message and record it in the inbox + wallet.
  * opts: { phone|jid, text, document: {buffer, fileName, docType, docRef}, image: Buffer, contactName, ledger, userId }
  */
-async function send(opts) {
+/* ---- Sending limits: protect the linked number from being flagged for bulk sending ----
+ * gapSeconds: minimum pause between two messages; perHour / perDay: caps (0 = no cap). */
+function limitStatus() {
+  const l = require('./settings').get('limits');
+  const count = (since) => require('./db').prepare(`SELECT COUNT(*) n FROM messages WHERE direction='out' AND status!='failed'
+    AND created_at >= datetime('now', ?) AND ${realOnly()}`).get(since).n;
+  return { ...l, hour: count('-1 hour'), day: count('-1 day') };
+}
+function checkLimit() {
+  const s = limitStatus();
+  const err = (msg) => Object.assign(new Error(msg), { code: 'LIMIT' });
+  if (Number(s.perDay) > 0 && s.day >= Number(s.perDay)) throw err(`Daily WhatsApp limit reached: ${s.day} of ${s.perDay} messages in the last 24 hours. Sending continues automatically once the limit resets (change it in dashboard > Automation > Sending limits).`);
+  if (Number(s.perHour) > 0 && s.hour >= Number(s.perHour)) throw err(`Hourly WhatsApp limit reached: ${s.hour} of ${s.perHour} messages in the last hour. The rest are sent automatically after a short wait.`);
+  return s;
+}
+
+// one message at a time, with a pause between messages
+let chain = Promise.resolve();
+let lastSentAt = 0;
+function send(opts) {
+  const run = chain.then(async () => {
+    const gap = Math.max(0, Number(require('./settings').get('limits').gapSeconds) || 0) * 1000;
+    const wait = lastSentAt + gap - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
+    try { return await sendNow(opts); } finally { lastSentAt = Date.now(); }
+  });
+  chain = run.catch(() => {});
+  return run;
+}
+
+async function sendNow(opts) {
   if (state.status !== 'connected' || !sock) throw new Error('WhatsApp is not connected. Scan the QR code first.');
+  checkLimit();
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
   const kind = opts.document ? 'document' : 'text';
@@ -167,4 +198,4 @@ async function send(opts) {
 /** SQL condition that leaves out messages simulated in safe mode (ids start with DEMO) unless we are in safe mode */
 const realOnly = (col = 'wa_id') => (DEMO ? '1=1' : `(${col} IS NULL OR ${col} NOT LIKE 'DEMO%')`);
 
-module.exports = { start, logout, pair, send, realOnly, getState: () => state, isConnected: () => state.status === 'connected' };
+module.exports = { start, logout, pair, send, realOnly, checkLimit, limitStatus, getState: () => state, isConnected: () => state.status === 'connected' };

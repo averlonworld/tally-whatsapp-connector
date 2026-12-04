@@ -37,6 +37,20 @@ function rememberPhone(ledger, phone) {
 }
 const phoneFor = (party) => party?.phone || savedPhone(party?.name) || '';
 
+/** "9876543210, +91 98123 45678" -> ['919876543210', '919812345678'] (10 digits = India) */
+function parsePhones(list) {
+  return [...new Set(String(list || '').split(/[,;/\n]+/).map((p) => p.replace(/[^0-9]/g, ''))
+    .map((d) => (d.length === 10 ? '91' + d : d)).filter((d) => d.length >= 11 && d.length <= 15))];
+}
+/** Extra numbers a party's documents always go to as well (besides the ledger's Mobile No.) */
+const savedExtra = (ledger) => (ledger ? parsePhones(db.prepare('SELECT phones FROM ledger_cc WHERE ledger=?').get(ledger)?.phones) : []);
+function saveExtra(ledger, phones) {
+  if (!ledger) return;
+  const list = parsePhones(Array.isArray(phones) ? phones.join(',') : phones);
+  if (!list.length) db.prepare('DELETE FROM ledger_cc WHERE ledger=?').run(ledger);
+  else db.prepare('INSERT INTO ledger_cc (ledger,phones) VALUES (?,?) ON CONFLICT(ledger) DO UPDATE SET phones=excluded.phones').run(ledger, list.join(','));
+}
+
 async function build(req) {
   const { docType } = req;
   const b = settings.get('business');
@@ -94,12 +108,22 @@ async function share(req, userId) {
   if (!phone) throw new Error(`No WhatsApp number for ${doc.partyName || 'recipient'}. Enter one (it will be remembered) or add Mobile No. to the ledger in Tally.`);
   if (req.phone && doc.partyName && req.phone !== doc.party?.phone) rememberPhone(doc.partyName, req.phone);
   const meta = { ...req, message: undefined, phone: undefined };
-  return wa.send({
-    phone, text: req.note ? `${doc.text}\n\n${req.note}` : doc.text, userId, contactName: doc.partyName || req.recipientName, ledger: doc.partyName || req.recipientName, contactType: doc.contactType,
-    meta, party: doc.partyName || req.recipientName,
+  const party = doc.partyName || req.recipientName;
+  const msgFor = (to) => ({
+    phone: to, text: req.note ? `${doc.text}\n\n${req.note}` : doc.text, userId, contactName: party, ledger: party, contactType: doc.contactType,
+    meta, party,
     document: doc.buffer ? { buffer: doc.buffer, fileName: doc.fileName, docType: req.docType, docRef: doc.docRef } : null,
     docType: req.docType, docRef: doc.docRef,
   });
+  // Extra numbers: typed for this send, plus the party's saved "also send to" numbers
+  const typed = parsePhones(req.extraPhones);
+  if (req.replaceExtra && party) saveExtra(party, req.saveExtra ? typed : []); // dashboard: the box shows the saved list
+  else if (req.saveExtra && party) saveExtra(party, [...savedExtra(party), ...typed]); // Tally: add to the saved list
+  const extras = [...new Set([...typed, ...(req.skipSavedExtra ? [] : savedExtra(party))])].filter((p) => p !== String(phone).replace(/[^0-9]/g, '').replace(/^(\d{10})$/, '91$1'));
+  const first = await wa.send(msgFor(phone));
+  const failed = [];
+  for (const p of extras) { try { await wa.send(msgFor(p)); } catch (e) { failed.push(`+${p}: ${e.message}`); } }
+  return { ...first, extraSent: extras.length - failed.length, extraFailed: failed };
 }
 
-module.exports = { build, share, fill, rememberPhone, savedPhone };
+module.exports = { build, share, fill, rememberPhone, savedPhone, parsePhones, savedExtra, saveExtra };

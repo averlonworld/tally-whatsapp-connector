@@ -325,10 +325,10 @@ function bulkBar(el, n, label, onClick) {
 }
 
 async function tabVouchers(params) {
-  const st = { type: params.get('type') || 'Sales', preset: 'month', from: '', to: '', q: '', sent: 'all' };
+  const st = { type: params.get('type') || '', preset: 'month', from: '', to: '', q: '', sent: 'all' };
   [st.from, st.to] = PRESETS.month[1]();
   $('#pane').innerHTML = `<div class="card"><div class="row">
-      <div class="f1" style="max-width:200px"><label class="f">Voucher type</label><select id="vt">${VTYPES.map((t) => `<option ${t === st.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
+      <div class="f1" style="max-width:200px"><label class="f">Voucher type</label><select id="vt"><option value="" ${!st.type ? 'selected' : ''}>All voucher types</option>${VTYPES.map((t) => `<option ${t === st.type ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
       <div><label class="f">Period</label><div class="seg" id="preset">${Object.entries(PRESETS).map(([k, [l]]) => `<button data-k="${k}" class="${k === st.preset ? 'on' : ''}">${l}</button>`).join('')}</div></div>
       <div class="f1" style="max-width:150px"><label class="f">From</label><input type="date" id="vf" value="${st.from}"></div><div class="f1" style="max-width:150px"><label class="f">To</label><input type="date" id="vto" value="${st.to}"></div>
       <div class="f1"><label class="f">Search</label><input id="vq" placeholder="Party or voucher no."></div>
@@ -346,14 +346,14 @@ async function tabVouchers(params) {
     if (!list.length) { $('#vlist').innerHTML = empty('file', 'No vouchers found', 'Try another voucher type or period.'); bulkBar($('#vbulk'), 0); return; }
     const total = list.reduce((s, v) => s + v.total, 0);
     $('#vlist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Date</th><th>Voucher</th><th>Party</th><th class="right">Amount</th><th>WhatsApp</th><th></th></tr></thead><tbody>
-      ${list.map((v) => `<tr><td><input type="checkbox" data-sel="${esc(v.number)}"></td><td class="nowrap">${fmtDate(v.date)}</td><td><b>${esc(v.number)}</b><div class="mut" style="font-size:12px">${esc(v.type)}</div></td>
+      ${list.map((v) => `<tr><td><input type="checkbox" data-sel="${esc(v.type + '|' + v.number)}"></td><td class="nowrap">${fmtDate(v.date)}</td><td><b>${esc(v.number)}</b><div class="mut" style="font-size:12px">${esc(v.type)}</div></td>
         <td>${esc(v.party)}</td><td class="amt">${inr(v.total)}</td><td>${statusPill(v.sent?.status)}${v.sent ? `<div class="mut" style="font-size:11px">${ago(v.sent.at)}</div>` : ''}</td>
-        <td class="right nowrap"><button class="ghost sm" data-pv="${esc(v.number)}" title="Preview PDF">${ic('eye')}</button> <button class="sm ${v.sent ? 'sec' : ''}" data-send="${esc(v.number)}">${ic('send')} ${v.sent ? 'Resend' : 'Send'}</button></td></tr>`).join('')}
+        <td class="right nowrap"><button class="ghost sm" data-pv="${esc(v.number)}" data-vt="${esc(v.type)}" title="Preview PDF">${ic('eye')}</button> <button class="sm ${v.sent ? 'sec' : ''}" data-send="${esc(v.number)}" data-vt="${esc(v.type)}">${ic('send')} ${v.sent ? 'Resend' : 'Send'}</button></td></tr>`).join('')}
       </tbody></table></div><div style="padding:10px 14px;display:flex;justify-content:space-between" class="mut"><span>${list.length} vouchers</span><b>Total ${inr(total)}</b></div>`;
-    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.send, voucherType: st.type }, load)));
-    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: 'voucher', number: b.dataset.pv, voucherType: st.type })));
+    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.send, voucherType: b.dataset.vt }, load)));
+    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: 'voucher', number: b.dataset.pv, voucherType: b.dataset.vt })));
     selectable($('#vlist'), (sel) => bulkBar($('#vbulk'), sel.length, `Send ${sel.length} on WhatsApp`, () =>
-      bulkSend(sel.map((n) => { const v = data.find((x) => x.number === n); return { label: `${v.number} · ${v.party}`, req: { docType: 'voucher', number: n, voucherType: st.type } }; }), load)));
+      bulkSend(sel.map((k) => { const v = data.find((x) => `${x.type}|${x.number}` === k); return { label: `${v.type} ${v.number} · ${v.party}`, req: { docType: 'voucher', number: v.number, voucherType: v.type } }; }), load)));
   };
   $('#vt').onchange = () => { st.type = $('#vt').value; load(); };
   $$('#preset button').forEach((b) => (b.onclick = () => { $$('#preset button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); [st.from, st.to] = PRESETS[b.dataset.k][1](); $('#vf').value = st.from; $('#vto').value = st.to; load(); }));
@@ -458,6 +458,8 @@ async function openSend(req, onDone) {
       <div><div style="display:flex;gap:10px;align-items:center;padding:12px;border:1px solid var(--bd);border-radius:10px">${ic('file')}<div class="grow"><b>${esc(d.fileName)}</b><div class="mut" style="font-size:12.5px">${esc(d.party || '')}</div></div><button class="ghost sm" id="sprev">${ic('eye')} View</button></div>
         <label class="f">WhatsApp number</label><input id="sp" value="${esc(req.phone || d.phone)}" placeholder="919876543210">
         <div class="hint">${d.phone ? 'From the party ledger in Tally.' : 'Not found in Tally. It will be remembered for next time.'} Include the country code (91 for India).</div>
+        <label class="f">Also send to <span class="mut" style="font-weight:400">(optional)</span></label><input id="sx" value="${esc((d.extraPhones || []).join(', '))}" placeholder="9876543210, 9812345678">
+        <label style="display:flex;gap:8px;align-items:center;margin-top:6px;font-size:13px"><input type="checkbox" id="sxs" ${d.extraPhones?.length ? 'checked' : ''}> Always send this party's documents to these numbers too</label>
         <label class="f">Message</label><textarea id="sm" rows="10">${esc(d.text)}</textarea>
         <div class="hint">Formatting: *bold*  _italic_  ~strike~</div>
         ${hasPay ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="spay" checked> Include payment link & UPI QR</label>` : ''}
@@ -470,13 +472,13 @@ async function openSend(req, onDone) {
       $('#scost').textContent = `Cost ${inr(attach() ? pricing.document : pricing.text)} · Balance ${$('#walletAmt').textContent}`;
     };
     $('#sm').oninput = paint; $('#satt') && ($('#satt').onchange = paint); paint();
-    const payload = () => ({ ...req, phone: $('#sp').value.replace(/[^0-9]/g, ''), message: $('#sm').value, includePayment: $('#spay') ? $('#spay').checked : false, ...(isRem ? { attachStatement: $('#satt').checked } : {}) });
+    const payload = () => ({ ...req, phone: $('#sp').value.replace(/[^0-9]/g, ''), message: $('#sm').value, extraPhones: $('#sx').value, saveExtra: $('#sxs').checked, replaceExtra: true, skipSavedExtra: true, includePayment: $('#spay') ? $('#spay').checked : false, ...(isRem ? { attachStatement: $('#satt').checked } : {}) });
     $('#sprev').onclick = () => { const p = payload(); previewPdf({ ...req, includePayment: p.includePayment }); };
     $('[data-c]', m.el).onclick = () => m.close();
     $('#sgo').onclick = async (e) => {
       const p = payload(); if (!p.phone) return toast('Enter a WhatsApp number', 'err');
       e.currentTarget.disabled = true; e.currentTarget.innerHTML = '<span class="spin"></span> Sending…';
-      try { await api('/share', { method: 'POST', body: p }); toast(`Sent to ${d.party || '+' + p.phone}`, 'ok'); m.close(); refreshBadges(); onDone && onDone(); }
+      try { const r = await api('/share', { method: 'POST', body: p }); toast(`Sent to ${d.party || '+' + p.phone}${r.extraSent ? ` and ${r.extraSent} more number(s)` : ''}${r.extraFailed?.length ? ` (${r.extraFailed.length} failed)` : ''}`, r.extraFailed?.length ? 'err' : 'ok'); m.close(); refreshBadges(); onDone && onDone(); }
       catch (err) { toast(err.message, 'err'); $('#sgo').disabled = false; $('#sgo').innerHTML = `${ic('send')} Send`; }
     };
   } catch (e) { $('.modal-b', m.el).innerHTML = empty('alert', 'Could not prepare document', esc(e.message)); }
@@ -659,7 +661,7 @@ async function pageHistory() {
 
 /* ---------- Automation ---------- */
 async function pageAutomation() {
-  const st = await api('/automation/status'); const a = st.settings;
+  const [st, lim] = await Promise.all([api('/automation/status'), api('/limits')]); const a = st.settings;
   const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}><span></span></label>`;
   $('#main').innerHTML = `${isAdmin() ? '' : '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change automation.</div>'}
   <div class="card"><div class="auto-card"><div class="ic">${ic('file')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Auto-send new invoices</h3>${sw('aSend', a.autoSend)}</div>
@@ -677,18 +679,33 @@ async function pageAutomation() {
       <div class="f1"><label class="f">Minimum outstanding (₹)</label><input type="number" id="aMin" value="${a.reminderMinAmount}"></div>
       <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="aAtt" ${a.reminderAttachStatement ? 'checked' : ''}> Attach statement PDF</label></div>
     <div class="hint">Last run: ${st.lastReminderRun ? ago(st.lastReminderRun) + ' · ' + esc(st.lastReminderResult) : 'not yet'}</div></div></div></div>
-  ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('send')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Send the day's vouchers at a fixed time</h3>${sw('aDay', a.dailySend)}</div>
+    <p class="mut" style="margin:4px 0 0">Create invoices in Tally all day. At the time you choose, every voucher of the day that was not sent yet goes to its party on WhatsApp, with PDF. Also in Tally: Gateway &gt; WhatsApp &gt; F9.</p>
+    <div id="aDayOpts" style="${a.dailySend ? '' : 'opacity:.5'}"><label class="f">Voucher types</label><div style="display:flex;gap:14px;flex-wrap:wrap">${VTYPES.map((t) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="aDType" value="${t}" ${(a.dailySendTypes || []).includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
+    <div class="row"><div class="f1" style="max-width:220px"><label class="f">Send at</label><input type="time" id="aDayTime" value="${esc(a.dailySendTime || '17:00')}"></div></div></div>
+    <div class="hint">Last run: ${st.lastDailySend ? ago(st.lastDailySend) + ' · ' + esc(st.lastDailySendResult) : 'not yet'}</div></div></div></div>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('alert')}</div><div class="grow"><h3 style="margin:0">Sending limits</h3>
+    <p class="mut" style="margin:4px 0 0">Protects your WhatsApp number from being blocked for bulk sending. Messages go out one by one with a pause; when a limit is reached, Tally shows a message and the rest are sent automatically later. Sent in the last hour: <b>${lim.hour}</b> · last 24 hours: <b>${lim.day}</b>.</p>
+    <div class="row"><div class="f1" style="max-width:200px"><label class="f">Pause between messages (sec)</label><input type="number" min="0" id="lGap" value="${lim.gapSeconds}"></div>
+      <div class="f1" style="max-width:200px"><label class="f">Max per hour (0 = no limit)</label><input type="number" min="0" id="lHour" value="${lim.perHour}"></div>
+      <div class="f1" style="max-width:200px"><label class="f">Max per day (0 = no limit)</label><input type="number" min="0" id="lDay" value="${lim.perDay}"></div></div>
+    <div class="hint">Recommended for a normal WhatsApp number: 3-5 sec pause, up to 60 per hour and 250 per day. New numbers should start lower.</div></div></div></div>
+  ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button><button class="sec" id="aDayNow">${ic('send')} Send today's vouchers now</button>
     <a class="btn sec" href="#settings?tab=templates">${ic('file')} Edit message templates</a></div>` : ''}`;
-  ['aSend', 'aRem'].forEach((id) => $('#' + id)?.addEventListener('change', () => { $(id === 'aSend' ? '#aSendOpts' : '#aRemOpts').style.opacity = $('#' + id).checked ? 1 : 0.5; }));
+  [['aSend', '#aSendOpts'], ['aRem', '#aRemOpts'], ['aDay', '#aDayOpts']].forEach(([id, box]) => $('#' + id)?.addEventListener('change', () => { $(box).style.opacity = $('#' + id).checked ? 1 : 0.5; }));
   if (!isAdmin()) return;
   $('#aSave').onclick = async () => {
     const body = { autoSend: $('#aSend').checked, autoSendTypes: $$('.aType').filter((x) => x.checked).map((x) => x.value), pollMinutes: Number($('#aPoll').value), includePayment: $('#aPay').checked,
-      receiptThanks: $('#aThanks').checked, reminders: $('#aRem').checked, reminderHour: Number($('#aHour').value), reminderEveryDays: Number($('#aEvery').value), reminderMinAmount: Number($('#aMin').value), reminderAttachStatement: $('#aAtt').checked };
-    try { appSettings.automation = await api('/settings/automation', { method: 'PUT', body }); toast('Automation saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      receiptThanks: $('#aThanks').checked, reminders: $('#aRem').checked, reminderHour: Number($('#aHour').value), reminderEveryDays: Number($('#aEvery').value), reminderMinAmount: Number($('#aMin').value), reminderAttachStatement: $('#aAtt').checked,
+      dailySend: $('#aDay').checked, dailySendTime: $('#aDayTime').value || '17:00', dailySendTypes: $$('.aDType').filter((x) => x.checked).map((x) => x.value) };
+    const limits = { gapSeconds: Math.max(0, Number($('#lGap').value) || 0), perHour: Math.max(0, Number($('#lHour').value) || 0), perDay: Math.max(0, Number($('#lDay').value) || 0) };
+    try { appSettings.automation = await api('/settings/automation', { method: 'PUT', body }); await api('/settings/limits', { method: 'PUT', body: limits }); toast('Automation saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   $('#aPollNow').onclick = async (e) => { e.currentTarget.disabled = true; try { const r = await api('/automation/poll', { method: 'POST' }); toast(r.skipped || `${r.sent} new document(s) sent`, r.errors?.length ? 'err' : 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
   $('#aRemNow').onclick = async () => { if (!await confirmBox('Send reminders now?', 'All parties matching your reminder rules (overdue, above minimum amount, not reminded recently) will get a reminder.', 'Send reminders')) return;
     try { const r = await api('/automation/reminders', { method: 'POST' }); toast(r.skipped || `${r.sent} reminder(s) sent`, 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
+  $('#aDayNow').onclick = async () => { if (!await confirmBox("Send today's vouchers now?", 'Every voucher of today (ticked types) that was not sent yet goes to its party on WhatsApp.', 'Send now')) return;
+    try { const r = await api('/automation/send-day', { method: 'POST', body: { types: $$('.aDType').filter((x) => x.checked).map((x) => x.value) } }); toast(r.message, 'ok'); } catch (err) { toast(err.message, 'err'); } };
 }
 
 /* ---------- Wallet ---------- */
