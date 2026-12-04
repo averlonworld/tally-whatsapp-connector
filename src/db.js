@@ -83,6 +83,7 @@ if (!cols.includes('company')) db.exec('ALTER TABLE messages ADD COLUMN company 
 const tcols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
 if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies TEXT DEFAULT '[]'");
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');
+if (!tcols.includes('ref')) db.exec('ALTER TABLE tickets ADD COLUMN ref TEXT');
 
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   db.prepare('INSERT INTO users (name,email,password,role) VALUES (?,?,?,?)')

@@ -197,25 +197,33 @@ async function asCustomer(method, path, body) {
   }
 }
 
+/** Licentic help desk conversation -> replies (its first customer message is the ticket text itself) */
+const toReplies = (messages = []) => messages
+  .filter((m, i) => !(i === 0 && m.from === 'customer'))
+  .map((m) => ({ from: m.from === 'customer' ? 'CUSTOMER' : m.from === 'system' ? 'SYSTEM' : 'SUPPORT', name: m.name || '', message: m.body || '', createdAt: m.at }));
+
 /**
- * Status and replies of this connector's tickets, from Licentic (the customer's own tickets, matched by
- * their Licentic email). New answers from support raise a notification.
+ * Status and replies of this connector's tickets from Licentic's help desk (/api/support: the signed-in
+ * customer's own tickets, matched by account or email). New answers from support raise a notification.
  */
 async function syncTickets() {
   const db = require('./db');
-  const local = db.prepare("SELECT id, remote_id, subject, replies FROM tickets WHERE remote_id IS NOT NULL AND remote_id != '' ORDER BY id DESC LIMIT 100").all();
+  const local = db.prepare("SELECT id, remote_id, subject, status, replies, updated_at FROM tickets WHERE remote_id IS NOT NULL AND remote_id != '' ORDER BY id DESC LIMIT 100").all();
   if (!enabled() || !local.length || !status().signedIn) return { synced: 0 };
-  const r = await asCustomer('GET', `/api/customer-support/mine?source=TALLY&ids=${local.map((t) => encodeURIComponent(t.remote_id)).join(',')}`);
-  const byId = Object.fromEntries((r.data || []).map((t) => [String(t.ticketId), t]));
+  const list = await asCustomer('GET', '/api/support/tickets?limit=100');
+  const byId = Object.fromEntries((list.tickets || []).map((t) => [String(t.id), t]));
   let synced = 0;
   for (const t of local) {
     const remote = byId[t.remote_id];
     if (!remote) continue;
-    const before = JSON.parse(t.replies || '[]').filter((x) => x.from === 'SUPPORT').length;
-    const replies = remote.replies || [];
-    const after = replies.filter((x) => x.from === 'SUPPORT').length;
-    db.prepare('UPDATE tickets SET status=?, replies=?, updated_at=? WHERE id=?').run(remote.status, JSON.stringify(replies), remote.updatedAt || null, t.id);
-    if (after > before) inbox.notify(null, 'Support replied', `"${t.subject}": ${String(replies.filter((x) => x.from === 'SUPPORT').pop().message).slice(0, 160)}`);
+    if (remote.status === t.status && String(remote.updatedAt || '') === String(t.updated_at || '')) continue; // nothing new
+    const d = await asCustomer('GET', `/api/support/tickets/${encodeURIComponent(t.remote_id)}`);
+    const replies = toReplies(d.messages);
+    const support = (list_) => list_.filter((x) => x.from === 'SUPPORT');
+    const before = support(JSON.parse(t.replies || '[]')).length;
+    db.prepare('UPDATE tickets SET status=?, replies=?, updated_at=?, ref=? WHERE id=?')
+      .run(remote.status, JSON.stringify(replies), remote.updatedAt || null, remote.reference || null, t.id);
+    if (support(replies).length > before) inbox.notify(null, 'Support replied', `"${t.subject}": ${String(support(replies).pop().message).slice(0, 160)}`);
     synced++;
   }
   return { synced };
@@ -223,8 +231,8 @@ async function syncTickets() {
 
 /** Follow-up from the customer on one of their tickets */
 async function replyTicket(remoteId, message) {
-  const r = await asCustomer('POST', `/api/customer-support/mine/${encodeURIComponent(remoteId)}/replies`, { message });
-  return r.data || r;
+  const d = await asCustomer('POST', `/api/support/tickets/${encodeURIComponent(remoteId)}/messages`, { message });
+  return { status: d.ticket?.status, updatedAt: d.ticket?.updatedAt, replies: toReplies(d.messages) };
 }
 
 let warnedDay = '';

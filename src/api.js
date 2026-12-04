@@ -252,7 +252,7 @@ r.post('/support/tickets', wrap(async (req, res) => {
   try {
     const t = await licence.submitTicket({ fullName: lic.name || me.name || b.name || 'Customer', email: lic.email || b.email || me.email, phoneNumber: b.phone || '',
       companyName: b.name || '', inquiryType: type, subject, message });
-    db.prepare('UPDATE tickets SET remote_id=?, status=?, error=NULL WHERE id=?').run(String(t.ticketId || t._id || ''), t.status || 'OPEN', row.lastInsertRowid);
+    db.prepare('UPDATE tickets SET remote_id=?, ref=?, status=?, error=NULL WHERE id=?').run(String(t.ticketId || t._id || ''), t.reference || null, t.status || 'OPEN', row.lastInsertRowid);
   } catch (e) {
     db.prepare("UPDATE tickets SET status='NOT_SENT', error=? WHERE id=?").run(e.message, row.lastInsertRowid);
     throw new Error(`Saved, but not delivered to support yet: ${e.message}`);
@@ -264,7 +264,7 @@ r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
   if (!t) throw new Error('Ticket not found');
   const b = settings.get('business'); const lic = licence.status(); const me = db.prepare('SELECT name, email FROM users WHERE id=?').get(req.user.id) || {};
   const r2 = await licence.submitTicket({ fullName: lic.name || me.name || b.name || 'Customer', email: lic.email || b.email || me.email, phoneNumber: b.phone || '', companyName: b.name || '', inquiryType: t.type, subject: t.subject, message: t.message });
-  db.prepare('UPDATE tickets SET remote_id=?, status=?, error=NULL WHERE id=?').run(String(r2.ticketId || ''), r2.status || 'OPEN', t.id);
+  db.prepare('UPDATE tickets SET remote_id=?, ref=?, status=?, error=NULL WHERE id=?').run(String(r2.ticketId || ''), r2.reference || null, r2.status || 'OPEN', t.id);
   res.json({ ok: true });
 }));
 
