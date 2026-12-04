@@ -64,7 +64,10 @@ async function build(req) {
     const party = await tally.getLedger(v.party) || { name: v.party };
     const wantsPay = req.includePayment !== false && ['Sales', 'Sales Order'].includes(v.type);
     const payment = wantsPay ? await payments.createPayment({ amount: v.total, voucherNo: v.number, party: v.party, phone: phoneFor(party) }) : null;
-    const buffer = await pdf.voucherPdf(v, party, payment);
+    // Tally's own print (exported by the add-on), else the connector's invoice design
+    let buffer = null;
+    if (req.tallyPdf) { try { buffer = require('fs').readFileSync(req.tallyPdf); } catch { buffer = null; } }
+    if (!buffer) buffer = await pdf.voucherPdf(v, party, payment);
     const text = req.message || fill(templateFor(v.type), { ...base, party: v.party, type: v.type, number: v.number, date: fmtDate(v.date), amount: inr(v.total), payment: paymentText(payment) });
     return { buffer, fileName: `${safe(v.type)}_${safe(v.number)}.pdf`, docRef: v.number, party, partyName: v.party, text,
       title: `${v.type} ${v.number}`, amount: v.total, contactType: v.type.includes('Purchase') ? 'supplier' : 'customer' };

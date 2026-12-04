@@ -33,6 +33,17 @@ const DEFAULTS = {
     reminders: false, reminderHour: 10, reminderEveryDays: 7, reminderMinAmount: 1000, reminderAttachStatement: true,
     // send the whole day's vouchers (not sent yet) to their parties at a fixed time
     dailySend: false, dailySendTime: '17:00', dailySendTypes: ['Sales'],
+    // owner's daily business summary on WhatsApp (sales, receipts, outstanding)
+    ownerSummary: false, ownerSummaryTime: '20:00', ownerPhones: '',
+    // month-end: statement of account to every party with a balance
+    monthlyStatements: false, monthlyDay: 1, monthlyMinAmount: 1,
+  },
+  // invoice PDF: Tally's own print format, or the connector's design (customised in Settings > Invoice design)
+  invoice: {
+    source: 'connector', style: 'modern', accent: '#075E54',
+    showLogo: true, showHsn: true, showQtyRate: true, showAmountWords: true, showNarration: true, showPartyDetails: true,
+    showQR: true, showSignature: true, signatory: 'Authorised Signatory', signatureImage: '',
+    titleSales: 'TAX INVOICE', copyLabel: 'Original for Recipient', terms: '',
   },
   // protect the linked WhatsApp number: pause between messages and cap per hour / day (0 = no cap)
   limits: { gapSeconds: 4, perHour: 60, perDay: 250 },

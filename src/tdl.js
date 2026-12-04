@@ -23,6 +23,15 @@ const settings = require('./settings');
 const automation = require('./automation');
 const inbox = require('./inbox');
 const companies = require('./companies');
+const fs = require('fs');
+const path = require('path');
+const tallyPdfDir = () => { const d = path.join(require('./config').dataDir, 'tally-pdf'); fs.mkdirSync(d, { recursive: true }); return path.resolve(d); };
+/** A PDF Tally exported for this send: only files inside our own folder are accepted */
+function tallyFile(f) {
+  if (!f) return '';
+  const p = path.resolve(String(f));
+  return p.startsWith(tallyPdfDir() + path.sep) && p.toLowerCase().endsWith('.pdf') && fs.existsSync(p) ? p : '';
+}
 
 const r = express.Router();
 
@@ -98,6 +107,8 @@ async function toRequest(q) {
     if (!v && q.num) v = (await tally.getVoucher(q.num, q.vtype)) || (await tally.getVoucher(q.num));
     if (!v) throw new Error(`Voucher ${q.num || q.id} was not found in Tally (save it first).`);
     Object.assign(req, { number: v.number, voucherType: v.type });
+    const tf = tallyFile(q.file);
+    if (tf) req.tallyPdf = tf;
   } else if (doc === 'ledger' || doc === 'reminder') {
     let l = null;
     if (q.lid && Number(q.lid) > 0) l = await tally.getLedgerById(q.lid);
@@ -309,6 +320,27 @@ r.get('/sent', (req, res) => {
 });
 
 r.get('/ping', (req, res) => ok(res, 'WhatsApp Connector is running'));
+
+// Preview a document in the browser before sending (Tally: Alt+V on the report forms). Nothing is sent.
+r.get('/preview', async (req, res) => {
+  try {
+    const doc = await share.build(await toRequest(req.query));
+    if (!doc.buffer) throw new Error('This document has no PDF.');
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${doc.fileName}"`);
+    res.end(doc.buffer);
+  } catch (e) { res.status(400).type('text/plain').send(`Preview failed: ${e.message}`); }
+});
+
+// Tally's own invoice print: when chosen in Settings > Invoice design, tell the add-on where to export the PDF
+r.get('/pdfdir', (req, res) => {
+  if (settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
+  const dir = tallyPdfDir();
+  try { // tidy up: exported PDFs older than 2 days
+    for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); }
+  } catch { /* ignore */ }
+  send(res, { STATUS: 'OK', MESSAGE: dir + path.sep });
+});
 
 /** Tally F12: is WhatsApp on for this company (STATUS ON/OFF); with set=Yes/No switches it */
 r.get('/company', (req, res) => {

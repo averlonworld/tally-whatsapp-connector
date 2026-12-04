@@ -1,11 +1,50 @@
+/**
+ * PDF documents (invoices, statements, reports).
+ * Invoices follow the design chosen in Settings > Invoice design: style (modern / classic / compact), brand colour,
+ * which columns and blocks to show, terms, signature. Statements and reports use the same header and colour.
+ */
 const PDFDocument = require('pdfkit');
 const settings = require('./settings');
 const biz = () => require('./companies').business(require('./tally').currentCompany()); // per-company name, GSTIN, UPI
 
 const inr = (n) => 'Rs. ' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const num2 = (n) => Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 // Tally-style date: 25-Nov-2026
 const td = (d) => { if (!d) return ''; const x = new Date(d); return isNaN(x) ? d : `${x.getDate()}-${x.toLocaleString('en-US', { month: 'short' })}-${x.getFullYear()}`; };
 const drcr = (n) => `${inr(Math.abs(n))} ${n < 0 ? 'Dr' : 'Cr'}`;
+const L = 40, R = 555, W = R - L; // A4 content area
+
+const design = (over) => ({ ...settings.get('invoice'), ...(over || {}) });
+const okHex = (c) => (/^#[0-9a-f]{6}$/i.test(c || '') ? c : '#075E54');
+function tint(hex, f) { // mix with white: f = 0.9 -> very light
+  const n = parseInt(okHex(hex).slice(1), 16);
+  const ch = (s) => Math.round(((n >> s) & 255) + (255 - ((n >> s) & 255)) * f).toString(16).padStart(2, '0');
+  return `#${ch(16)}${ch(8)}${ch(0)}`;
+}
+const img = (dataUrl) => (dataUrl && String(dataUrl).startsWith('data:image') ? Buffer.from(dataUrl.split(',')[1], 'base64') : null);
+
+/** Indian-style amount in words: 1,23,456.50 -> "Rupees One Lakh Twenty Three Thousand Four Hundred Fifty Six and Fifty Paise Only" */
+function inWords(amount) {
+  const a = ['', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen', 'Seventeen', 'Eighteen', 'Nineteen'];
+  const b = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+  const two = (n) => (n < 20 ? a[n] : `${b[Math.floor(n / 10)]}${n % 10 ? ' ' + a[n % 10] : ''}`);
+  const three = (n) => [n >= 100 ? `${a[Math.floor(n / 100)]} Hundred` : '', two(n % 100)].filter(Boolean).join(' ');
+  const words = (n) => {
+    if (!n) return 'Zero';
+    const parts = [];
+    const crore = Math.floor(n / 1e7); n %= 1e7;
+    const lakh = Math.floor(n / 1e5); n %= 1e5;
+    const th = Math.floor(n / 1e3); n %= 1e3;
+    if (crore) parts.push(`${words(crore)} Crore`);
+    if (lakh) parts.push(`${two(lakh)} Lakh`);
+    if (th) parts.push(`${two(th)} Thousand`);
+    if (n) parts.push(three(n));
+    return parts.join(' ');
+  };
+  const v = Math.abs(Number(amount) || 0);
+  const rupees = Math.floor(v); const paise = Math.round((v - rupees) * 100);
+  return `Rupees ${words(rupees)}${paise ? ` and ${two(paise)} Paise` : ''} Only`;
+}
 
 function toBuffer(build) {
   return new Promise((resolve, reject) => {
@@ -14,129 +53,299 @@ function toBuffer(build) {
     doc.on('data', (c) => chunks.push(c));
     doc.on('end', () => resolve(Buffer.concat(chunks)));
     doc.on('error', reject);
-    build(doc);
+    try { build(doc); } catch (e) { reject(e); return; }
     doc.end();
   });
 }
 
-function header(doc, title, sub) {
-  const b = biz();
-  const top = doc.y;
-  let textX = 40;
-  if (b.logo && b.logo.startsWith('data:image')) {
-    try { doc.image(Buffer.from(b.logo.split(',')[1], 'base64'), 40, top, { fit: [70, 55] }); textX = 120; } catch { /* bad image */ }
+/* ---------------------------------------------------------------- header (all documents) */
+function header(doc, title, sub, d = design()) {
+  const b = biz(); const acc = okHex(d.accent);
+  const logo = d.showLogo !== false ? img(b.logo) : null;
+  const contact = [b.phone && `Ph: ${b.phone}`, b.email, b.gstin && `GSTIN: ${b.gstin}`].filter(Boolean).join('  |  ');
+
+  if (d.style === 'modern') {
+    const h = 92;
+    doc.rect(0, 0, 595.28, h).fill(acc);
+    let x = L;
+    if (logo) { try { doc.roundedRect(L, 16, 62, 60, 6).fill('#ffffff'); doc.image(logo, L + 4, 20, { fit: [54, 52], align: 'center', valign: 'center' }); x = L + 74; } catch { /* bad image */ } }
+    doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(17).text(b.name || '', x, 18, { width: 300 });
+    doc.font('Helvetica').fontSize(8.5).fillColor(tint(acc, 0.8));
+    if (b.address) doc.text(b.address, x, doc.y + 1, { width: 300 });
+    if (contact) doc.text(contact, x, doc.y + 1, { width: 300 });
+    doc.fillColor('#ffffff').font('Helvetica-Bold').fontSize(18).text(title, 330, 24, { width: R - 330, align: 'right' });
+    if (sub) doc.font('Helvetica').fontSize(9).fillColor(tint(acc, 0.8)).text(sub, 330, doc.y + 2, { width: R - 330, align: 'right' });
+    doc.fillColor('black'); doc.x = L; doc.y = h + 14;
+    return;
   }
-  doc.fontSize(18).font('Helvetica-Bold').fillColor('#111').text(b.name, textX, top);
+
+  if (d.style === 'compact') {
+    const top = doc.y;
+    let y = top + 8;
+    if (logo) { try { doc.image(logo, L + 6, top + 6, { fit: [52, 46] }); } catch { /* bad image */ } }
+    doc.font('Helvetica-Bold').fontSize(15).fillColor('#111').text(b.name || '', L, y, { width: W, align: 'center' });
+    doc.font('Helvetica').fontSize(8.5).fillColor('#333');
+    if (b.address) doc.text(b.address, L + 60, doc.y + 1, { width: W - 120, align: 'center' });
+    if (contact) doc.text(contact, L + 60, doc.y + 1, { width: W - 120, align: 'center' });
+    y = Math.max(doc.y + 6, top + 56);
+    doc.rect(L, top, W, y - top).stroke('#555555');
+    doc.rect(L, y, W, 20).fillAndStroke(tint(acc, 0.85), '#555555');
+    doc.fillColor(acc).font('Helvetica-Bold').fontSize(11).text(title, L, y + 5, { width: W, align: 'center' });
+    doc.fillColor('black'); y += 20;
+    if (sub) { doc.font('Helvetica').fontSize(9).text(sub, L + 4, y + 4, { width: W - 8 }); y = doc.y + 2; }
+    doc.x = L; doc.y = y + 8;
+    return;
+  }
+
+  // classic
+  const top = doc.y;
+  let textX = L;
+  if (logo) { try { doc.image(logo, L, top, { fit: [70, 55] }); textX = L + 80; } catch { /* bad image */ } }
+  doc.fontSize(18).font('Helvetica-Bold').fillColor('#111').text(b.name || '', textX, top);
   doc.fontSize(9).font('Helvetica').fillColor('#444');
   if (b.address) doc.text(b.address, textX);
-  const line = [b.phone && `Ph: ${b.phone}`, b.email, b.gstin && `GSTIN: ${b.gstin}`].filter(Boolean).join('  |  ');
-  if (line) doc.text(line, textX);
+  if (contact) doc.text(contact, textX);
   doc.fillColor('black');
-  doc.y = Math.max(doc.y, top + 58); doc.x = 40;
-  doc.moveDown(0.5).fontSize(14).font('Helvetica-Bold').fillColor('#075E54').text(title).fillColor('black');
+  doc.y = Math.max(doc.y, top + 58); doc.x = L;
+  doc.moveDown(0.5).fontSize(14).font('Helvetica-Bold').fillColor(acc).text(title).fillColor('black');
   if (sub) doc.fontSize(10).font('Helvetica').text(sub);
-  doc.moveTo(40, doc.y + 5).lineTo(555, doc.y + 5).stroke('#cccccc').moveDown(1);
+  doc.moveTo(L, doc.y + 5).lineTo(R, doc.y + 5).stroke('#cccccc').moveDown(1);
 }
 
-function table(doc, cols, rows) {
-  // cols: [{label, width, align}]
-  const x0 = 40;
-  const drawRow = (cells, bold) => {
-    if (doc.y > 760) doc.addPage();
-    const y = doc.y;
-    let x = x0;
+/* ---------------------------------------------------------------- tables */
+/** cols: [{label, width, align}], rows: [cells] or {cells, bold, fill}; look follows the design style */
+function table(doc, cols, rows, d = design()) {
+  const acc = okHex(d.accent);
+  const style = d.style || 'classic';
+  const pad = 4;
+  const rowH = (cells, bold) => {
     doc.font(bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(9);
-    let h = 0;
+    return Math.max(...cells.map((c, i) => doc.heightOfString(String(c ?? ''), { width: cols[i].width - pad * 2 }))) + pad * 2;
+  };
+  const drawRow = (cells, { bold, head, fill, idx }) => {
+    const h = rowH(cells, bold || head);
+    if (doc.y + h > 780) { doc.addPage(); doc.y = 40; }
+    const y = doc.y;
+    let bg = fill || null; let color = '#111111';
+    if (head) {
+      if (style === 'modern') { bg = acc; color = '#ffffff'; } else if (style === 'compact') bg = '#eeeeee';
+    } else if (!bg && style === 'modern' && idx % 2 === 1) bg = tint(acc, 0.94);
+    if (bg) doc.rect(L, y, W, h).fill(bg);
+    let x = L;
+    doc.font(bold || head ? 'Helvetica-Bold' : 'Helvetica').fontSize(9).fillColor(color);
     cells.forEach((c, i) => {
-      doc.text(String(c ?? ''), x + 2, y, { width: cols[i].width - 4, align: cols[i].align || 'left' });
-      h = Math.max(h, doc.y - y);
+      doc.text(String(c ?? ''), x + pad, y + pad, { width: cols[i].width - pad * 2, align: cols[i].align || 'left' });
+      if (style === 'compact') doc.rect(x, y, cols[i].width, h).stroke('#777777');
       x += cols[i].width;
     });
-    doc.y = y + h + 4;
-    doc.x = x0;
+    doc.fillColor('black');
+    if (style === 'classic' && head) doc.moveTo(L, y + h).lineTo(R, y + h).stroke('#999999');
+    doc.y = y + h; doc.x = L;
   };
-  drawRow(cols.map((c) => c.label), true);
-  doc.moveTo(x0, doc.y - 2).lineTo(555, doc.y - 2).stroke('#999999');
-  rows.forEach((r) => drawRow(r.cells || r, r.bold));
+  drawRow(cols.map((c) => c.label), { head: true });
+  rows.forEach((r, idx) => (Array.isArray(r) ? drawRow(r, { idx }) : drawRow(r.cells, { bold: r.bold, fill: r.bg, idx })));
 }
 
+/* ---------------------------------------------------------------- footer pieces */
 function footerQR(doc, payment, amount) {
   if (!payment?.qrPng) return;
   if (doc.y > 620) doc.addPage();
   doc.moveDown(1);
   const y = doc.y;
-  doc.image(payment.qrPng, 40, y, { width: 110 });
+  doc.image(payment.qrPng, L, y, { width: 110 });
   doc.font('Helvetica-Bold').fontSize(11).text(`Scan to pay ${inr(amount)}`, 165, y + 10);
   doc.font('Helvetica').fontSize(9);
   if (biz().upiId) doc.text(`UPI: ${biz().upiId}`, 165);
   if (payment.url) doc.fillColor('blue').text(payment.url, 165, doc.y, { link: payment.url }).fillColor('black');
-  doc.y = y + 120; doc.x = 40;
+  doc.y = y + 120; doc.x = L;
 }
 
-function footer(doc) {
+function footer(doc, d = design()) {
   const b = biz();
-  if (b.bankDetails) { doc.moveDown(1).font('Helvetica-Bold').fontSize(9).text('Bank details', 40); doc.font('Helvetica').text(b.bankDetails, 40); }
-  doc.moveDown(1.5).fontSize(9).fillColor('#075E54').text(b.footer || '', 40, doc.y, { align: 'center', width: 515 });
-  doc.fontSize(7).fillColor('#888').text('Computer generated document', { align: 'center', width: 515 }).fillColor('black');
+  if (b.bankDetails) { doc.moveDown(1).font('Helvetica-Bold').fontSize(9).text('Bank details', L); doc.font('Helvetica').text(b.bankDetails, L); }
+  doc.moveDown(1.5).fontSize(9).fillColor(okHex(d.accent)).text(b.footer || '', L, doc.y, { align: 'center', width: W });
+  doc.fontSize(7).fillColor('#888').text('Computer generated document', { align: 'center', width: W }).fillColor('black');
 }
 
-function voucherPdf(v, party, payment) {
-  const titles = { 'Sales': 'TAX INVOICE', 'Purchase Order': 'PURCHASE ORDER', 'Sales Order': 'SALES ORDER', 'Purchase': 'PURCHASE VOUCHER', 'Credit Note': 'CREDIT NOTE', 'Debit Note': 'DEBIT NOTE', 'Receipt': 'RECEIPT' };
+/* ---------------------------------------------------------------- invoice / voucher */
+const TITLES = { 'Purchase Order': 'PURCHASE ORDER', 'Sales Order': 'SALES ORDER', 'Purchase': 'PURCHASE VOUCHER', 'Credit Note': 'CREDIT NOTE', 'Debit Note': 'DEBIT NOTE', 'Receipt': 'RECEIPT', 'Payment': 'PAYMENT VOUCHER', 'Delivery Note': 'DELIVERY NOTE', 'Quotation': 'QUOTATION' };
+
+function voucherPdf(v, party, payment, over) {
+  const d = design(over); const acc = okHex(d.accent); const b = biz();
+  const title = v.type === 'Sales' ? (d.titleSales || 'TAX INVOICE') : (TITLES[v.type] || String(v.type || 'Voucher').toUpperCase());
+  const items = v.items || []; const taxes = v.taxes || [];
   return toBuffer((doc) => {
-    header(doc, titles[v.type] || (v.type || 'VOUCHER').toUpperCase(), `No: ${v.number}    Date: ${td(v.date)}`);
-    doc.font('Helvetica-Bold').fontSize(10).text(v.type?.includes('Purchase') ? 'Supplier:' : 'Bill To:');
-    doc.font('Helvetica').text(v.party);
-    if (party?.address) doc.text(party.address);
-    if (party?.gstin) doc.text(`GSTIN: ${party.gstin}`);
-    doc.moveDown();
-    const subtotal = v.items.reduce((s, i) => s + i.amount, 0);
-    table(doc, [{ label: '#', width: 30 }, { label: 'Item', width: 215 }, { label: 'Qty', width: 80, align: 'right' }, { label: 'Rate', width: 90, align: 'right' }, { label: 'Amount', width: 100, align: 'right' }], [
-      ...v.items.map((i, n) => [n + 1, i.name, i.qty, i.rate, inr(i.amount)]),
-      ...(v.items.length ? [{ cells: ['', 'Sub Total', '', '', inr(subtotal)], bold: true }] : []),
-      ...v.taxes.map((t) => ['', t.name, '', '', inr(t.amount)]),
-      { cells: ['', 'GRAND TOTAL', '', '', inr(v.total)], bold: true },
-    ]);
-    if (v.narration) doc.moveDown().fontSize(9).text(`Narration: ${v.narration}`, 40);
-    if (!v.items.length && !v.taxes.length) doc.moveDown().fontSize(12).font('Helvetica-Bold').text(`Amount: ${inr(v.total)}`, 40);
-    footerQR(doc, payment, v.total);
-    footer(doc);
+    header(doc, title, d.style === 'modern' ? `No. ${v.number}` : '', d);
+    if (d.copyLabel) { doc.font('Helvetica-Oblique').fontSize(8).fillColor('#666').text(d.copyLabel, L, doc.y - (d.style === 'modern' ? 8 : 4), { width: W, align: 'right' }).fillColor('black'); doc.moveDown(0.3); }
+
+    // ---- Bill to | invoice details
+    const isPurchase = String(v.type || '').includes('Purchase');
+    const left = [[isPurchase ? 'Supplier' : 'Bill To', null], [v.party, 'bold']];
+    if (d.showPartyDetails !== false) {
+      if (party?.address) left.push([party.address]);
+      if (party?.gstin) left.push([`GSTIN: ${party.gstin}`]);
+      if (party?.phone) left.push([`Mobile: ${party.phone}`]);
+    }
+    const right = [['Invoice No.', v.number], ['Date', td(v.date)]];
+    if (v.reference) right.push(['Reference', v.reference]);
+    if (v.placeOfSupply) right.push(['Place of Supply', v.placeOfSupply]);
+    const top = doc.y; const colW = W / 2 - 6;
+    const boxed = d.style !== 'classic';
+    const startY = top + (boxed ? 8 : 0);
+    doc.y = startY;
+    left.forEach(([t, s], i) => {
+      if (i === 0) doc.font('Helvetica-Bold').fontSize(8).fillColor(acc).text(t.toUpperCase(), L + 8, doc.y, { width: colW - 16 });
+      else doc.font(s === 'bold' ? 'Helvetica-Bold' : 'Helvetica').fontSize(s === 'bold' ? 11 : 9).fillColor('#111').text(t, L + 8, doc.y + 1, { width: colW - 16 });
+    });
+    const leftEnd = doc.y;
+    doc.y = startY;
+    right.forEach(([k, val]) => {
+      const y = doc.y;
+      doc.font('Helvetica').fontSize(9).fillColor('#555').text(k, L + W / 2 + 14, y, { width: 100 });
+      doc.font('Helvetica-Bold').fillColor('#111').text(val || '', L + W / 2 + 114, y, { width: W / 2 - 122, align: 'right' });
+      doc.y = Math.max(doc.y, y + 13);
+    });
+    const bottom = Math.max(leftEnd, doc.y) + (boxed ? 8 : 4);
+    if (d.style === 'modern') {
+      doc.save(); doc.roundedRect(L, top, colW, bottom - top, 6).lineWidth(0.8).stroke(tint(acc, 0.6));
+      doc.roundedRect(L + W / 2 + 6, top, colW, bottom - top, 6).stroke(tint(acc, 0.6)); doc.restore();
+    } else if (d.style === 'compact') {
+      doc.rect(L, top, W / 2, bottom - top).stroke('#777777'); doc.rect(L + W / 2, top, W / 2, bottom - top).stroke('#777777');
+    }
+    doc.fillColor('black'); doc.x = L; doc.y = bottom + 12;
+
+    // ---- items
+    const hasHsn = d.showHsn !== false && items.some((i) => i.hsn);
+    const hasDisc = items.some((i) => Number(i.discount));
+    const qtyRate = d.showQtyRate !== false;
+    const cols = [{ label: '#', width: 24 }];
+    let descW = W - 24 - 95;
+    if (hasHsn) descW -= 60;
+    if (qtyRate) descW -= 150;
+    if (hasDisc) descW -= 45;
+    cols.push({ label: 'Description', width: descW });
+    if (hasHsn) cols.push({ label: 'HSN/SAC', width: 60 });
+    if (qtyRate) cols.push({ label: 'Qty', width: 65, align: 'right' }, { label: 'Rate', width: 85, align: 'right' });
+    if (hasDisc) cols.push({ label: 'Disc %', width: 45, align: 'right' });
+    cols.push({ label: 'Amount', width: 95, align: 'right' });
+    const subtotal = items.reduce((s, i) => s + i.amount, 0);
+    if (items.length) {
+      table(doc, cols, items.map((i, n) => [n + 1, i.name, ...(hasHsn ? [i.hsn || ''] : []), ...(qtyRate ? [i.qty, i.rate] : []), ...(hasDisc ? [i.discount ? `${i.discount}` : ''] : []), num2(i.amount)]), d);
+    }
+
+    // ---- totals (right) and amount in words (left)
+    doc.moveDown(0.6);
+    const tY = doc.y; const tx = L + W - 250;
+    const tRow = (label, val, strong) => {
+      const y = doc.y;
+      if (strong) {
+        if (d.style === 'modern') doc.rect(tx, y - 3, 250, 22).fill(acc);
+        else if (d.style === 'compact') doc.rect(tx, y - 3, 250, 22).fillAndStroke(tint(acc, 0.85), '#777777');
+        else doc.moveTo(tx, y - 3).lineTo(R, y - 3).stroke('#999999');
+      }
+      doc.font(strong ? 'Helvetica-Bold' : 'Helvetica').fontSize(strong ? 11 : 9).fillColor(strong && d.style === 'modern' ? '#ffffff' : '#111');
+      doc.text(label, tx + 8, y + (strong ? 2 : 0), { width: 140 });
+      doc.text(val, tx + 100, y + (strong ? 2 : 0), { width: 142, align: 'right' });
+      doc.fillColor('black'); doc.y = y + (strong ? 24 : 15);
+    };
+    if (items.length && taxes.length) tRow('Sub Total', num2(subtotal));
+    taxes.forEach((t) => tRow(t.name, num2(t.amount)));
+    tRow('Grand Total', inr(v.total), true);
+    const tEnd = doc.y;
+    if (d.showAmountWords !== false) {
+      doc.font('Helvetica').fontSize(8).fillColor('#555').text('Amount in words', L, tY, { width: W - 270 });
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#111').text(inWords(v.total), L, doc.y + 1, { width: W - 270 });
+    }
+    doc.y = Math.max(doc.y, tEnd) + 6; doc.x = L;
+    if (d.showNarration !== false && v.narration) doc.font('Helvetica').fontSize(9).fillColor('#333').text(`Narration: ${v.narration}`, L, doc.y, { width: W }).fillColor('black');
+
+    // ---- payment QR, bank details, terms | signature
+    if (doc.y > 600) doc.addPage();
+    doc.moveDown(1);
+    const bY = doc.y; let lY = bY;
+    if (d.showQR !== false && payment?.qrPng) {
+      doc.image(payment.qrPng, L, bY, { width: 92 });
+      doc.font('Helvetica-Bold').fontSize(10).fillColor('#111').text(`Scan to pay ${inr(v.total)}`, L + 100, bY + 8, { width: 180 });
+      doc.font('Helvetica').fontSize(8.5);
+      if (b.upiId) doc.text(`UPI: ${b.upiId}`, L + 100, doc.y + 2, { width: 180 });
+      if (payment.url) doc.fillColor('blue').text('Pay online', L + 100, doc.y + 2, { link: payment.url, underline: true }).fillColor('black');
+      lY = bY + 100;
+    }
+    doc.y = lY;
+    if (b.bankDetails) { doc.font('Helvetica-Bold').fontSize(8.5).fillColor(acc).text('BANK DETAILS', L, doc.y, { width: 300 }); doc.font('Helvetica').fillColor('#111').text(b.bankDetails, L, doc.y + 1, { width: 300 }); doc.moveDown(0.6); }
+    if (d.terms) { doc.font('Helvetica-Bold').fontSize(8.5).fillColor(acc).text('TERMS & CONDITIONS', L, doc.y, { width: 300 }); doc.font('Helvetica').fontSize(8).fillColor('#333').text(d.terms, L, doc.y + 1, { width: 300 }); }
+    const leftDone = doc.y;
+    if (d.showSignature !== false) {
+      const sx = R - 190; let sy = bY;
+      doc.font('Helvetica-Bold').fontSize(9).fillColor('#111').text(`For ${b.name || ''}`, sx, sy, { width: 190, align: 'right' });
+      sy = doc.y + 4;
+      const sig = img(d.signatureImage);
+      if (sig) { try { doc.image(sig, R - 130, sy, { fit: [130, 45], align: 'right' }); } catch { /* bad image */ } }
+      sy += 50;
+      doc.moveTo(sx + 40, sy).lineTo(R, sy).stroke('#999999');
+      doc.font('Helvetica').fontSize(8.5).text(d.signatory || 'Authorised Signatory', sx, sy + 4, { width: 190, align: 'right' });
+      doc.y = Math.max(leftDone, doc.y);
+    }
+    doc.x = L;
+    doc.moveDown(1.5).fontSize(9).fillColor(acc).text(b.footer || '', L, doc.y, { align: 'center', width: W });
+    doc.fontSize(7).fillColor('#888').text('This is a computer generated document', { align: 'center', width: W }).fillColor('black');
   });
 }
 
+/** Sample invoice for the live preview in Settings > Invoice design */
+function sampleVoucher() {
+  return {
+    type: 'Sales', number: 'INV/2026/101', date: new Date().toISOString().slice(0, 10), party: 'Sharma Traders', reference: 'PO-4471', placeOfSupply: 'Maharashtra',
+    narration: 'Delivered to Andheri warehouse.',
+    items: [
+      { name: 'LED Panel Light 18W', hsn: '9405', qty: '40 Nos', rate: '450.00/Nos', discount: 5, amount: 17100 },
+      { name: 'Copper Wire 1.5 sq mm (90 m)', hsn: '8544', qty: '12 Coil', rate: '1,650.00/Coil', discount: 0, amount: 19800 },
+      { name: 'Installation service', hsn: '9954', qty: '1 Job', rate: '5,000.00/Job', discount: 0, amount: 5000 },
+    ],
+    taxes: [{ name: 'CGST @ 9%', amount: 3771 }, { name: 'SGST @ 9%', amount: 3771 }],
+    total: 49442,
+  };
+}
+const sampleParty = { name: 'Sharma Traders', address: 'Shop 12, Lamington Road, Mumbai 400007', gstin: '27AAACS1234F1Z5', phone: '919876543210' };
+
+/* ---------------------------------------------------------------- statements & reports */
 function ledgerPdf(st, payment, due) {
+  const d = design();
   return toBuffer((doc) => {
-    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}${st.from || st.to ? `    Period: ${td(st.from) || 'start'} to ${td(st.to) || td(new Date())}` : ''}`);
+    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}${st.from || st.to ? `    Period: ${td(st.from) || 'start'} to ${td(st.to) || td(new Date())}` : ''}`, d);
     table(doc, [{ label: 'Date', width: 60 }, { label: 'Type', width: 60 }, { label: 'Vch No', width: 55 }, { label: 'Particulars', width: 105 }, { label: 'Debit', width: 75, align: 'right' }, { label: 'Credit', width: 75, align: 'right' }, { label: 'Balance', width: 85, align: 'right' }], [
       { cells: ['', '', '', 'Opening Balance', '', '', drcr(st.opening)], bold: true },
       ...st.rows.map((r) => [td(r.date), r.type, r.number, r.narration, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', drcr(r.balance)]),
       { cells: ['', '', '', 'Closing Balance', '', '', drcr(st.closing)], bold: true },
-    ]);
+    ], d);
     footerQR(doc, payment, due);
-    footer(doc);
+    footer(doc, d);
   });
 }
 
 function balanceSheetPdf(bs) {
+  const d = design();
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return toBuffer((doc) => {
-    header(doc, 'BALANCE SHEET', `As on ${td(bs.asOn || new Date())}`);
+    header(doc, 'BALANCE SHEET', `As on ${td(bs.asOn || new Date())}`, d);
     doc.font('Helvetica-Bold').fontSize(11).text('Liabilities');
-    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...bs.liabilities.map((l) => [l.name, inr(l.amount)]), { cells: ['Total', inr(sum(bs.liabilities))], bold: true }]);
-    doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Assets');
-    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...bs.assets.map((l) => [l.name, inr(l.amount)]), { cells: ['Total', inr(sum(bs.assets))], bold: true }]);
+    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...bs.liabilities.map((l) => [l.name, inr(l.amount)]), { cells: ['Total', inr(sum(bs.liabilities))], bold: true }], d);
+    doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Assets', L);
+    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...bs.assets.map((l) => [l.name, inr(l.amount)]), { cells: ['Total', inr(sum(bs.assets))], bold: true }], d);
   });
 }
 
 function profitLossPdf(pl) {
+  const d = design();
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
   return toBuffer((doc) => {
-    header(doc, 'PROFIT & LOSS ACCOUNT', `${pl.from || pl.to ? `Period: ${td(pl.from) || 'beginning of the year'} to ${td(pl.to) || td(new Date())}` : `Up to ${td(new Date())}`}`);
+    header(doc, 'PROFIT & LOSS ACCOUNT', `${pl.from || pl.to ? `Period: ${td(pl.from) || 'beginning of the year'} to ${td(pl.to) || td(new Date())}` : `Up to ${td(new Date())}`}`, d);
     doc.font('Helvetica-Bold').fontSize(11).text('Income');
-    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.income.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Income', inr(sum(pl.income))], bold: true }]);
-    doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Expenses');
-    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.expenses.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Expenses', inr(sum(pl.expenses))], bold: true }]);
-    doc.moveDown().font('Helvetica-Bold').fontSize(12).text(`${pl.netProfit >= 0 ? 'Net Profit' : 'Net Loss'}: ${inr(Math.abs(pl.netProfit))}`);
+    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.income.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Income', inr(sum(pl.income))], bold: true }], d);
+    doc.moveDown().font('Helvetica-Bold').fontSize(11).text('Expenses', L);
+    table(doc, [{ label: 'Particulars', width: 365 }, { label: 'Amount', width: 150, align: 'right' }], [...pl.expenses.map((l) => [l.name, inr(l.amount)]), { cells: ['Total Expenses', inr(sum(pl.expenses))], bold: true }], d);
+    doc.moveDown().font('Helvetica-Bold').fontSize(12).text(`${pl.netProfit >= 0 ? 'Net Profit' : 'Net Loss'}: ${inr(Math.abs(pl.netProfit))}`, L);
   });
 }
 
-module.exports = { voucherPdf, ledgerPdf, balanceSheetPdf, profitLossPdf, inr };
+module.exports = { voucherPdf, ledgerPdf, balanceSheetPdf, profitLossPdf, inr, inWords, sampleVoucher, sampleParty };

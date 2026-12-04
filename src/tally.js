@@ -99,8 +99,8 @@ function mapLedger(l) {
 function mapVoucher(v) {
   const invEntries = arr(v['ALLINVENTORYENTRIES.LIST'] || v['INVENTORYENTRIES.LIST']);
   const items = invEntries.map((i) => ({
-    name: i.STOCKITEMNAME, qty: String(i.ACTUALQTY || i.BILLEDQTY || '').trim(),
-    rate: String(i.RATE || '').trim(), amount: Math.abs(num(i.AMOUNT)),
+    name: i.STOCKITEMNAME, qty: String(i.BILLEDQTY || i.ACTUALQTY || '').trim(),
+    rate: String(i.RATE || '').trim(), amount: Math.abs(num(i.AMOUNT)), discount: num(i.DISCOUNT) || 0,
   }));
   // The sales/purchase ledger behind each item line is already counted in the items (it is not a tax,
   // even when it is called e.g. "Sales GST").
@@ -118,7 +118,7 @@ function mapVoucher(v) {
     .map((l) => ({ name: l.name, amount: sign ? l.amount * sign : Math.abs(l.amount) }));
   return {
     id: v.MASTERID || '', date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
-    narration: v.NARRATION || '', reference: v.REFERENCE || '',
+    narration: v.NARRATION || '', reference: v.REFERENCE || '', placeOfSupply: String(v.PLACEOFSUPPLY || '').trim(),
     items, taxes, total: Math.abs(partyEntry ? partyEntry.amount : num(v.AMOUNT)),
   };
 }
@@ -140,24 +140,43 @@ async function getLedger(name, vars = {}) {
   return pickExact(all, (l) => l.name, name);
 }
 
+/** HSN/SAC of the voucher's stock items (from the item masters; the invoice line says "As per Masters") */
+async function addHsn(v) {
+  if (!v || !v.items.length || config.tally.mock) return v;
+  try {
+    const names = [...new Set(v.items.map((i) => i.name).filter(Boolean))];
+    const r = await post(collectionRequest('WAItemHsn', 'StockItem', 'Name,GSTDetails.*,HSNDetails.*',
+      names.map((n) => `$Name = "${tdlStr(n)}"`).join(' OR ')));
+    const map = {};
+    for (const s of findList(r, 'STOCKITEM')) {
+      const all = [...arr(s['GSTDETAILS.LIST']), ...arr(s['HSNDETAILS.LIST'])];
+      const code = all.map((g) => String(g.HSNCODE || g.HSN || '').trim()).filter(Boolean).pop();
+      const name = s.NAME || s['@_NAME'] || arr(s['NAME.LIST'])[0]?.NAME;
+      if (name && code) map[String(name).trim()] = code;
+    }
+    v.items.forEach((i) => { i.hsn = map[i.name] || ''; });
+  } catch { /* HSN is optional */ }
+  return v;
+}
+
 async function getVoucher(number, type) {
   if (config.tally.mock) return mock.vouchers.find((v) => v.number === number && (!type || v.type === type)) || null;
   const filter = `$VoucherNumber = "${tdlStr(number)}"` + (type ? ` AND $VoucherTypeName = "${tdlStr(type)}"` : '');
   const r = await post(collectionRequest('WAVoucher', 'Voucher',
-    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
     filter));
   // "TS/001" and "TS-001" are equal to TDL's "=": prefer the exact number
-  return pickExact(findList(r, 'VOUCHER').map(mapVoucher), (v) => v.number, number);
+  return addHsn(pickExact(findList(r, 'VOUCHER').map(mapVoucher), (v) => v.number, number));
 }
 
 /** Lookups by Tally MasterID (sent by the TDL add-on: numeric, so no URL-encoding problems) */
 async function getVoucherById(id) {
   if (config.tally.mock) return mock.vouchers.find((v) => String(v.id) === String(id)) || null;
   const r = await post(collectionRequest('WAVoucherId', 'Voucher',
-    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
+    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
     `$MasterID = ${Number(id)}`));
   const v = findList(r, 'VOUCHER')[0];
-  return v ? mapVoucher(v) : null;
+  return v ? addHsn(mapVoucher(v)) : null;
 }
 async function getLedgerById(id) {
   if (config.tally.mock) return mock.ledgers.find((l) => String(l.id) === String(id)) || null;

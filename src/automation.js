@@ -120,6 +120,85 @@ async function runDailySend({ force = false } = {}) {
   return r;
 }
 
+const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { maximumFractionDigits: 0 });
+const atTime = (hhmm) => { const [h, m] = String(hhmm || '00:00').split(':').map(Number); const n = new Date(); return n.getHours() * 60 + n.getMinutes() >= h * 60 + (m || 0); };
+
+/** The owner's daily business summary (text): vouchers of the day by type, receivables, WhatsApp activity */
+async function buildSummary(date = today()) {
+  const co = tally.currentCompany();
+  const name = companies.displayName(co);
+  const vouchers = (await tally.getVouchers({ from: date, to: date })).filter((v) => v.date === date);
+  const byType = {};
+  for (const v of vouchers) { const t = (byType[v.type] = byType[v.type] || { n: 0, amt: 0 }); t.n++; t.amt += Number(v.total) || 0; }
+  const order = ['Sales', 'Receipt', 'Purchase', 'Payment', 'Sales Order', 'Purchase Order', 'Credit Note', 'Debit Note', 'Journal', 'Contra'];
+  const types = Object.keys(byType).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+  const out = await tally.getOutstanding().catch(() => []);
+  const recv = out.reduce((s, o) => s + o.amount, 0);
+  const overdue = out.filter((o) => o.maxOverdue > 0);
+  const wam = db.prepare(`SELECT SUM(status!='failed') ok, SUM(status='failed') bad FROM messages WHERE direction='out' AND date(created_at)=date('now') AND ${wa.realOnly()}`).get();
+  const d = new Date(date);
+  const lines = [`📊 *Daily summary – ${name}*`, d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }), ''];
+  if (types.length) types.forEach((t) => lines.push(`*${t}:* ${byType[t].n} – ${inr(byType[t].amt)}`));
+  else lines.push('No vouchers entered today.');
+  lines.push('', `*To receive:* ${inr(recv)} from ${out.length} part${out.length === 1 ? 'y' : 'ies'}${overdue.length ? ` (${overdue.length} overdue)` : ''}`);
+  if (out.length) lines.push(`Top: ${out.slice(0, 3).map((o) => `${o.party} ${inr(o.amount)}`).join(', ')}`);
+  lines.push('', `*WhatsApp today:* ${wam.ok || 0} sent${wam.bad ? `, ${wam.bad} failed` : ''}`);
+  return lines.join('\n');
+}
+
+async function runOwnerSummary({ force = false } = {}) {
+  const a = cfgA();
+  if (!force && !a.ownerSummary) return { skipped: 'Daily summary is off' };
+  const share = require('./share');
+  const phones = share.parsePhones(a.ownerPhones);
+  if (!phones.length) return { skipped: 'Add your WhatsApp number for the daily summary' };
+  if (!wa.isConnected()) return { skipped: 'WhatsApp not connected' };
+  if (!force) {
+    if (!atTime(a.ownerSummaryTime || '20:00')) return { skipped: 'Not time yet' };
+    if (settings.raw(coKey('lastOwnerSummary')) === JSON.stringify(today())) return { skipped: 'Already sent today' };
+  }
+  settings.set(coKey('lastOwnerSummary'), today());
+  const text = await buildSummary();
+  let sent = 0; const errors = [];
+  for (const phone of phones) {
+    try { await wa.send({ phone, text, contactName: 'Owner', docType: 'summary', docRef: today() }); sent++; } catch (e) { errors.push(`+${phone}: ${e.message}`); }
+  }
+  status.lastOwnerSummary = new Date().toISOString();
+  status.lastOwnerSummaryResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}sent to ${sent} number(s)${errors.length ? `, failed: ${errors.join('; ')}` : ''}`;
+  return { sent, errors, text };
+}
+
+/** Month-end statements: on the chosen day, last month's statement to every party with a balance (queued, limits apply) */
+async function runMonthlyStatements({ force = false } = {}) {
+  const a = cfgA();
+  if (!force && !a.monthlyStatements) return { skipped: 'Monthly statements are off' };
+  if (!wa.isConnected()) return { skipped: 'WhatsApp not connected' };
+  const now = new Date();
+  const month = now.toISOString().slice(0, 7);
+  if (!force) {
+    if (now.getDate() < Number(a.monthlyDay || 1) || !atTime('10:00')) return { skipped: 'Not time yet' };
+    if (settings.raw(coKey('lastMonthly')) === JSON.stringify(month)) return { skipped: 'Already sent this month' };
+  }
+  settings.set(coKey('lastMonthly'), month);
+  const first = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const last = new Date(now.getFullYear(), now.getMonth(), 0);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const list = (await tally.getOutstanding()).filter((o) => o.amount >= Number(a.monthlyMinAmount || 0));
+  const saved = new Map(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  const ins = db.prepare('INSERT INTO jobs (req, label, party) VALUES (?,?,?)');
+  let queued = 0; const noPhone = [];
+  for (const o of list) {
+    if (!o.phone && !saved.get(o.party)) { noPhone.push(o.party); continue; }
+    ins.run(JSON.stringify({ doc: 'ledger', ledger: o.party, party: o.party, from: iso(first), tdate: iso(last), pay: a.includePayment ? 'Yes' : 'No', bulk: 'Yes', co: tally.currentCompany() }), `Statement ${o.party}`, o.party);
+    queued++;
+  }
+  if (queued) require('./tdl').worker();
+  status.lastMonthly = new Date().toISOString();
+  status.lastMonthlyResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}${queued} statement(s) for ${first.toLocaleString('en-IN', { month: 'long', year: 'numeric' })} being sent${noPhone.length ? `, ${noPhone.length} without mobile number` : ''}`;
+  inbox.notify(null, 'Monthly statements', status.lastMonthlyResult);
+  return { queued, noPhone, message: status.lastMonthlyResult };
+}
+
 function start() {
   setInterval(async () => {
     if (busy) return;
@@ -130,7 +209,9 @@ function start() {
       try { open = (await tally.getCompanies()).filter((c) => companies.isEnabled(c)); open.forEach(companies.remember); } catch { /* Tally offline */ }
       for (const co of open.length ? open : ['']) {
         await tally.withCompany(co, async () => {
-          try { await pollVouchers(); await runReminders(); await runDailySend(); } catch (e) { console.error(`automation ${co}:`, e.message); }
+          for (const job of [pollVouchers, runReminders, runDailySend, runOwnerSummary, runMonthlyStatements]) {
+            try { await job(); } catch (e) { console.error(`automation ${co} ${job.name}:`, e.message); }
+          }
         });
       }
     } catch (e) { console.error('automation:', e.message); }
@@ -138,4 +219,4 @@ function start() {
   }, 60000);
 }
 
-module.exports = { start, baseline, pollVouchers, runReminders, runDailySend, status };
+module.exports = { start, baseline, pollVouchers, runReminders, runDailySend, runOwnerSummary, runMonthlyStatements, buildSummary, status };

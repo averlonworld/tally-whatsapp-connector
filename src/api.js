@@ -65,6 +65,23 @@ r.get('/documents/preview', wrap(async (req, res) => {
   res.setHeader('Content-Disposition', `inline; filename="${doc.fileName}"`);
   res.end(doc.buffer);
 }));
+// Invoice design preview: the unsaved design from the Settings page on a sample invoice, or on a real Tally voucher
+r.post('/invoice/preview', wrap(async (req, res) => {
+  const pdf = require('./pdf');
+  let v = pdf.sampleVoucher(); let party = pdf.sampleParty;
+  if (req.body.number) {
+    const real = await tally.getVoucher(req.body.number, req.body.voucherType);
+    if (real) { v = real; party = (await tally.getLedger(real.party)) || { name: real.party }; }
+  }
+  let payment = null;
+  if (req.body.design?.showQR !== false && settings.get('business').upiId) {
+    const QR = require('qrcode');
+    payment = { qrPng: await QR.toBuffer(`upi://pay?pa=${settings.get('business').upiId}&am=${v.total}&cu=INR`, { margin: 1, width: 240 }), url: '' };
+  }
+  const buf = await pdf.voucherPdf(v, party, payment, req.body.design || {});
+  res.setHeader('Content-Type', 'application/pdf');
+  res.end(buf);
+}));
 r.get('/documents/draft', wrap(async (req, res) => {
   const doc = await share.build({ ...req.query, includePayment: req.query.includePayment !== 'false' });
   res.json({ fileName: doc.fileName, text: doc.text, phone: doc.party?.phone || '', party: doc.partyName || '', extraPhones: share.savedExtra(doc.partyName) });
@@ -204,6 +221,9 @@ r.get('/templates/preview', wrap(async (req, res) => {
 r.get('/automation/status', (req, res) => res.json({ ...automation.status, settings: settings.get('automation') }));
 r.post('/automation/poll', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.pollVouchers({ force: true }))));
 r.post('/automation/reminders', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runReminders({ force: true }))));
+r.get('/automation/summary-preview', wrap(async (req, res) => res.json({ text: await automation.buildSummary() })));
+r.post('/automation/owner-summary', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runOwnerSummary({ force: true }))));
+r.post('/automation/monthly', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runMonthlyStatements({ force: true }))));
 // send all of a day's vouchers (not sent yet) now; body: { date?, types? }
 r.post('/automation/send-day', wrap(async (req, res) => {
   const bulk = require('./bulk');

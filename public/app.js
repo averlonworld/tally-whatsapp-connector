@@ -260,7 +260,7 @@ async function pageHome() {
       : `<p class="mut" style="margin-top:0">${esc(t.error || '')}</p><ol style="padding-left:18px;line-height:1.8;margin:0"><li>Open TallyPrime and load your company</li><li>Press <b>F1 → Settings → Connectivity</b></li><li>Set <b>TallyPrime acts as: Both</b>, Port <b>9000</b></li></ol><button class="sec sm" id="retryTally" style="margin-top:10px">${ic('refresh')} Retry</button>`);
   $('#retryTally')?.addEventListener('click', pageHome);
 }
-const docLabel = (t) => ({ voucher: 'Invoice / Voucher', ledger: 'Ledger statement', reminder: 'Payment reminder', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss' }[t] || 'Message');
+const docLabel = (t) => ({ voucher: 'Invoice / Voucher', ledger: 'Ledger statement', reminder: 'Payment reminder', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss', summary: 'Daily summary' }[t] || 'Message');
 
 function renderWACard() {
   const el = $('#waCard'); if (!el) return; const s = waState;
@@ -435,14 +435,23 @@ function tabReports() {
     <div class="row" style="margin-top:14px"><button class="sec" data-pv="${k}">${ic('eye')} Preview</button><button data-go="${k}">${ic('send')} Send on WhatsApp</button></div></div></div></div>`;
   $('#pane').innerHTML = `<div class="grid g2">${card('balance-sheet', 'Balance Sheet', 'Assets & liabilities as on a date. Great for your CA, partners or bank.', 'chart', false)}${card('profit-loss', 'Profit & Loss', 'Income, expenses and net profit for a period.', 'rupee', true)}</div>`;
   const req = (k) => ({ docType: k, from: $(`#${k}f`)?.value || '', to: $(`#${k}t`).value, phone: $(`#${k}p`).value });
-  $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf(req(b.dataset.pv))));
+  $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf(req(b.dataset.pv), () => openSend(req(b.dataset.pv)))));
   $$('[data-go]').forEach((b) => (b.onclick = () => openSend(req(b.dataset.go))));
 }
 
-async function previewPdf(req) {
-  const w = window.open('', '_blank'); if (w) w.document.write('<p style="font-family:sans-serif;padding:20px">Preparing PDF…</p>');
-  try { const blob = await api('/documents/preview?' + new URLSearchParams(Object.entries(req).filter(([, v]) => v !== '' && v !== undefined))); const url = URL.createObjectURL(blob); if (w) w.location = url; else window.open(url); }
-  catch (e) { w && w.close(); toast(e.message, 'err'); }
+/** Preview a document (fresh from Tally) inside the page; onSend adds a "Send on WhatsApp" button */
+async function previewPdf(req, onSend) {
+  let url;
+  const m = modal({ title: 'Preview', wide: true, onClose: () => url && URL.revokeObjectURL(url),
+    body: `<div id="pvBox" style="height:72vh;display:flex;align-items:center;justify-content:center" class="mut">Fetching from Tally and preparing the PDF…</div>`,
+    foot: `<a class="btn sec" id="pvOpen" target="_blank" style="display:none">${ic('eye')} Open in new tab</a>${onSend ? `<button id="pvSend">${ic('send')} Send on WhatsApp</button>` : ''}` });
+  try {
+    const blob = await api('/documents/preview?' + new URLSearchParams(Object.entries(req).filter(([, v]) => v !== '' && v !== undefined)));
+    url = URL.createObjectURL(blob);
+    $('#pvBox', m.el).innerHTML = `<iframe title="PDF preview" src="${url}#view=FitH" style="width:100%;height:100%;border:1px solid var(--bd);border-radius:8px;background:#fff"></iframe>`;
+    const o = $('#pvOpen', m.el); o.href = url; o.style.display = '';
+  } catch (e) { $('#pvBox', m.el).innerHTML = `<div style="color:var(--red)">${esc(e.message)}</div>`; }
+  $('#pvSend', m.el)?.addEventListener('click', () => { m.close(); onSend(); });
 }
 
 /** Send dialog with WhatsApp-style live preview */
@@ -663,7 +672,11 @@ async function pageHistory() {
 async function pageAutomation() {
   const [st, lim] = await Promise.all([api('/automation/status'), api('/limits')]); const a = st.settings;
   const sw = (id, on) => `<label class="switch"><input type="checkbox" id="${id}" ${on ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}><span></span></label>`;
+  const OV = [['aSend', 'Auto-send new invoices', a.autoSend], ['aThanks', 'Thank-you on payment', a.receiptThanks], ['aRem', 'Payment reminders', a.reminders],
+    ['aDay', "Day's vouchers at a fixed time", a.dailySend], ['aOwn', 'Daily summary to you', a.ownerSummary], ['aMon', 'Monthly statements', a.monthlyStatements]];
   $('#main').innerHTML = `${isAdmin() ? '' : '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change automation.</div>'}
+  <div class="card"><h3 style="margin-top:0">What runs automatically</h3><p class="mut" style="margin:0 0 10px">Switch each one on below. Each company can override these in Settings &gt; Companies.</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">${OV.map(([id, label, on]) => `<a href="javascript:void 0" data-jump="${id}" class="pill" style="display:inline-flex;gap:6px;align-items:center;padding:6px 12px;border:1px solid var(--bd);border-radius:20px;text-decoration:none;color:var(--ink)"><span style="width:8px;height:8px;border-radius:50%;background:${on ? 'var(--green, #16a34a)' : '#bbb'}"></span>${label} <b style="font-size:12px;color:${on ? 'var(--green, #16a34a)' : 'var(--ink3, #888)'}">${on ? 'On' : 'Off'}</b></a>`).join('')}</div></div>
   <div class="card"><div class="auto-card"><div class="ic">${ic('file')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Auto-send new invoices</h3>${sw('aSend', a.autoSend)}</div>
     <p class="mut" style="margin:4px 0 0">When you save a voucher in Tally, it is sent to the party on WhatsApp automatically, with PDF and payment link.</p>
     <div id="aSendOpts" style="${a.autoSend ? '' : 'opacity:.5'}"><label class="f">Voucher types</label><div style="display:flex;gap:14px;flex-wrap:wrap">${VTYPES.filter((t) => t !== 'Receipt').map((t) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="aType" value="${t}" ${a.autoSendTypes.includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
@@ -684,26 +697,46 @@ async function pageAutomation() {
     <div id="aDayOpts" style="${a.dailySend ? '' : 'opacity:.5'}"><label class="f">Voucher types</label><div style="display:flex;gap:14px;flex-wrap:wrap">${VTYPES.map((t) => `<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" class="aDType" value="${t}" ${(a.dailySendTypes || []).includes(t) ? 'checked' : ''}> ${t}</label>`).join('')}</div>
     <div class="row"><div class="f1" style="max-width:220px"><label class="f">Send at</label><input type="time" id="aDayTime" value="${esc(a.dailySendTime || '17:00')}"></div></div></div>
     <div class="hint">Last run: ${st.lastDailySend ? ago(st.lastDailySend) + ' · ' + esc(st.lastDailySendResult) : 'not yet'}</div></div></div></div>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('chart')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Daily business summary to you</h3>${sw('aOwn', a.ownerSummary)}</div>
+    <p class="mut" style="margin:4px 0 0">Every evening you (and partners) get a WhatsApp with the day's sales, receipts, payments, money to receive and overdue parties, straight from Tally. No PDF, one short message.</p>
+    <div class="row" id="aOwnOpts" style="${a.ownerSummary ? '' : 'opacity:.5'}"><div class="f1" style="max-width:160px"><label class="f">Send at</label><input type="time" id="aOwnTime" value="${esc(a.ownerSummaryTime || '20:00')}"></div>
+      <div class="f1"><label class="f">Your WhatsApp number(s)</label><input id="aOwnPh" value="${esc(a.ownerPhones || '')}" placeholder="e.g. 9876543210, 9812345678"></div>
+      <button class="sec" id="aOwnPrev" style="margin-bottom:10px">${ic('eye')} See today's summary</button></div>
+    <div class="hint">Last sent: ${st.lastOwnerSummary ? ago(st.lastOwnerSummary) + ' · ' + esc(st.lastOwnerSummaryResult) : 'not yet'}</div></div></div></div>
+  <div class="card"><div class="auto-card"><div class="ic">${ic('book')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Monthly statements to parties</h3>${sw('aMon', a.monthlyStatements)}</div>
+    <p class="mut" style="margin:4px 0 0">At the start of each month, every customer with a balance gets last month's statement of account (PDF) with the closing balance and a payment link.</p>
+    <div class="row" id="aMonOpts" style="${a.monthlyStatements ? '' : 'opacity:.5'}"><div class="f1" style="max-width:200px"><label class="f">Send on day</label><select id="aMonDay">${Array.from({ length: 28 }, (_, i) => i + 1).map((n) => `<option value="${n}" ${n === Number(a.monthlyDay || 1) ? 'selected' : ''}>${n} of the month</option>`).join('')}</select></div>
+      <div class="f1" style="max-width:220px"><label class="f">Only if balance at least (₹)</label><input type="number" min="0" id="aMonMin" value="${Number(a.monthlyMinAmount ?? 1)}"></div></div>
+    <div class="hint">Sent from 10 AM on that day, one by one within the sending limits. Last run: ${st.lastMonthly ? ago(st.lastMonthly) + ' · ' + esc(st.lastMonthlyResult) : 'not yet'}</div></div></div></div>
   <div class="card"><div class="auto-card"><div class="ic">${ic('alert')}</div><div class="grow"><h3 style="margin:0">Sending limits</h3>
     <p class="mut" style="margin:4px 0 0">Protects your WhatsApp number from being blocked for bulk sending. Messages go out one by one with a pause; when a limit is reached, Tally shows a message and the rest are sent automatically later. Sent in the last hour: <b>${lim.hour}</b> · last 24 hours: <b>${lim.day}</b>.</p>
     <div class="row"><div class="f1" style="max-width:200px"><label class="f">Pause between messages (sec)</label><input type="number" min="0" id="lGap" value="${lim.gapSeconds}"></div>
       <div class="f1" style="max-width:200px"><label class="f">Max per hour (0 = no limit)</label><input type="number" min="0" id="lHour" value="${lim.perHour}"></div>
       <div class="f1" style="max-width:200px"><label class="f">Max per day (0 = no limit)</label><input type="number" min="0" id="lDay" value="${lim.perDay}"></div></div>
     <div class="hint">Recommended for a normal WhatsApp number: 3-5 sec pause, up to 60 per hour and 250 per day. New numbers should start lower.</div></div></div></div>
-  ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button><button class="sec" id="aDayNow">${ic('send')} Send today's vouchers now</button>
+  ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button><button class="sec" id="aDayNow">${ic('send')} Send today's vouchers now</button><button class="sec" id="aOwnNow">${ic('chart')} Send summary now</button><button class="sec" id="aMonNow">${ic('book')} Send monthly statements now</button>
     <a class="btn sec" href="#settings?tab=templates">${ic('file')} Edit message templates</a></div>` : ''}`;
-  [['aSend', '#aSendOpts'], ['aRem', '#aRemOpts'], ['aDay', '#aDayOpts']].forEach(([id, box]) => $('#' + id)?.addEventListener('change', () => { $(box).style.opacity = $('#' + id).checked ? 1 : 0.5; }));
+  $$('[data-jump]').forEach((x) => (x.onclick = () => $('#' + x.dataset.jump)?.closest('.card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })));
+  $('#aOwnPrev').onclick = async () => { try { const r = await api('/automation/summary-preview'); modal({ title: "Today's summary (preview)", body: `<div class="wa-prev"><div class="bub out" style="white-space:pre-wrap">${esc(r.text).replace(/\*(.+?)\*/g, '<b>$1</b>')}</div></div>` }); } catch (e) { toast(e.message, 'err'); } };
+  [['aSend', '#aSendOpts'], ['aRem', '#aRemOpts'], ['aDay', '#aDayOpts'], ['aOwn', '#aOwnOpts'], ['aMon', '#aMonOpts']].forEach(([id, box]) => $('#' + id)?.addEventListener('change', () => { $(box).style.opacity = $('#' + id).checked ? 1 : 0.5; }));
   if (!isAdmin()) return;
   $('#aSave').onclick = async () => {
     const body = { autoSend: $('#aSend').checked, autoSendTypes: $$('.aType').filter((x) => x.checked).map((x) => x.value), pollMinutes: Number($('#aPoll').value), includePayment: $('#aPay').checked,
       receiptThanks: $('#aThanks').checked, reminders: $('#aRem').checked, reminderHour: Number($('#aHour').value), reminderEveryDays: Number($('#aEvery').value), reminderMinAmount: Number($('#aMin').value), reminderAttachStatement: $('#aAtt').checked,
-      dailySend: $('#aDay').checked, dailySendTime: $('#aDayTime').value || '17:00', dailySendTypes: $$('.aDType').filter((x) => x.checked).map((x) => x.value) };
+      dailySend: $('#aDay').checked, dailySendTime: $('#aDayTime').value || '17:00', dailySendTypes: $$('.aDType').filter((x) => x.checked).map((x) => x.value),
+      ownerSummary: $('#aOwn').checked, ownerSummaryTime: $('#aOwnTime').value || '20:00', ownerPhones: $('#aOwnPh').value.trim(),
+      monthlyStatements: $('#aMon').checked, monthlyDay: Number($('#aMonDay').value), monthlyMinAmount: Math.max(0, Number($('#aMonMin').value) || 0) };
+    if (body.ownerSummary && !body.ownerPhones) return toast('Add your WhatsApp number for the daily summary', 'err');
     const limits = { gapSeconds: Math.max(0, Number($('#lGap').value) || 0), perHour: Math.max(0, Number($('#lHour').value) || 0), perDay: Math.max(0, Number($('#lDay').value) || 0) };
     try { appSettings.automation = await api('/settings/automation', { method: 'PUT', body }); await api('/settings/limits', { method: 'PUT', body: limits }); toast('Automation saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   $('#aPollNow').onclick = async (e) => { e.currentTarget.disabled = true; try { const r = await api('/automation/poll', { method: 'POST' }); toast(r.skipped || `${r.sent} new document(s) sent`, r.errors?.length ? 'err' : 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
   $('#aRemNow').onclick = async () => { if (!await confirmBox('Send reminders now?', 'All parties matching your reminder rules (overdue, above minimum amount, not reminded recently) will get a reminder.', 'Send reminders')) return;
     try { const r = await api('/automation/reminders', { method: 'POST' }); toast(r.skipped || `${r.sent} reminder(s) sent`, 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
+  $('#aOwnNow').onclick = async () => { if (!await confirmBox('Send the summary now?', `Today's summary goes to: ${esc($('#aOwnPh').value || '(no number saved)')}. Save first if you changed the number.`, 'Send')) return;
+    try { const r = await api('/automation/owner-summary', { method: 'POST' }); toast(r.skipped || `Summary sent to ${r.sent} number(s)`, r.errors?.length ? 'err' : 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
+  $('#aMonNow').onclick = async () => { if (!await confirmBox('Send monthly statements now?', "Every customer with a balance (above the minimum) gets last month's statement on WhatsApp.", 'Send statements')) return;
+    try { const r = await api('/automation/monthly', { method: 'POST' }); toast(r.message || r.skipped, 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };
   $('#aDayNow').onclick = async () => { if (!await confirmBox("Send today's vouchers now?", 'Every voucher of today (ticked types) that was not sent yet goes to its party on WhatsApp.', 'Send now')) return;
     try { const r = await api('/automation/send-day', { method: 'POST', body: { types: $$('.aDType').filter((x) => x.checked).map((x) => x.value) } }); toast(r.message, 'ok'); } catch (err) { toast(err.message, 'err'); } };
 }
@@ -764,7 +797,7 @@ const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] 
 async function pageSettings(params) {
   const tab = params.get('tab') || 'business';
   appSettings = await api('/settings');
-  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
+  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection'], ['pricing', 'rupee', 'Pricing']];
   $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
   const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
   const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
@@ -789,6 +822,49 @@ async function pageSettings(params) {
     $('#logoRm')?.addEventListener('click', () => { logo = ''; $('#logoBox').innerHTML = `${ic('plus')}<br>Upload logo`; });
     $('#bSave')?.addEventListener('click', () => { const body = { logo }; ['name', 'gstin', 'phone', 'email', 'address', 'footer', 'upiId', 'upiName', 'bankDetails'].forEach((k) => (body[k] = $('#b_' + k).value.trim())); save('business', body, 'Business profile saved'); });
     $('#bPrev')?.addEventListener('click', async () => { const v = await api('/tally/vouchers?type=Sales').catch(() => []); if (!v.length) return toast('No Sales voucher in Tally to preview', 'err'); previewPdf({ docType: 'voucher', number: v[0].number, voucherType: 'Sales' }); });
+  } else if (tab === 'invoice') {
+    const d = { ...appSettings.invoice };
+    const chk = (k, label) => `<label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" data-ik="${k}" ${d[k] !== false ? 'checked' : ''}> ${label}</label>`;
+    P.innerHTML = `${ro}<div class="grid g2" style="align-items:start">
+      <div><div class="card"><h3>Invoice PDF format</h3>
+        <div class="seg" id="iSrc" style="margin:4px 0 8px"><button data-k="connector" class="${d.source !== 'tally' ? 'on' : ''}">Connector design</button><button data-k="tally" class="${d.source === 'tally' ? 'on' : ''}">Tally's own print format</button></div>
+        <div class="hint" id="iSrcHint"></div></div>
+      <div class="card" id="iDesign"><h3>Design</h3>
+        <label class="f">Style</label><div class="seg" id="iStyle">${[['modern', 'Modern'], ['classic', 'Classic'], ['compact', 'Compact (Tally-like)']].map(([k, l]) => `<button data-k="${k}" class="${(d.style || 'modern') === k ? 'on' : ''}">${l}</button>`).join('')}</div>
+        <div class="row" style="margin-top:6px"><div class="f1" style="max-width:150px"><label class="f">Brand colour</label><input type="color" id="iAcc" value="${esc(d.accent || '#075E54')}" style="height:38px;padding:2px"></div>
+          <div class="f1"><label class="f">Title on Sales invoices</label><input id="iTitle" value="${esc(d.titleSales || 'TAX INVOICE')}"></div>
+          <div class="f1"><label class="f">Copy label</label><input id="iCopy" value="${esc(d.copyLabel || '')}" placeholder="e.g. Original for Recipient"></div></div>
+        <label class="f">Show on the invoice</label>
+        <div class="grid g2" style="gap:0 12px">${chk('showLogo', 'Logo')}${chk('showPartyDetails', 'Party address, GSTIN, mobile')}${chk('showHsn', 'HSN/SAC column (from Tally items)')}${chk('showQtyRate', 'Quantity & rate columns')}${chk('showAmountWords', 'Amount in words')}${chk('showNarration', 'Narration')}${chk('showQR', 'UPI QR code to pay')}${chk('showSignature', 'Signature block')}</div>
+        <label class="f">Terms & conditions</label><textarea id="iTerms" rows="3" placeholder="1. Goods once sold will not be taken back.&#10;2. Interest @18% p.a. after the due date.">${esc(d.terms || '')}</textarea>
+        <div class="row"><div class="f1"><label class="f">Signatory label</label><input id="iSign" value="${esc(d.signatory || 'Authorised Signatory')}"></div>
+          <div class="f1"><label class="f">Signature / stamp image</label><div style="display:flex;gap:8px;align-items:center"><label class="btn sec sm" style="cursor:pointer">${ic('plus')} Upload<input type="file" accept="image/png,image/jpeg" id="iSigIn" hidden></label><span class="mut" id="iSigName" style="font-size:12px">${d.signatureImage ? 'Image added' : 'None'}</span>${d.signatureImage ? '<button class="ghost sm" id="iSigRm">Remove</button>' : ''}</div></div></div>
+        <div class="hint">Business name, address, GSTIN, logo and bank details come from <a href="#settings?tab=business">Business profile</a> (or the company's own details in Companies).</div></div>
+      ${isAdmin() ? `<button id="iSave">${ic('check')} Save invoice design</button>` : ''}</div>
+      <div class="card" style="position:sticky;top:12px"><div style="display:flex;align-items:center;gap:8px"><h3 class="grow" style="margin:0">Live preview</h3>
+        <input id="iNum" placeholder="Sample, or a Tally voucher no." style="max-width:210px"><button class="sec sm" id="iRef">${ic('refresh')}</button></div>
+        <iframe id="iFrame" title="Invoice preview" style="width:100%;height:760px;border:1px solid var(--bd);border-radius:8px;margin-top:10px;background:#fff"></iframe></div></div>`;
+    let src = d.source === 'tally' ? 'tally' : 'connector'; let style = d.style || 'modern'; let sig = d.signatureImage || '';
+    const hint = () => { $('#iSrcHint').innerHTML = src === 'tally'
+      ? "Tally makes the PDF with its own invoice print (the same as Print / Export in Tally, with your print configuration). Used when you send from inside a voucher or right after saving it. Sending from the Day Book, F9 / daily send, automation and this dashboard uses the connector design below, because Tally can only print the voucher that is open on screen."
+      : 'The connector makes the PDF with the design below: your logo, colours and the columns you choose. Used for every send (Tally, dashboard, automation).';
+      $('#iDesign').style.opacity = 1; };
+    hint();
+    const cur = () => ({ source: src, style, accent: $('#iAcc').value, titleSales: $('#iTitle').value.trim() || 'TAX INVOICE', copyLabel: $('#iCopy').value.trim(),
+      terms: $('#iTerms').value, signatory: $('#iSign').value.trim(), signatureImage: sig, ...Object.fromEntries($$('[data-ik]').map((x) => [x.dataset.ik, x.checked])) });
+    let tmr, lastUrl;
+    const render = () => { clearTimeout(tmr); tmr = setTimeout(async () => {
+      try { const blob = await api('/invoice/preview', { method: 'POST', body: { design: cur(), number: $('#iNum').value.trim() || undefined } });
+        if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = URL.createObjectURL(blob); $('#iFrame').src = lastUrl + '#toolbar=0&view=FitH'; } catch (e) { toast(e.message, 'err'); } }, 350); };
+    $$('#iSrc button').forEach((b) => (b.onclick = () => { $$('#iSrc button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); src = b.dataset.k; hint(); }));
+    $$('#iStyle button').forEach((b) => (b.onclick = () => { $$('#iStyle button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); style = b.dataset.k; render(); }));
+    P.querySelectorAll('#iDesign input, #iDesign textarea').forEach((x) => x.addEventListener(x.type === 'checkbox' || x.type === 'color' ? 'change' : 'input', render));
+    $('#iRef').onclick = render; $('#iNum').onchange = render;
+    $('#iSigIn').onchange = (e) => { const file = e.target.files[0]; if (!file) return; if (file.size > 400000) return toast('Image must be under 400 KB', 'err');
+      const r = new FileReader(); r.onload = () => { sig = r.result; $('#iSigName').textContent = file.name; render(); }; r.readAsDataURL(file); };
+    $('#iSigRm')?.addEventListener('click', () => { sig = ''; $('#iSigName').textContent = 'None'; render(); });
+    $('#iSave')?.addEventListener('click', () => save('invoice', cur(), 'Invoice design saved'));
+    render();
   } else if (tab === 'companies') {
     const d = await api('/companies');
     const tri = (id, v) => `<select data-k="${id}" style="width:100%"><option value="" ${v === undefined || v === null || v === '' ? 'selected' : ''}>As main</option><option value="1" ${v === true ? 'selected' : ''}>On</option><option value="0" ${v === false ? 'selected' : ''}>Off</option></select>`;

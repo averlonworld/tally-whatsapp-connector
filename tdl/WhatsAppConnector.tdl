@@ -31,6 +31,9 @@
     WACHost       : if $$IsEmpty:##vWACHost then "localhost" else ##vWACHost
     WACBase       : "http://" + @@WACHost + ":" + ##vWACPort + "/tdl"
     WACDashURL    : "http://" + @@WACHost + ":" + ##vWACPort + "/"
+    WACPeriod     : "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + ($$WACEnc:($$String:##SVToDate))
+    WACPrevBS     : @@WACBase + "/preview?doc=balance-sheet" + @@WACPeriod + @@WACKey + @@WACNow
+    WACPrevPL     : @@WACBase + "/preview?doc=profit-loss" + @@WACPeriod + @@WACKey + @@WACNow
     WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
     WACAskOnSave  : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName)
     WACSaveTypes  : ($$IsSales:$VoucherTypeName) OR $$IsReceipt:$VoucherTypeName
@@ -60,6 +63,8 @@
 [Variable: vWACSvType]
     Type : String
 [Variable: vWACSvParty]
+    Type : String
+[Variable: vWACSvFile]
     Type : String
 [Variable: vWACSvId]
     Type : String
@@ -146,6 +151,7 @@
     vWACSvType  : ""
     vWACSvParty : ""
     vWACSvId    : ""
+    vWACSvFile  : ""
 
 ;; ---------------------------------------------------------------- data
 [Collection: WAC Response]
@@ -311,7 +317,38 @@
    230 : END IF
 
 ;; ---------------------------------------------------------------- vouchers
+;; Tally's own invoice print as PDF (Settings > Invoice design > Tally's own print format in the dashboard).
+;; Exports the voucher on screen, like Export > Current. Returns the file, or "" (connector design is used then).
+[Function: WACTallyPdf]
+    Parameter : pTag : String
+    Returns   : String
+    Variable  : vR   : String
+    Variable  : vF   : String
+    Variable  : vOF  : String
+    Variable  : vOP  : String
+    Variable  : vOO  : Logical
+
+    00 : SET : vR : $$WACCall:"pdfdir?t=1"
+    10 : IF : NOT (##vWACStatus = "OK")
+    20 :   RETURN : ""
+    30 : END IF
+    40 : SET : vF : ##vR + "vch_" + ##pTag + "_" + ($$String:##vWACSeq) + ".pdf"
+    ;; Tally's export settings are global: change them for this export only, then put the user's back
+    42 : SET : vOF : ##SVExportFormat
+    44 : SET : vOP : ##SVPrintFileName
+    46 : SET : vOO : ##SVOpenFileAfterExport
+    50 : SET : SVExportFormat        : $$SysName:PDF
+    60 : SET : SVPrintFileName       : ##vF
+    70 : SET : SVOpenFileAfterExport : No
+    80 : EXPORT REPORT : . : TRUE
+    82 : SET : SVExportFormat        : ##vOF
+    84 : SET : SVPrintFileName       : ##vOP
+    86 : SET : SVOpenFileAfterExport : ##vOO
+    90 : RETURN : ##vF
+
 [Function: WACSendVoucher]
+    Parameter : pInForm : Logical
+    Variable : vFile  : String
     Variable : vPh    : String
     Variable : vParty : String
     Variable : vNum   : String
@@ -348,7 +385,10 @@
    240 :   CALL : WACNoNumber : ##vParty
    250 :   RETURN
    260 : END IF
-   270 : CALL : WACQueue : ("Send " + ##vType + " No. " + ##vNum + " (" + ##vAmt + ") to " + ##vParty + " on WhatsApp " + ##vPh + "?") : ("doc=voucher&id=" + ##vId + "&num=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType) + "&party=" + ($$WACEnc:##vParty) + "&phone=" + ($$WACEnc:##vPh)) : ("doc=voucher&ref=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType)) : No
+   262 : IF : ##pInForm
+   264 :   SET : vFile : $$WACTallyPdf:("v" + ##vId)
+   266 : END IF
+   270 : CALL : WACQueue : ("Send " + ##vType + " No. " + ##vNum + " (" + ##vAmt + ") to " + ##vParty + " on WhatsApp " + ##vPh + "?") : ("doc=voucher&id=" + ##vId + "&num=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType) + "&party=" + ($$WACEnc:##vParty) + "&phone=" + ($$WACEnc:##vPh) + (if $$IsEmpty:##vFile then "" else "&file=" + $$WACEnc:##vFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType)) : No
 
 ;; One voucher by MasterId (used when a report row does not carry the party)
 [Collection: WACVchById]
@@ -357,7 +397,7 @@
     Filter : WACVchIdMatch
 
 [#Form: Voucher]
-    Add : Button : WAC Voucher Btn
+    Add : Button : WAC VchForm Btn
     ;; Ask to send right after saving a Sales / Receipt voucher (switch off in F12 Settings)
     On  : Form Accept : @@WACAskOnSave : Call : WACCapture
     On  : Form Accept : @@WACAskOnSave : Form Accept
@@ -366,7 +406,12 @@
 [Button: WAC Voucher Btn]
     Key    : Alt + W
     Title  : "WhatsApp"
-    Action : Call : WACSendVoucher
+    Action : Call : WACSendVoucher : No
+;; inside the voucher itself: Tally can print it, so its own print format can be used
+[Button: WAC VchForm Btn]
+    Key    : Alt + W
+    Title  : "WhatsApp"
+    Action : Call : WACSendVoucher : Yes
 
 [Function: WACCapture]
     00 : SET : vWACSvNum   : $VoucherNumber
@@ -379,6 +424,7 @@
     26 : END IF
     30 : SET : vWACSvId    : $$String:$MasterId
     40 : SET : vWACSvAmt   : $$String:$Amount
+    50 : SET : vWACSvFile  : $$WACTallyPdf:("s" + ##vWACSvId)
 
 [Function: WACAfterSave]
     Variable : vPh : String
@@ -395,7 +441,7 @@
     90 :   RETURN
    100 : END IF
    105 : SET : vWACFromSave : Yes
-   110 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " (" + ##vWACSvAmt + ") to " + ##vWACSvParty + " on WhatsApp " + ##vPh + " now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + "&phone=" + $$WACEnc:##vPh) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm
+   110 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " (" + ##vWACSvAmt + ") to " + ##vWACSvParty + " on WhatsApp " + ##vPh + " now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + "&phone=" + ($$WACEnc:##vPh) + (if $$IsEmpty:##vWACSvFile then "" else "&file=" + $$WACEnc:##vWACSvFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm
    115 : SET : vWACFromSave : No
    120 : SET : vWACSvParty : ""
 
@@ -409,7 +455,7 @@
 
 [Key: WAC Vch Row Key]
     Key    : Alt + W
-    Action : Call : WACSendVoucher
+    Action : Call : WACSendVoucher : No
 
 ;; ---------------------------------------------------------------- ledgers
 [Function: WACSendLedger]
@@ -1055,6 +1101,7 @@
 [Form: WAC BS Form]
     Part  : WAC Recipient Part
     Width : 75% Page
+    Button : WAC Prev BS
     On    : Form Accept : Yes : Form Accept
     On    : Form Accept : Yes : Call : WACSendReport : "balance-sheet"
 
@@ -1065,8 +1112,19 @@
 [Form: WAC PL Form]
     Part  : WAC Recipient Part
     Width : 75% Page
+    Button : WAC Prev PL
     On    : Form Accept : Yes : Form Accept
     On    : Form Accept : Yes : Call : WACSendReport : "profit-loss"
+
+;; Alt+V: see the PDF (fresh from Tally) in the browser before sending
+[Button: WAC Prev BS]
+    Key    : Alt + V
+    Title  : "Preview PDF"
+    Action : Browse URL : @@WACPrevBS
+[Button: WAC Prev PL]
+    Key    : Alt + V
+    Title  : "Preview PDF"
+    Action : Browse URL : @@WACPrevPL
 
 [Function: WACSendReport]
     Parameter : pDoc : String
