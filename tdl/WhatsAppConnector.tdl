@@ -39,7 +39,9 @@
     WACPrevPL     : @@WACBase + "/preview?doc=profit-loss" + @@WACPeriod + @@WACKey + @@WACNow
     WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
     ;; F12 Configure > "Ask to send after saving": one switch per kind of voucher (custom types follow their base type)
-    WACAskOnSave  : @@WACAskA OR @@WACAskB
+    WACAskOnSave  : @@WACAskA OR @@WACAskB OR @@WACAskVT
+    ;; ...or the switch on the voucher type itself (Alter > Voucher Type: "WA Connector: send after saving", Extras file)
+    WACAskVT      : $WACVTAfterSave:VoucherType:$VoucherTypeName
     WACAskA       : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName) OR (##vWACAskPurc AND $$IsPurchase:$VoucherTypeName) OR (##vWACAskPymt AND $$IsPayment:$VoucherTypeName) OR (##vWACAskCN AND $$IsCreditNote:$VoucherTypeName)
     WACAskB       : (##vWACAskDN AND $$IsDebitNote:$VoucherTypeName) OR (##vWACAskSO AND $$IsSalesOrder:$VoucherTypeName) OR (##vWACAskPO AND $$IsPurcOrder:$VoucherTypeName) OR (##vWACAskDel AND $$IsDelNote:$VoucherTypeName)
     WACOpts       : "&pay=" + (if ##vWACPay then "Yes" else "No") + "&att=" + (if ##vWACAttach then "Yes" else "No")
@@ -51,6 +53,10 @@
     WACDOpts      : "&pay=" + (if ##vWACDPay then "Yes" else "No") + "&att=" + (if ##vWACDAtt then "Yes" else "No") + (if $$IsEmpty:##vWACDMore then "" else "&more=" + ($$WACEnc:##vWACDMore) + "&savemore=" + (if ##vWACDSave then "Yes" else "No")) + (if $$IsEmpty:##vWACDNote then "" else "&note=" + $$WACEnc:##vWACDNote)
     WACDPrev      : @@WACBase + "/preview?" + ##vWACPendQ + "&pay=" + (if ##vWACDPay then "Yes" else "No") + @@WACKey + @@WACNow
     WACNow        : "&at=" + ($$WACEnc:($$String:$$MachineTime)) + "&s=" + ($$String:##vWACSeq)
+
+;; Stored on each voucher type (Alter > Voucher Type), like Tally's own "WhatsApp voucher after saving"
+[System: UDF]
+    WACVTAfterSave : Logical : 20651
 
 ;; ---------------------------------------------------------------- variables
 [Variable: vWACURL]

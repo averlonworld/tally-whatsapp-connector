@@ -45,7 +45,8 @@ The TDL add-on puts WhatsApp at the points in your daily Tally work where you ne
   - Ask for confirmation before sending (*No* = one-key sending; after saving a voucher it is then sent automatically)
   - Show a message after sending
   - Include payment link & UPI QR · Attach statement PDF with reminders
-  - Offer to send after saving Sales / Receipt · Tip when the party has no Mobile No.
+  - Offer to send after saving: Sales, Receipt, Purchase, Payment, Credit/Debit Note, Sales/Purchase Order, Delivery Note · Tip when the party has no Mobile No.
+- **Per voucher type, like Tally's own "WhatsApp voucher after saving":** Gateway → Alter → Voucher Type → any type → bottom line **WA Connector: ask to send after saving: Yes**. After saving a voucher of that type the *"Saved. Send it on WhatsApp?"* screen opens (also works for your own voucher types, e.g. a second Sales type).
   - Connector computer, port and access key, with an automatic connection test when you save
 - **No accidental double sends:** *"Sales INV-101 was already sent to Sharma Traders 2 hour(s) ago - Read. Send again?"* The same applies to statements and reminders, and to anything still being sent.
 - **Problems caught before you press Yes:** WhatsApp not linked, no active plan, connector not running, party without Mobile No. Each message says exactly what to do.
