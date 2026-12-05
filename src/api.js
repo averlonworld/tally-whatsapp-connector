@@ -14,7 +14,7 @@ const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => re
 
 r.post('/auth/login', (req, res) => {
   const out = auth.login(req.body.email, req.body.password);
-  if (!out) return res.status(401).json({ error: 'Invalid email or password' });
+  if (!out) return res.status(401).json({ error: 'Wrong email or password. Forgot it? Run reset-password.bat in the connector folder on the PC or server where the connector runs.' });
   res.json(out);
 });
 
