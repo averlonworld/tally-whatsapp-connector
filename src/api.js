@@ -142,8 +142,8 @@ r.get('/history', (req, res) => {
   if (docType === 'text') where.push('m.doc_type IS NULL');
   else if (docType) { where.push('m.doc_type=?'); args.push(docType); }
   if (status) { where.push('m.status=?'); args.push(status); }
-  if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ?)'); args.push(...Array(4).fill(`%${q}%`)); }
-  res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
+  if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ? OR m.doc_vtype LIKE ?)'); args.push(...Array(5).fill(`%${q}%`)); }
+  res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_vtype, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
     m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
@@ -156,12 +156,14 @@ r.post('/history/:id/resend', wrap(async (req, res) => {
 
 // ---- Contact profile (Tally info beside the chat) ----
 function last10(p) { return String(p || '').replace(/[^0-9]/g, '').slice(-10); }
+// WhatsApp hides some numbers behind an internal id (jid ending @lid, e.g. 151440697860134@lid): that is not a phone number
+const realPhone = (c) => (c && /@s\.whatsapp\.net$/.test(c.jid || '') ? c.phone : null);
 r.get('/conversations/:id/profile', wrap(async (req, res) => {
   const c = db.prepare('SELECT c.* FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
   if (!c) throw new Error('Not found');
   let ledger = null, vouchers = [], outstanding = null, tallyError = null;
   try {
-    if (!c.ledger) {
+    if (!c.ledger && realPhone(c)) {
       const saved = db.prepare('SELECT ledger, phone FROM ledger_phones').all().find((x) => last10(x.phone) === last10(c.phone));
       const match = saved ? { name: saved.ledger } : (await tally.getLedgers()).find((l) => l.phone && last10(l.phone) === last10(c.phone));
       if (match) { db.prepare('UPDATE contacts SET ledger=? WHERE id=?').run(match.name, c.id); c.ledger = match.name; }
@@ -178,9 +180,10 @@ r.get('/conversations/:id/profile', wrap(async (req, res) => {
   res.json({ contact: c, ledger, vouchers, outstanding, stats, tallyError });
 }));
 r.post('/conversations/:id/link', (req, res) => {
-  const c = db.prepare('SELECT contact_id, (SELECT phone FROM contacts WHERE id=contact_id) phone FROM conversations WHERE id=?').get(req.params.id);
+  const c = db.prepare('SELECT cv.contact_id, c.phone, c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found' });
   db.prepare('UPDATE contacts SET ledger=? WHERE id=?').run(req.body.ledger || null, c.contact_id);
-  if (req.body.ledger) share.rememberPhone(req.body.ledger, c.phone);
+  if (req.body.ledger && realPhone(c)) share.rememberPhone(req.body.ledger, c.phone);
   res.json({ ok: true });
 });
 r.get('/conversations/by-ledger', wrap(async (req, res) => {
@@ -338,7 +341,7 @@ r.get('/stats', (req, res) => {
     unread: s('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
     remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
-    recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
+    recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.doc_vtype, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
       FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
       WHERE m.direction='out' ORDER BY m.id DESC LIMIT 8`).all(),
     onboarding: {

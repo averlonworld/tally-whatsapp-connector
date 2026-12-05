@@ -430,7 +430,8 @@ r.get('/sent', (req, res) => {
   const msgs = db.prepare(`SELECT m.*, COALESCE(m.party, c.name, c.phone) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
     WHERE m.direction='out' AND (? = '' OR m.company IS NULL OR m.company = ?) ORDER BY m.id DESC LIMIT 150`).all(tally.currentCompany(), tally.currentCompany()).map((m) => ({
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
-    WHAT: m.doc_type ? `${LABEL[m.doc_type] || m.doc_type}${m.doc_type === 'voucher' && m.doc_ref ? ' ' + m.doc_ref : ''}` : cut(m.body, 40),
+    // vouchers by their type and number ("Sales 4", "Receipt 5"), like Tally shows them
+    WHAT: m.doc_type ? (m.doc_type === 'voucher' ? `${m.doc_vtype || LABEL.voucher}${m.doc_ref ? ' ' + m.doc_ref : ''}` : LABEL[m.doc_type] || m.doc_type) : cut(m.body, 40),
     STATUS: STATUS[m.status] || m.status, NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
   }));
   const rows = [...jobs, ...msgs].sort((a, b) => (b.at || 0) - (a.at || 0)).map(({ at, ...x }) => x);

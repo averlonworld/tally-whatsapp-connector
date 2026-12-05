@@ -83,7 +83,21 @@ if (!cols.includes('party')) db.exec('ALTER TABLE messages ADD COLUMN party TEXT
 if (!cols.includes('company')) db.exec('ALTER TABLE messages ADD COLUMN company TEXT');
 // voucher type of a sent voucher: numbers repeat across types (Receipt 2, Sales Order 2...)
 if (!cols.includes('doc_vtype')) db.exec('ALTER TABLE messages ADD COLUMN doc_vtype TEXT');
-const tcols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
+// Vouchers sent before doc_vtype existed: take the type from the PDF name ("Receipt_4.pdf" -> Receipt), so an old
+// Receipt 4 is not mistaken for a new Sales 4 ("already sent") and the Sent Log can name the type
+{
+  const safe = (s) => String(s || '').replace(/[^a-z0-9\-_]+/gi, '_');
+  const old = db.prepare("SELECT id, doc_ref, file_name FROM messages WHERE doc_type='voucher' AND doc_vtype IS NULL AND file_name IS NOT NULL").all();
+  const set = db.prepare('UPDATE messages SET doc_vtype=? WHERE id=?');
+  for (const m of old) {
+    const tail = `_${safe(m.doc_ref)}.pdf`;
+    if (m.doc_ref && m.file_name.endsWith(tail) && m.file_name.length > tail.length) set.run(m.file_name.slice(0, -tail.length).replace(/_/g, ' '), m.id);
+  }
+}
+// Linking an Inbox chat to a ledger used to save WhatsApp's internal id of a hidden number (contact jid "...@lid")
+// as the ledger's phone, so documents went to a number that does not exist: drop those
+db.exec("DELETE FROM ledger_phones WHERE phone IN (SELECT phone FROM contacts WHERE jid LIKE '%@lid' AND phone IS NOT NULL)");
+const tcols =db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
 if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies TEXT DEFAULT '[]'");
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');
 if (!tcols.includes('ref')) db.exec('ALTER TABLE tickets ADD COLUMN ref TEXT');

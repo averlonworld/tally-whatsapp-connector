@@ -177,6 +177,9 @@
     Type : String
 [Variable: vWACDKind]
     Type : String
+;; Yes = this voucher type gets no payment link (only Sales and Sales Order do), so the screen hides that line
+[Variable: vWACDNoPay]
+    Type : Logical
 [Variable: vWACDFmt]
     Type : String
 
@@ -240,6 +243,7 @@
     vWACDAtt     : Yes
     vWACDNote    : ""
     vWACDKind    : ""
+    vWACDNoPay   : No
     vWACDFmt     : ""
     vWACCAuto    : No
     vWACCDaily   : No
@@ -440,7 +444,7 @@
    190 : SET : vWACDMore  : ""
    200 : SET : vWACDSave  : No
    210 : SET : vWACDNote  : ""
-   220 : SET : vWACDPay   : ##vWACPay
+   220 : SET : vWACDPay   : ##vWACPay AND NOT ##vWACDNoPay
    230 : SET : vWACDAtt   : ##vWACAttach
    240 : IF : ##vWACConfirm OR ##pAsk
    250 :   MODIFY VARIABLES : WAC Send Form
@@ -507,7 +511,7 @@
     Local     : Field : WAC SD Prompt : Info : "Always send this party's documents to them too"
 [Line: WAC SD Pay]
     Fields    : WAC SD Prompt, WAC SD FPay
-    Invisible : (##vWACDKind = "confirmation")
+    Invisible : (##vWACDKind = "confirmation") OR ##vWACDNoPay
     Local     : Field : WAC SD Prompt : Info : "Payment link & UPI QR"
 [Line: WAC SD Att]
     Fields    : WAC SD Prompt, WAC SD FAtt
@@ -656,6 +660,7 @@
    262 : IF : ##pInForm
    264 :   SET : vFile : $$WACTallyPdf:("v" + ##vId)
    266 : END IF
+   267 : SET : vWACDNoPay : NOT ($$IsSales:##vType OR $$IsSalesOrder:##vType)
    268 : SET : vWACDFmt : (if $$IsEmpty:##vFile then "Connector design" else "Tally's own print format (as on Print)")
    270 : CALL : WACQueue : (##vType + " No. " + ##vNum + "   (" + ##vAmt + ")") : ##vParty : ##vPh : ("doc=voucher&id=" + ##vId + "&num=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType) + "&party=" + ($$WACEnc:##vParty) + (if $$IsEmpty:##vFile then "" else "&file=" + $$WACEnc:##vFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType)) : No : "voucher"
 
@@ -710,6 +715,7 @@
     90 :   RETURN
    100 : END IF
    105 : SET : vWACFromSave : Yes
+   107 : SET : vWACDNoPay : NOT ($$IsSales:##vWACSvType OR $$IsSalesOrder:##vWACSvType)
    108 : SET : vWACDFmt : (if $$IsEmpty:##vWACSvFile then "Connector design" else "Tally's own print format (as on Print)")
    110 : CALL : WACQueue : (##vWACSvType + " No. " + ##vWACSvNum + "   (" + ##vWACSvAmt + ")") : ##vWACSvParty : ##vPh : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + (if $$IsEmpty:##vWACSvFile then "" else "&file=" + $$WACEnc:##vWACSvFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm : "voucher"
    115 : SET : vWACFromSave : No
@@ -744,6 +750,7 @@
     20 :   CALL : WACNoNumber : ##vL
     30 :   RETURN
     40 : END IF
+    45 : SET : vWACDNoPay : No
     50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Payment reminder" else if ##pDoc = "confirmation" then "Confirmation of accounts" else "Ledger statement") + "   (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr)" else " Cr)")) : ##vL : ##vPh : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No : ##pDoc
 
 ;; Alt+W is taken here by Tally's own "GST Portal View" button (and by the voucher row key above),
@@ -1376,7 +1383,7 @@
     Width : 90% Page
 
 [Part: WAC Help Part]
-    Lines : WAC HH1, WAC H01, WAC H02, WAC H03, WAC H04, WAC H05, WAC HH2, WAC H06, WAC H07, WAC H08, WAC H09, WAC H10, WAC H11, WAC H12, WAC H13, WAC HH3, WAC H14, WAC H15, WAC H16, WAC H17
+    Lines : WAC HH1, WAC H01, WAC H02, WAC H03, WAC H04, WAC H18, WAC H05, WAC HH2, WAC H06, WAC H19, WAC H20, WAC H07, WAC H08, WAC H09, WAC H10, WAC H11, WAC H12, WAC H13, WAC HH3, WAC H14, WAC H15, WAC H16, WAC H17
 
 [Line: WAC HH1]
     Field : WAC Info Field
@@ -1398,6 +1405,10 @@
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Ctrl+Alt+W"
     Local  : Field : WAC HText : Set As : "In Ledger Vouchers or Ledger master: send a payment reminder with pending bills"
+[Line: WAC H18]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Ctrl+Alt+C"
+    Local  : Field : WAC HText : Set As : "In Ledger Vouchers: send a Confirmation of Accounts (balance confirmation) to the party"
 [Line: WAC H05]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Already sent?"
@@ -1412,6 +1423,14 @@
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "F4"
     Local  : Field : WAC HText : Set As : "Receivables & ageing (F4): Alt+W reminder, Alt+S statement for the selected party; F7 remind by days overdue"
+[Line: WAC H19]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "F9"
+    Local  : Field : WAC HText : Set As : "Send today's vouchers: every voucher of today not sent yet goes to its party"
+[Line: WAC H20]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+C"
+    Local  : Field : WAC HText : Set As : "Confirm balances: send Confirmation of Accounts to many parties at once"
 [Line: WAC H07]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+U"
