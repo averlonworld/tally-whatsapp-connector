@@ -117,7 +117,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 |---|---|
 | `PORT` | Connector port (default 3500). The downloaded add-on uses this port automatically. |
 | `JWT_SECRET` | Change this to a long random string |
-| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, created on the first run |
+| `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, created on the first run only. Changing them later does not change the password: run `reset-password.bat` (or `node scripts/reset-password.js`) instead |
 | `TALLY_URL`, `TALLY_COMPANY` | Defaults for the Tally connection (editable in Settings) |
 | `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |
 | `RAZORPAY_KEY_ID/SECRET` | Optional Razorpay payment links in addition to UPI |

@@ -4,7 +4,8 @@ const db = require('./db');
 const config = require('./config');
 
 function login(email, password) {
-  const u = db.prepare('SELECT * FROM users WHERE email=? AND active=1').get(email);
+  // email is matched ignoring capitals and spaces ("Admin@Local " signs in as admin@local)
+  const u = db.prepare('SELECT * FROM users WHERE lower(email)=lower(?) AND active=1').get(String(email || '').trim());
   if (!u || !bcrypt.compareSync(password, u.password)) return null;
   const token = jwt.sign({ id: u.id, role: u.role, name: u.name }, config.jwtSecret, { expiresIn: '7d' });
   return { token, user: { id: u.id, name: u.name, email: u.email, role: u.role } };
