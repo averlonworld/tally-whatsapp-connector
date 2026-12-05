@@ -1,0 +1,14 @@
+node_modules/
+data/
+.git/
+.gitignore
+.env
+.env.*
+!.env.example
+*.log
+*.zip
+*.bat
+TESTING.md
+README.md
+scripts/
+

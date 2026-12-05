@@ -1,0 +1,61 @@
+# ==============================================================================
+# Tally WhatsApp Connector - Production Docker Compose Stack
+#
+# Service: tally-whatsapp-connector (Express + Socket.io + Baileys + SQLite)
+# Port:    3500 (internal; exposed to central Nginx via prod-network)
+# Data:    Persisted in `tally_whatsapp_data` -> /app/data
+#          (connector.db, wa-auth/, docs/, tally-pdf/)
+#
+# Reverse Proxy Integration:
+#   Joined to `prod-network` so the central Nginx reverse proxy
+#   (app/nginx/conf.d/tallywhatsapp.conf) routes traffic to
+#   tally-whatsapp-connector:3500.
+# ==============================================================================
+
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "50m"
+    max-file: "3"
+
+services:
+  tally-whatsapp-connector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tally-whatsapp-connector:latest
+    container_name: tally-whatsapp-connector
+    restart: unless-stopped
+    logging: *default-logging
+    expose:
+      - "3500"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      NODE_ENV: production
+      PORT: "3500"
+      TALLY_URL: ${TALLY_URL:-http://host.docker.internal:9000}
+      TALLY_MOCK: ${TALLY_MOCK:-false}
+      LICENTIC_URL: ${LICENTIC_URL:-https://dashboard.licentic.org}
+    volumes:
+      - tally_whatsapp_data:/app/data
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3500/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - prod-network
+
+volumes:
+  tally_whatsapp_data:
+    driver: local
+
+networks:
+  prod-network:
+    external: true
+
