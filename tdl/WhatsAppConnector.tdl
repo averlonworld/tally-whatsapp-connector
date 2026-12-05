@@ -12,12 +12,14 @@
 ;;   Gateway of Tally > W: WhatsApp .... status, link WhatsApp, receivables & reminders,
 ;;                                       parties without mobile no., messages, sent log,
 ;;                                       new message, Balance Sheet / P&L,
-;;                                       F12 Settings, Alt+H Shortcuts, Alt+D Dashboard
+;;                                       F12 Configure, Alt+H Shortcuts, Alt+D Dashboard
 ;;  Ctrl+Alt+D anywhere (Gateway, vouchers, Day Book, ledgers) opens the connector dashboard
 ;;
 ;;  Friendly by design: warns before sending the same document twice, stops early with
 ;;  a clear reason (not linked / no active plan / no mobile no.), shows amount & number in
-;;  the question, and all options are Yes/No switches in F12 Settings (no file editing).
+;;  the question, and all options are Yes/No switches in F12 Configure (no file editing).
+;;  Alt+W opens a "Send on WhatsApp" screen like Tally's Print screen: number, more numbers,
+;;  payment link, a note, Alt+I Preview, F12 Configure, Ctrl+A Send.
 ;;
 ;;  Install: F1 (Help) > TDLs & Add-ons > Manage Local TDLs > Load TDL files on startup = Yes
 ;;           > List of TDL files: full path of this file (and optionally the Extras file).
@@ -26,7 +28,7 @@
 ;; ============================================================================
 
 ;; ---------------------------------------------------------------- settings
-;; All options are changed inside Tally: Gateway of Tally > W: WhatsApp > F12 Settings.
+;; All options are changed inside Tally: Gateway of Tally > W: WhatsApp > F12 Configure (also F12 on the Send screen).
 ;; They are remembered between Tally sessions (persistent variables below).
 [System: Formula]
     WACHost       : if $$IsEmpty:##vWACHost then "localhost" else ##vWACHost
@@ -36,14 +38,18 @@
     WACPrevBS     : @@WACBase + "/preview?doc=balance-sheet" + @@WACPeriod + @@WACKey + @@WACNow
     WACPrevPL     : @@WACBase + "/preview?doc=profit-loss" + @@WACPeriod + @@WACKey + @@WACNow
     WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
-    WACAskOnSave  : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName)
-    WACSaveTypes  : ($$IsSales:$VoucherTypeName) OR $$IsReceipt:$VoucherTypeName
+    ;; F12 Configure > "Ask to send after saving": one switch per kind of voucher (custom types follow their base type)
+    WACAskOnSave  : @@WACAskA OR @@WACAskB
+    WACAskA       : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName) OR (##vWACAskPurc AND $$IsPurchase:$VoucherTypeName) OR (##vWACAskPymt AND $$IsPayment:$VoucherTypeName) OR (##vWACAskCN AND $$IsCreditNote:$VoucherTypeName)
+    WACAskB       : (##vWACAskDN AND $$IsDebitNote:$VoucherTypeName) OR (##vWACAskSO AND $$IsSalesOrder:$VoucherTypeName) OR (##vWACAskPO AND $$IsPurcOrder:$VoucherTypeName) OR (##vWACAskDel AND $$IsDelNote:$VoucherTypeName)
     WACOpts       : "&pay=" + (if ##vWACPay then "Yes" else "No") + "&att=" + (if ##vWACAttach then "Yes" else "No")
     WACIsDr       : $$IsDr:$ClosingBalance
     WACHasMobile  : NOT $$IsEmpty:$LedgerMobile
     WACNoMobile   : $$IsEmpty:$LedgerMobile
     WACVchIdMatch : ($$String:$MasterId) = ##vWACVchId
     WACLEParty    : ($$IsLedOfGrp:$LedgerName:$$GroupSundryDebtors) OR $$IsLedOfGrp:$LedgerName:$$GroupSundryCreditors
+    WACDOpts      : "&pay=" + (if ##vWACDPay then "Yes" else "No") + "&att=" + (if ##vWACDAtt then "Yes" else "No") + (if $$IsEmpty:##vWACDMore then "" else "&more=" + ($$WACEnc:##vWACDMore) + "&savemore=" + (if ##vWACDSave then "Yes" else "No")) + (if $$IsEmpty:##vWACDNote then "" else "&note=" + $$WACEnc:##vWACDNote)
+    WACDPrev      : @@WACBase + "/preview?" + ##vWACPendQ + "&pay=" + (if ##vWACDPay then "Yes" else "No") + @@WACKey + @@WACNow
     WACNow        : "&at=" + ($$WACEnc:($$String:$$MachineTime)) + "&s=" + ($$String:##vWACSeq)
 
 ;; ---------------------------------------------------------------- variables
@@ -81,6 +87,27 @@
     Type       : Logical
     Persistent : Yes
 [Variable: vWACAskRcpt]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskPurc]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskPymt]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskCN]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskDN]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskSO]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskPO]
+    Type       : Logical
+    Persistent : Yes
+[Variable: vWACAskDel]
     Type       : Logical
     Persistent : Yes
 [Variable: vWACConfirm]
@@ -125,9 +152,92 @@
 [Variable: vWACFromSave]
     Type : Logical
 
+;; ---- "Send on WhatsApp" screen (Alt+W / after saving), like Tally's Print screen
+[Variable: vWACDWhat]
+    Type : String
+[Variable: vWACDParty]
+    Type : String
+[Variable: vWACDPhone]
+    Type : String
+[Variable: vWACDMore]
+    Type : String
+[Variable: vWACDSave]
+    Type : Logical
+[Variable: vWACDPay]
+    Type : Logical
+[Variable: vWACDAtt]
+    Type : Logical
+[Variable: vWACDNote]
+    Type : String
+[Variable: vWACDKind]
+    Type : String
+[Variable: vWACDFmt]
+    Type : String
+
+;; ---- F12 Configure: values kept by the connector (automatic sending, business details)
+[Variable: vWACCAuto]
+    Type : Logical
+[Variable: vWACCDaily]
+    Type : Logical
+[Variable: vWACCDailyT]
+    Type : String
+[Variable: vWACCRem]
+    Type : Logical
+[Variable: vWACCRemD]
+    Type : String
+[Variable: vWACCRemM]
+    Type : String
+[Variable: vWACCSum]
+    Type : Logical
+[Variable: vWACCSumT]
+    Type : String
+[Variable: vWACCOwners]
+    Type : String
+[Variable: vWACCMonthly]
+    Type : Logical
+[Variable: vWACCBiz]
+    Type : String
+[Variable: vWACCGst]
+    Type : String
+[Variable: vWACCUpi]
+    Type : String
+[Variable: vWACCOk]
+    Type : Logical
+
 [System: Variable]
     vWACAskSales : Yes
     vWACAskRcpt  : Yes
+    vWACAskPurc  : No
+    vWACAskPymt  : No
+    vWACAskCN    : No
+    vWACAskDN    : No
+    vWACAskSO    : No
+    vWACAskPO    : No
+    vWACAskDel   : No
+    vWACDWhat    : ""
+    vWACDParty   : ""
+    vWACDPhone   : ""
+    vWACDMore    : ""
+    vWACDSave    : No
+    vWACDPay     : Yes
+    vWACDAtt     : Yes
+    vWACDNote    : ""
+    vWACDKind    : ""
+    vWACDFmt     : ""
+    vWACCAuto    : No
+    vWACCDaily   : No
+    vWACCDailyT  : ""
+    vWACCRem     : No
+    vWACCRemD    : ""
+    vWACCRemM    : ""
+    vWACCSum     : No
+    vWACCSumT    : ""
+    vWACCOwners  : ""
+    vWACCMonthly : No
+    vWACCBiz     : ""
+    vWACCGst     : ""
+    vWACCUpi     : ""
+    vWACCOk      : No
     vWACConfirm  : Yes
     vWACShowDone : Yes
     vWACPay      : Yes
@@ -269,57 +379,183 @@
     Parameter : pLedger : String
     00 : MSG BOX : "WhatsApp" : "No mobile number for " + ##pLedger + ". Alter the ledger, fill Mobile No. (e.g. 919876543210), save, and try again."
 
-;; Check -> (confirm) -> queue.  The connector answers instantly and sends in the background.
-;;   pQuestion : question shown before sending
-;;   pQuery    : what to send
-;;   pCheck    : duplicate / readiness check ("doc=..&ref=..")
-;;   pAsk      : Yes = always ask (used after saving a voucher)
+;; Check -> "Send on WhatsApp" screen (or straight send) -> queue. The connector answers instantly and sends in the background.
+;;   pWhat  : the document, e.g. "Sales No. TS/007/26-27  (100.00)"
+;;   pParty : party ledger              pPhone : WhatsApp number from the ledger (editable on the screen)
+;;   pQuery : what to send, without the phone ("doc=..&num=..")
+;;   pCheck : duplicate / readiness check ("doc=..&ref=..")
+;;   pAsk   : Yes = always show the screen (used after saving a voucher)
+;;   pKind  : voucher / ledger / reminder (which options the screen shows)
 [Function: WACQueue]
-    Parameter : pQuestion : String
-    Parameter : pQuery    : String
-    Parameter : pCheck    : String
-    Parameter : pAsk      : Logical
-    Variable  : vR        : String
-    Variable  : vQ        : String
-    Variable  : vDup      : Logical
+    Parameter : pWhat  : String
+    Parameter : pParty : String
+    Parameter : pPhone : String
+    Parameter : pQuery : String
+    Parameter : pCheck : String
+    Parameter : pAsk   : Logical
+    Parameter : pKind  : String
+    Variable  : vR     : String
 
-    00 : SET : vQ   : ##pQuestion
-    10 : SET : vDup : No
-    20 : SET : vR   : $$WACCall:("check?" + ##pCheck)
-    25 : IF : ##vWACStatus = "OFF" AND ##vWACFromSave
-    26 :   RETURN
-    27 : END IF
-    30 : IF : NOT (##vWACStatus = "OK" OR ##vWACStatus = "SENT")
-    40 :   MSG BOX : "WhatsApp - cannot send" : ##vR
-    50 :   RETURN
-    60 : END IF
-    70 : IF : ##vWACStatus = "SENT"
-    80 :   SET : vDup : Yes
-    90 :   SET : vQ   : ##vR + "  Send again?"
-   100 : END IF
-   110 : IF : ##vWACConfirm OR ##pAsk OR ##vDup
-   120 :   QUERY BOX : ##vQ : Yes : No
-   130 :   IF : NOT $$LastResult
-   140 :     RETURN
-   145 :   END IF
-   150 : END IF
-   151 : IF : ##vWACAskMore
-   152 :   QUERY BOX : "Send only to the number in Tally?   (No = also send to other WhatsApp numbers)" : Yes : No
-   153 :   IF : NOT $$LastResult
-   154 :     SET : vWACPendQ    : ##pQuery
-   155 :     SET : vWACMore     : ""
-   156 :     MODIFY VARIABLES : WAC More Form
-   157 :     RETURN
-   158 :   END IF
-   159 : END IF
-   160 : SET : vR : $$WACCall:("queue?" + ##pQuery + @@WACOpts)
-   170 : IF : NOT (##vWACStatus = "OK")
-   180 :   MSG BOX : "WhatsApp - not sent" : ##vR
-   190 :   RETURN
-   200 : END IF
-   210 : IF : ##vWACShowDone
-   220 :   MSG BOX : "WhatsApp" : ##vR
-   230 : END IF
+    00 : SET : vR : $$WACCall:("check?" + ##pCheck)
+    10 : IF : ##vWACStatus = "OFF" AND ##vWACFromSave
+    20 :   RETURN
+    30 : END IF
+    40 : IF : NOT (##vWACStatus = "OK" OR ##vWACStatus = "SENT")
+    50 :   MSG BOX : "WhatsApp - cannot send" : ##vR
+    60 :   RETURN
+    70 : END IF
+    80 : IF : ##vWACStatus = "SENT"
+    90 :   QUERY BOX : ##vR + "  Send again?" : Yes : No
+   100 :   IF : NOT $$LastResult
+   110 :     RETURN
+   120 :   END IF
+   130 : END IF
+   140 : SET : vWACPendQ  : ##pQuery
+   150 : SET : vWACDWhat  : ##pWhat
+   160 : SET : vWACDParty : ##pParty
+   170 : SET : vWACDPhone : ##pPhone
+   180 : SET : vWACDKind  : ##pKind
+   190 : SET : vWACDMore  : ""
+   200 : SET : vWACDSave  : No
+   210 : SET : vWACDNote  : ""
+   220 : SET : vWACDPay   : ##vWACPay
+   230 : SET : vWACDAtt   : ##vWACAttach
+   240 : IF : ##vWACConfirm OR ##pAsk
+   250 :   MODIFY VARIABLES : WAC Send Form
+   260 :   RETURN
+   270 : END IF
+   280 : CALL : WACDoSend
+
+;; Send button / Ctrl+A on the "Send on WhatsApp" screen (also the one-key send when the screen is switched off)
+[Function: WACDoSend]
+    Variable : vR : String
+    00 : IF : $$IsEmpty:##vWACDPhone
+    10 :   MSG BOX : "WhatsApp" : "Type the WhatsApp number to send to (with country code, e.g. 919876543210)."
+    20 :   RETURN
+    30 : END IF
+    40 : SET : vR : $$WACCall:("queue?" + ##vWACPendQ + "&phone=" + ($$WACEnc:##vWACDPhone) + @@WACDOpts)
+    50 : IF : NOT (##vWACStatus = "OK")
+    60 :   MSG BOX : "WhatsApp - not sent" : ##vR
+    70 :   RETURN
+    80 : END IF
+    90 : IF : ##vWACShowDone
+   100 :   MSG BOX : "WhatsApp" : ##vR
+   110 : END IF
+
+;; ---------------------------------------------------------------- "Send on WhatsApp" screen (like Tally's Print screen)
+[Report: WAC Send Form]
+    Form  : WAC Send Form
+    Title : "Send on WhatsApp"
+
+[Form: WAC Send Form]
+    Part   : WAC SD Part
+    Width  : 74% Page
+    Button : WAC SD Send, WAC SD Preview, WAC SD Config
+    On     : Form Accept : Yes : Form Accept
+    On     : Form Accept : Yes : Call : WACDoSend
+
+[Part: WAC SD Part]
+    Lines : WAC SD Title, WAC SD Doc, WAC SD Party, WAC SD Phone, WAC SD More, WAC SD Save, WAC SD Pay, WAC SD Att, WAC SD Fmt, WAC SD Note, WAC SD Foot
+
+[Line: WAC SD Title]
+    Field  : WAC Info Field
+    Local  : Field : WAC Info Field : Set As : (if ##vWACFromSave then "Saved.  Send it on WhatsApp?" else "Send on WhatsApp")
+    Local  : Field : WAC Info Field : Style  : Normal Bold
+    Border : Thin Bottom
+[Line: WAC SD Doc]
+    Fields    : WAC SD Prompt, WAC SD Val
+    Space Top : 0.5
+    Local     : Field : WAC SD Prompt : Info   : "Document"
+    Local     : Field : WAC SD Val    : Set As : ##vWACDWhat
+[Line: WAC SD Party]
+    Fields : WAC SD Prompt, WAC SD Val
+    Local  : Field : WAC SD Prompt : Info   : "Party"
+    Local  : Field : WAC SD Val    : Set As : ##vWACDParty
+[Line: WAC SD Phone]
+    Fields    : WAC SD Prompt, WAC SD FPhone
+    Space Top : 0.5
+    Local     : Field : WAC SD Prompt : Info : "WhatsApp number"
+[Line: WAC SD More]
+    Fields    : WAC SD Prompt, WAC SD FMore
+    Invisible : NOT ##vWACAskMore
+    Local     : Field : WAC SD Prompt : Info : "Also send to (numbers, comma separated)"
+[Line: WAC SD Save]
+    Fields    : WAC SD Prompt, WAC SD FSave
+    Invisible : NOT ##vWACAskMore
+    Local     : Field : WAC SD Prompt : Info : "Always send this party's documents to them too"
+[Line: WAC SD Pay]
+    Fields : WAC SD Prompt, WAC SD FPay
+    Local  : Field : WAC SD Prompt : Info : "Payment link & UPI QR"
+[Line: WAC SD Att]
+    Fields    : WAC SD Prompt, WAC SD FAtt
+    Invisible : NOT (##vWACDKind = "reminder")
+    Local     : Field : WAC SD Prompt : Info : "Attach ledger statement PDF"
+[Line: WAC SD Fmt]
+    Fields    : WAC SD Prompt, WAC SD Val
+    Invisible : NOT (##vWACDKind = "voucher")
+    Local     : Field : WAC SD Prompt : Info   : "PDF format"
+    Local     : Field : WAC SD Val    : Set As : ##vWACDFmt
+    Local     : Field : WAC SD Val    : Style  : Normal
+[Line: WAC SD Note]
+    Fields    : WAC SD Prompt, WAC SD FNote
+    Space Top : 0.5
+    Local     : Field : WAC SD Prompt : Info : "Add a note to the message (optional)"
+[Line: WAC SD Foot]
+    Field     : WAC Info Field
+    Space Top : 1
+    Local     : Field : WAC Info Field : Set As : "Ctrl+A or Alt+S: Send      Alt+I: Preview PDF      F12: Configure      Esc: Do not send"
+    Local     : Field : WAC Info Field : Style  : Small
+
+[Field: WAC SD Prompt]
+    Use   : Medium Prompt
+    Width : 38% Page
+[Field: WAC SD Val]
+    Use   : Name Field
+    Skip  : Yes
+    Style : Normal Bold
+    Width : 32% Page
+[Field: WAC SD FPhone]
+    Use      : Name Field
+    Set As   : ##vWACDPhone
+    Modifies : vWACDPhone
+    Width    : 20% Page
+[Field: WAC SD FMore]
+    Use      : Name Field
+    Set As   : ##vWACDMore
+    Modifies : vWACDMore
+    Max      : 250
+    Width    : 32% Page
+[Field: WAC SD FSave]
+    Use      : Logical Field
+    Set As   : ##vWACDSave
+    Modifies : vWACDSave
+[Field: WAC SD FPay]
+    Use      : Logical Field
+    Set As   : ##vWACDPay
+    Modifies : vWACDPay
+[Field: WAC SD FAtt]
+    Use      : Logical Field
+    Set As   : ##vWACDAtt
+    Modifies : vWACDAtt
+[Field: WAC SD FNote]
+    Use      : Name Field
+    Set As   : ##vWACDNote
+    Modifies : vWACDNote
+    Max      : 300
+    Width    : 32% Page
+
+[Button: WAC SD Send]
+    Key    : Alt + S
+    Title  : "Send"
+    Action : Form Accept
+[Button: WAC SD Preview]
+    Key    : Alt + I
+    Title  : "Preview"
+    Action : Browse URL : @@WACDPrev
+[Button: WAC SD Config]
+    Key    : F12
+    Title  : "Configure"
+    Action : Call : WACOpenSettings
 
 ;; ---------------------------------------------------------------- vouchers
 ;; Tally's own invoice print as PDF (Settings > Invoice design > Tally's own print format in the dashboard).
@@ -397,7 +633,8 @@
    262 : IF : ##pInForm
    264 :   SET : vFile : $$WACTallyPdf:("v" + ##vId)
    266 : END IF
-   270 : CALL : WACQueue : ("Send " + ##vType + " No. " + ##vNum + " (" + ##vAmt + ") to " + ##vParty + " on WhatsApp " + ##vPh + "?") : ("doc=voucher&id=" + ##vId + "&num=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType) + "&party=" + ($$WACEnc:##vParty) + "&phone=" + ($$WACEnc:##vPh) + (if $$IsEmpty:##vFile then "" else "&file=" + $$WACEnc:##vFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType)) : No
+   268 : SET : vWACDFmt : (if $$IsEmpty:##vFile then "Connector design" else "Tally's own print format (as on Print)")
+   270 : CALL : WACQueue : (##vType + " No. " + ##vNum + "   (" + ##vAmt + ")") : ##vParty : ##vPh : ("doc=voucher&id=" + ##vId + "&num=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType) + "&party=" + ($$WACEnc:##vParty) + (if $$IsEmpty:##vFile then "" else "&file=" + $$WACEnc:##vFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vNum) + "&vtype=" + ($$WACEnc:##vType)) : No : "voucher"
 
 ;; One voucher by MasterId (used when a report row does not carry the party)
 [Collection: WACVchById]
@@ -407,7 +644,7 @@
 
 [#Form: Voucher]
     Add : Button : WAC VchForm Btn, WAC Open Dash
-    ;; Ask to send right after saving a Sales / Receipt voucher (switch off in F12 Settings)
+    ;; Ask to send right after saving, for the kinds of voucher switched on in F12 Configure (Sales and Receipt by default)
     On  : Form Accept : @@WACAskOnSave : Call : WACCapture
     On  : Form Accept : @@WACAskOnSave : Form Accept
     On  : Form Accept : @@WACAskOnSave : Call : WACAfterSave
@@ -450,7 +687,8 @@
     90 :   RETURN
    100 : END IF
    105 : SET : vWACFromSave : Yes
-   110 : CALL : WACQueue : ("Saved. Send " + ##vWACSvType + " No. " + ##vWACSvNum + " (" + ##vWACSvAmt + ") to " + ##vWACSvParty + " on WhatsApp " + ##vPh + " now?") : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + "&phone=" + ($$WACEnc:##vPh) + (if $$IsEmpty:##vWACSvFile then "" else "&file=" + $$WACEnc:##vWACSvFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm
+   108 : SET : vWACDFmt : (if $$IsEmpty:##vWACSvFile then "Connector design" else "Tally's own print format (as on Print)")
+   110 : CALL : WACQueue : (##vWACSvType + " No. " + ##vWACSvNum + "   (" + ##vWACSvAmt + ")") : ##vWACSvParty : ##vPh : ("doc=voucher&id=" + ##vWACSvId + "&num=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + ($$WACEnc:##vWACSvType) + "&party=" + ($$WACEnc:##vWACSvParty) + (if $$IsEmpty:##vWACSvFile then "" else "&file=" + $$WACEnc:##vWACSvFile)) : ("doc=voucher&ref=" + ($$WACEnc:##vWACSvNum) + "&vtype=" + $$WACEnc:##vWACSvType) : ##vWACConfirm : "voucher"
    115 : SET : vWACFromSave : No
    120 : SET : vWACSvParty : ""
 
@@ -483,7 +721,7 @@
     20 :   CALL : WACNoNumber : ##vL
     30 :   RETURN
     40 : END IF
-    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Send a payment reminder" else "Send the ledger statement") + " to " + ##vL + " (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr" else " Cr") + ") on WhatsApp " + ##vPh + "?") : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&phone=" + ($$WACEnc:##vPh) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No
+    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Payment reminder" else "Ledger statement") + "   (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr)" else " Cr)")) : ##vL : ##vPh : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No : ##pDoc
 
 ;; Alt+W is taken here by Tally's own "GST Portal View" button (and by the voucher row key above),
 ;; so the statement uses Ctrl+Alt+S
@@ -609,7 +847,7 @@
     Local : Field : WAC Info Field : Set As : "Receivables (F4) - remind parties one by one, or all overdue at once (F7)."
 [Line: WAC HL Help4]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Numbers come from the ledger Mobile No. - Alt+U lists parties without one.   F12 = Settings,  Alt+H = all shortcuts."
+    Local : Field : WAC Info Field : Set As : "Numbers come from the ledger Mobile No. - Alt+U lists parties without one.   F12 = Configure,  Alt+H = all shortcuts."
 
 [Field: WAC Info Field]
     Use   : Name Field
@@ -665,7 +903,7 @@
 
 [Button: WAC B Settings]
     Key    : F12
-    Title  : "Settings"
+    Title  : "Configure"
     Action : Call : WACOpenSettings
 [Button: WAC B Help]
     Key    : Alt + H
@@ -681,14 +919,16 @@
     Title  : "WA Connector"
     Action : Browse URL : @@WACDashURL
 
-;; ---------------------------------------------------------------- Settings (F12) - Tally-style Yes/No options
+;; ---------------------------------------------------------------- Configure (F12) - like Tally's Print Configuration
 [Report: WAC Settings]
     Form  : WAC Settings
-    Title : "WhatsApp Settings"
+    Title : "WhatsApp Configuration"
 
+;; Like Tally's Print Configuration: every option on one screen, Yes/No switches and short values.
+;; Left: how sending works in Tally (kept in Tally). Right: automatic sending and business details (kept by the connector).
 [Form: WAC Settings]
-    Part  : WAC Set Part
-    Width : 75% Page
+    Parts : WAC Cfg Main, WAC Cfg Foot
+    Width : 96% Page
     On    : Form Accept : Yes : Form Accept
     On    : Form Accept : Yes : Call : WACTestConn
 
@@ -698,83 +938,214 @@
     10 : SET : vWACCoOn : NOT (##vWACStatus = "OFF")
     12 : SET : vR : $$WACCall:"invoice-format?t=1"
     14 : SET : vWACTallyFmt : ##vWACStatus = "TALLY"
+    16 : CALL : WACLoadConfig
     20 : MODIFY VARIABLES : WAC Settings
 
-[Part: WAC Set Part]
-    Lines : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC S3, WAC S4, WAC SI1, WAC SI2, WAC SH2, WAC S5, WAC S6, WAC S7, WAC SH3, WAC S8, WAC S9, WAC S10, WAC SH4
+;; Automatic sending and business details, from the connector (one request, several values)
+[Function: WACLoadConfig]
+    Variable : vR : String
+    00 : SET : vR : $$WACCall:"config?t=1"
+    10 : SET : vWACCOk : ##vWACStatus = "OK"
+    20 : IF : NOT ##vWACCOk
+    30 :   RETURN
+    40 : END IF
+    50 : WALK COLLECTION : WAC Response
+    60 :   SET : vWACCAuto    : $AUTOSEND = "Yes"
+    62 :   SET : vWACCDaily   : $DAILYSEND = "Yes"
+    64 :   SET : vWACCDailyT  : $DAILYTIME
+    66 :   SET : vWACCRem     : $REMINDERS = "Yes"
+    68 :   SET : vWACCRemD    : $REMDAYS
+    70 :   SET : vWACCRemM    : $REMMIN
+    72 :   SET : vWACCSum     : $SUMMARY = "Yes"
+    74 :   SET : vWACCSumT    : $SUMTIME
+    76 :   SET : vWACCOwners  : $OWNERS
+    78 :   SET : vWACCMonthly : $MONTHLY = "Yes"
+    80 :   SET : vWACCBiz     : $BIZNAME
+    82 :   SET : vWACCGst     : $GSTIN
+    84 :   SET : vWACCUpi     : $UPI
+    90 : END WALK
 
+[Part: WAC Cfg Main]
+    Parts    : WAC Cfg Left, WAC Cfg Right
+    Vertical : No
+
+[Part: WAC Cfg Left]
+    Lines  : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC SHD, WAC S3, WAC S4, WAC SI1, WAC SI2, WAC SH2, WAC S5, WAC S6, WAC SAP, WAC SAY, WAC SAC, WAC SAD, WAC SAS, WAC SAO, WAC SAL, WAC S7
+    Width  : 48% Page
+    Border : Thin Right
+
+[Part: WAC Cfg Right]
+    Lines : WAC SHA, WAC SNA, WAC CA1, WAC CA2, WAC CA3, WAC CA4, WAC CA5, WAC CA6, WAC CA7, WAC CA8, WAC CA9, WAC SHB, WAC CB1, WAC CB2, WAC CB3, WAC SH3, WAC S8, WAC S9, WAC S10
+    Width : 47% Page
+
+[Part: WAC Cfg Foot]
+    Lines : WAC SH4
+
+;; ---- left column
 [Line: WAC SH0]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : "This company: " + ##SVCurrentCompany
     Local : Field : WAC Info Field : Style  : Normal Bold
+    Local : Field : WAC Info Field : Width  : 46% Page
 [Line: WAC S0]
     Fields : WAC Prompt, WAC SF CoOn
-    Local  : Field : WAC Prompt : Info : "Use WhatsApp in this company (No = the add-on stays quiet here)"
+    Local  : Field : WAC Prompt : Info : "Use WhatsApp in this company"
 [Line: WAC SH1]
-    Field     : WAC Info Field
-    Local     : Field : WAC Info Field : Set As : "When sending"
-    Local     : Field : WAC Info Field : Style  : Normal Bold
-    Space Top : 1
+    Use   : WAC Cfg Head
+    Local : Field : WAC Info Field : Set As : "Sending"
 [Line: WAC S1]
     Fields : WAC Prompt, WAC SF Confirm
-    Local  : Field : WAC Prompt : Info : "Ask for confirmation before sending (No = send with one key)"
+    Local  : Field : WAC Prompt : Info : "Show the Send on WhatsApp screen (No = one key)"
 [Line: WAC S1M]
     Fields : WAC Prompt, WAC SF AskMore
-    Local  : Field : WAC Prompt : Info : "Offer to send to more WhatsApp numbers (besides the ledger's Mobile No.)"
+    Local  : Field : WAC Prompt : Info : "Allow sending to more numbers"
 [Line: WAC S2]
     Fields : WAC Prompt, WAC SF Done
     Local  : Field : WAC Prompt : Info : "Show a message after sending"
+[Line: WAC SHD]
+    Use   : WAC Cfg Head
+    Local : Field : WAC Info Field : Set As : "Documents"
 [Line: WAC S3]
     Fields : WAC Prompt, WAC SF Pay
-    Local  : Field : WAC Prompt : Info : "Include payment link & UPI QR on invoices and reminders"
+    Local  : Field : WAC Prompt : Info : "Payment link & UPI QR on invoices and reminders"
 [Line: WAC S4]
     Fields : WAC Prompt, WAC SF Attach
-    Local  : Field : WAC Prompt : Info : "Attach ledger statement PDF with payment reminders"
-
+    Local  : Field : WAC Prompt : Info : "Attach ledger statement PDF to reminders"
 [Line: WAC SI1]
     Fields : WAC Prompt, WAC SF TallyFmt
-    Local  : Field : WAC Prompt : Info : "Invoice PDF in Tally's own print format (No = the connector's invoice design)"
+    Local  : Field : WAC Prompt : Info : "Invoice PDF in Tally's own print format"
 [Line: WAC SI2]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "   Tally's format is used from inside a voucher and after saving (press E: Export); Day Book, F9 and automatic sends use the connector design."
+    Local : Field : WAC Info Field : Set As : "   No = the connector's design. Tally's format is used from inside a voucher and after saving."
     Local : Field : WAC Info Field : Style  : Small
+    Local : Field : WAC Info Field : Width  : 46% Page
 [Line: WAC SH2]
-    Field        : WAC Info Field
-    Local        : Field : WAC Info Field : Set As : "After saving a voucher"
-    Local        : Field : WAC Info Field : Style  : Normal Bold
-    Space Top    : 1
+    Use   : WAC Cfg Head
+    Local : Field : WAC Info Field : Set As : "Ask to send after saving (like Tally's 'WhatsApp voucher after saving')"
 [Line: WAC S5]
     Fields : WAC Prompt, WAC SF AskSales
-    Local  : Field : WAC Prompt : Info : "Offer to send Sales invoices on WhatsApp"
+    Local  : Field : WAC Prompt : Info : "   Sales"
 [Line: WAC S6]
     Fields : WAC Prompt, WAC SF AskRcpt
-    Local  : Field : WAC Prompt : Info : "Offer to send Receipt confirmations on WhatsApp"
+    Local  : Field : WAC Prompt : Info : "   Receipt"
+[Line: WAC SAP]
+    Fields : WAC Prompt, WAC SF AskPurc
+    Local  : Field : WAC Prompt : Info : "   Purchase"
+[Line: WAC SAY]
+    Fields : WAC Prompt, WAC SF AskPymt
+    Local  : Field : WAC Prompt : Info : "   Payment"
+[Line: WAC SAC]
+    Fields : WAC Prompt, WAC SF AskCN
+    Local  : Field : WAC Prompt : Info : "   Credit Note"
+[Line: WAC SAD]
+    Fields : WAC Prompt, WAC SF AskDN
+    Local  : Field : WAC Prompt : Info : "   Debit Note"
+[Line: WAC SAS]
+    Fields : WAC Prompt, WAC SF AskSO
+    Local  : Field : WAC Prompt : Info : "   Sales Order"
+[Line: WAC SAO]
+    Fields : WAC Prompt, WAC SF AskPO
+    Local  : Field : WAC Prompt : Info : "   Purchase Order"
+[Line: WAC SAL]
+    Fields : WAC Prompt, WAC SF AskDel
+    Local  : Field : WAC Prompt : Info : "   Delivery Note"
 [Line: WAC S7]
     Fields : WAC Prompt, WAC SF Tip
-    Local  : Field : WAC Prompt : Info : "Remind me when the party has no Mobile No."
+    Local  : Field : WAC Prompt : Info : "Tell me when the party has no Mobile No."
 
-[Line: WAC SH3]
+;; ---- right column (saved in the connector; hidden when it cannot be reached)
+[Line: WAC SHA]
+    Use   : WAC Cfg Head
+    Local : Field : WAC Info Field : Set As : "Automatic sending (done by the connector)"
+    Space Top : 0
+[Line: WAC SNA]
     Field     : WAC Info Field
-    Local     : Field : WAC Info Field : Set As : "Connection to the WhatsApp Connector"
-    Local     : Field : WAC Info Field : Style  : Normal Bold
-    Space Top : 1
+    Invisible : ##vWACCOk
+    Local     : Field : WAC Info Field : Set As : "The connector is not reachable: start it, then open F12 again to see these options."
+    Local     : Field : WAC Info Field : Width  : 46% Page
+[Line: WAC CA1]
+    Fields    : WAC CPrompt, WAC CF Auto
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Send new Sales invoices automatically"
+[Line: WAC CA2]
+    Fields    : WAC CPrompt, WAC CF Daily, WAC CF DailyT
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Send the day's unsent vouchers at (HH:MM)"
+[Line: WAC CA3]
+    Fields    : WAC CPrompt, WAC CF Rem
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Automatic payment reminders"
+[Line: WAC CA4]
+    Fields    : WAC CPrompt, WAC CF RemD
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "   Remind every (days)"
+[Line: WAC CA5]
+    Fields    : WAC CPrompt, WAC CF RemM
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "   Only when outstanding is at least (Rs.)"
+[Line: WAC CA6]
+    Fields    : WAC CPrompt, WAC CF Monthly
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Month-end statement to every party with a balance"
+[Line: WAC CA7]
+    Fields    : WAC CPrompt, WAC CF Sum, WAC CF SumT
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Daily business summary to the owner at (HH:MM)"
+[Line: WAC CA8]
+    Fields    : WAC CPrompt, WAC CF Owners
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "   Owner's WhatsApp numbers"
+[Line: WAC CA9]
+    Field     : WAC Info Field
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC Info Field : Set As : "   Message wording, invoice design and more: Ctrl+Alt+D (dashboard)."
+    Local     : Field : WAC Info Field : Style  : Small
+    Local     : Field : WAC Info Field : Width  : 46% Page
+[Line: WAC SHB]
+    Use       : WAC Cfg Head
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC Info Field : Set As : "On documents and messages"
+[Line: WAC CB1]
+    Fields    : WAC CPrompt, WAC CF Biz
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Business name"
+[Line: WAC CB2]
+    Fields    : WAC CPrompt, WAC CF Gst
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "GSTIN"
+[Line: WAC CB3]
+    Fields    : WAC CPrompt, WAC CF Upi
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "UPI ID (for the payment link & QR)"
+[Line: WAC SH3]
+    Use   : WAC Cfg Head
+    Local : Field : WAC Info Field : Set As : "Connection to the WhatsApp Connector"
 [Line: WAC S8]
-    Fields : WAC Prompt, WAC SF Host
-    Local  : Field : WAC Prompt : Info : "Computer running the connector (localhost = this PC)"
+    Fields : WAC CPrompt, WAC SF Host
+    Local  : Field : WAC CPrompt : Info : "Computer running it (localhost = this PC)"
 [Line: WAC S9]
-    Fields : WAC Prompt, WAC SF Port
-    Local  : Field : WAC Prompt : Info : "Port"
+    Fields : WAC CPrompt, WAC SF Port
+    Local  : Field : WAC CPrompt : Info : "Port"
 [Line: WAC S10]
-    Fields : WAC Prompt, WAC SF Key
-    Local  : Field : WAC Prompt : Info : "Access key (only if the connector is on another PC)"
+    Fields : WAC CPrompt, WAC SF Key
+    Local  : Field : WAC CPrompt : Info : "Access key (only if on another PC)"
 [Line: WAC SH4]
     Field     : WAC Info Field
-    Local     : Field : WAC Info Field : Set As : "Accept (Ctrl+A) to save. The connection is tested automatically."
-    Space Top : 1
+    Space Top : 0.5
+    Local     : Field : WAC Info Field : Set As : "Accept (Ctrl+A) to save. Esc = keep the old settings. The connection is tested automatically."
+
+[Line: WAC Cfg Head]
+    Field     : WAC Info Field
+    Space Top : 0.5
+    Local     : Field : WAC Info Field : Style : Normal Bold
+    Local     : Field : WAC Info Field : Width : 46% Page
 
 [Field: WAC Prompt]
     Use   : Medium Prompt
-    Width : 55% Page
+    Width : 38% Page
+[Field: WAC CPrompt]
+    Use   : Medium Prompt
+    Width : 31% Page
 
 [Field: WAC SF CoOn]
     Use      : Logical Field
@@ -812,6 +1183,34 @@
     Use      : Logical Field
     Set As   : ##vWACAskRcpt
     Modifies : vWACAskRcpt
+[Field: WAC SF AskPurc]
+    Use      : Logical Field
+    Set As   : ##vWACAskPurc
+    Modifies : vWACAskPurc
+[Field: WAC SF AskPymt]
+    Use      : Logical Field
+    Set As   : ##vWACAskPymt
+    Modifies : vWACAskPymt
+[Field: WAC SF AskCN]
+    Use      : Logical Field
+    Set As   : ##vWACAskCN
+    Modifies : vWACAskCN
+[Field: WAC SF AskDN]
+    Use      : Logical Field
+    Set As   : ##vWACAskDN
+    Modifies : vWACAskDN
+[Field: WAC SF AskSO]
+    Use      : Logical Field
+    Set As   : ##vWACAskSO
+    Modifies : vWACAskSO
+[Field: WAC SF AskPO]
+    Use      : Logical Field
+    Set As   : ##vWACAskPO
+    Modifies : vWACAskPO
+[Field: WAC SF AskDel]
+    Use      : Logical Field
+    Set As   : ##vWACAskDel
+    Modifies : vWACAskDel
 [Field: WAC SF Tip]
     Use      : Logical Field
     Set As   : ##vWACNoMobTip
@@ -820,7 +1219,7 @@
     Use      : Name Field
     Set As   : ##vWACHost
     Modifies : vWACHost
-    Width    : 20% Page
+    Width    : 14% Page
 [Field: WAC SF Port]
     Use      : Name Field
     Set As   : ##vWACPort
@@ -830,18 +1229,91 @@
     Use      : Name Field
     Set As   : ##vWACKeyVal
     Modifies : vWACKeyVal
-    Width    : 20% Page
+    Width    : 14% Page
 
+[Field: WAC CF Auto]
+    Use      : Logical Field
+    Set As   : ##vWACCAuto
+    Modifies : vWACCAuto
+[Field: WAC CF Daily]
+    Use      : Logical Field
+    Set As   : ##vWACCDaily
+    Modifies : vWACCDaily
+[Field: WAC CF DailyT]
+    Use      : Name Field
+    Set As   : ##vWACCDailyT
+    Modifies : vWACCDailyT
+    Width    : 6% Page
+[Field: WAC CF Rem]
+    Use      : Logical Field
+    Set As   : ##vWACCRem
+    Modifies : vWACCRem
+[Field: WAC CF RemD]
+    Use      : Name Field
+    Set As   : ##vWACCRemD
+    Modifies : vWACCRemD
+    Width    : 6% Page
+[Field: WAC CF RemM]
+    Use      : Name Field
+    Set As   : ##vWACCRemM
+    Modifies : vWACCRemM
+    Width    : 10% Page
+[Field: WAC CF Monthly]
+    Use      : Logical Field
+    Set As   : ##vWACCMonthly
+    Modifies : vWACCMonthly
+[Field: WAC CF Sum]
+    Use      : Logical Field
+    Set As   : ##vWACCSum
+    Modifies : vWACCSum
+[Field: WAC CF SumT]
+    Use      : Name Field
+    Set As   : ##vWACCSumT
+    Modifies : vWACCSumT
+    Width    : 6% Page
+[Field: WAC CF Owners]
+    Use      : Name Field
+    Set As   : ##vWACCOwners
+    Modifies : vWACCOwners
+    Max      : 120
+    Width    : 14% Page
+[Field: WAC CF Biz]
+    Use      : Name Field
+    Set As   : ##vWACCBiz
+    Modifies : vWACCBiz
+    Max      : 100
+    Width    : 14% Page
+[Field: WAC CF Gst]
+    Use      : Name Field
+    Set As   : ##vWACCGst
+    Modifies : vWACCGst
+    Width    : 14% Page
+[Field: WAC CF Upi]
+    Use      : Name Field
+    Set As   : ##vWACCUpi
+    Modifies : vWACCUpi
+    Width    : 14% Page
+
+;; Accept: save Tally-side options (automatic), then the connector-side ones, then test the connection
 [Function: WACTestConn]
     Variable : vR : String
     Variable : vF : String
+    Variable : vC : String
     00 : SET : vF : $$WACCall:("invoice-format?set=" + (if ##vWACTallyFmt then "Tally" else "Connector"))
-    02 : SET : vR : $$WACCall:("company?set=" + (if ##vWACCoOn then "Yes" else "No"))
-    05 : IF : ##vWACStatus = "ON" OR ##vWACStatus = "OFF"
-    08 :   MSG BOX : "Settings saved" : "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + ".  " + ##vR
-    09 :   RETURN
-    10 : END IF
-    20 : MSG BOX : "Settings saved - connector not reachable" : ##vR
+    02 : SET : vC : ""
+    03 : IF : ##vWACCOk
+    04 :   SET : vC : $$WACCall:("config?set=1&autosend=" + (if ##vWACCAuto then "Yes" else "No") + "&dailysend=" + (if ##vWACCDaily then "Yes" else "No") + "&dailytime=" + ($$WACEnc:##vWACCDailyT) + "&reminders=" + (if ##vWACCRem then "Yes" else "No") + "&remdays=" + ($$WACEnc:##vWACCRemD) + "&remmin=" + ($$WACEnc:##vWACCRemM) + "&summary=" + (if ##vWACCSum then "Yes" else "No") + "&sumtime=" + ($$WACEnc:##vWACCSumT) + "&owners=" + ($$WACEnc:##vWACCOwners) + "&monthly=" + (if ##vWACCMonthly then "Yes" else "No") + "&bizname=" + ($$WACEnc:##vWACCBiz) + "&gstin=" + ($$WACEnc:##vWACCGst) + "&upi=" + ($$WACEnc:##vWACCUpi))
+    05 :   IF : NOT (##vWACStatus = "OK")
+    06 :     MSG BOX : "WhatsApp Configuration - please check" : ##vC
+    07 :     SET : vC : "Automatic sending and business details were NOT saved."
+    08 :   END IF
+    09 : END IF
+    10 : SET : vR : $$WACCall:("company?set=" + (if ##vWACCoOn then "Yes" else "No"))
+    20 : IF : ##vWACStatus = "ON" OR ##vWACStatus = "OFF"
+    30 :   MSG BOX : "Configuration saved" : "Connected to the WhatsApp Connector at " + @@WACHost + ":" + ##vWACPort + ".  " + ##vR + "  " + ##vC
+    40 :   RETURN
+    50 : END IF
+    60 : MSG BOX : "Settings saved - connector not reachable" : ##vR
 
 ;; ---------------------------------------------------------------- Shortcuts / help (Alt+H)
 [Report: WAC Help]
@@ -862,7 +1334,7 @@
 [Line: WAC H01]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Save Sales / Receipt"
-    Local  : Field : WAC HText : Set As : "Tally offers to send it to the party on WhatsApp (change in F12 Settings)"
+    Local  : Field : WAC HText : Set As : "Tally offers to send it to the party on WhatsApp (choose which kinds of voucher in F12 Configure)"
 [Line: WAC H02]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+W  (voucher)"
@@ -1333,52 +1805,6 @@
     Width  : 36% Page
 
 ;; ---------------------------------------------------------------- more numbers for one send
-[Report: WAC More Form]
-    Form  : WAC More Form
-    Title : "Send to more WhatsApp numbers"
-
-[Form: WAC More Form]
-    Part  : WAC More Part
-    Width : 80% Page
-    On    : Form Accept : Yes : Form Accept
-    On    : Form Accept : Yes : Call : WACQueueMore
-
-[Part: WAC More Part]
-    Lines : WAC MH1, WAC M1, WAC M2
-
-[Line: WAC MH1]
-    Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Sent to the party's number in Tally AND these numbers. Separate with commas, e.g. 9876543210, 9812345678"
-[Line: WAC M1]
-    Fields : WAC Prompt, WAC MF Nums
-    Local  : Field : WAC Prompt : Info : "Other WhatsApp numbers"
-[Line: WAC M2]
-    Fields : WAC Prompt, WAC MF Save
-    Local  : Field : WAC Prompt : Info : "Always send this party's documents to these numbers too"
-
-[Field: WAC MF Nums]
-    Use      : Name Field
-    Width    : 40
-    Max      : 250
-    Set As   : ##vWACMore
-    Modifies : vWACMore
-[Field: WAC MF Save]
-    Use      : Logical Field
-    Set As   : ##vWACMoreSave
-    Modifies : vWACMoreSave
-
-[Function: WACQueueMore]
-    Variable : vR : String
-    00 : SET : vR : $$WACCall:("queue?" + ##vWACPendQ + @@WACOpts + "&more=" + ($$WACEnc:##vWACMore) + "&savemore=" + (if ##vWACMoreSave then "Yes" else "No"))
-    10 : IF : NOT (##vWACStatus = "OK")
-    20 :   MSG BOX : "WhatsApp - not sent" : ##vR
-    30 :   RETURN
-    40 : END IF
-    50 : IF : ##vWACShowDone
-    60 :   MSG BOX : "WhatsApp" : ##vR
-    70 : END IF
-    80 : SET : vWACMoreSave : No
-
 ;; ---------------------------------------------------------------- F9: send all of today's vouchers at once
 [Function: WACSendToday]
     Variable : vR : String

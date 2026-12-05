@@ -396,5 +396,49 @@ r.get('/company', (req, res) => {
   send(res, { STATUS: on ? 'ON' : 'OFF', MESSAGE: co ? `WhatsApp is ${on ? 'ON' : 'OFF'} for ${co}.` : '' });
 });
 
+/**
+ * Tally F12 "WhatsApp Configuration": automatic sending and business details, read and saved from inside Tally.
+ * Without set=1 it only reads. With several companies the values are this company's own (company profile),
+ * otherwise the main settings (the same ones the dashboard shows).
+ */
+r.get('/config', (req, res) => {
+  try {
+    const co = tally.currentCompany() || '';
+    const perCompany = !!co && companies.cfg().known.length > 1;
+    const q = req.query;
+    if (yes(q.set, false)) {
+      const a = companies.automationFor(co);
+      const time = (v, def) => (/^([01]?\d|2[0-3]):[0-5]\d$/.test(String(v || '').trim()) ? String(v).trim().padStart(5, '0') : def);
+      const num = (v, def, min = 0) => { const n = Number(String(v ?? '').replace(/[^0-9.]/g, '')); return Number.isFinite(n) && String(v ?? '').trim() !== '' ? Math.max(min, n) : def; };
+      const patch = {
+        autoSend: yes(q.autosend, a.autoSend), dailySend: yes(q.dailysend, a.dailySend), dailySendTime: time(q.dailytime, a.dailySendTime),
+        reminders: yes(q.reminders, a.reminders), reminderEveryDays: num(q.remdays, a.reminderEveryDays, 1), reminderMinAmount: num(q.remmin, a.reminderMinAmount),
+        ownerSummary: yes(q.summary, a.ownerSummary), ownerSummaryTime: time(q.sumtime, a.ownerSummaryTime),
+        ownerPhones: q.owners !== undefined ? String(q.owners).split(/[,;\s]+/).map(digits).filter((p) => p.length >= 11).join(', ') : a.ownerPhones,
+        monthlyStatements: yes(q.monthly, a.monthlyStatements),
+      };
+      const biz = { name: String(q.bizname ?? '').trim(), gstin: String(q.gstin ?? '').trim().toUpperCase(), upiId: String(q.upi ?? '').trim() };
+      if (biz.upiId && !/^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(biz.upiId)) throw new Error(`UPI ID "${biz.upiId}" does not look right (example: business@okhdfcbank). Nothing was saved.`);
+      if (biz.gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(biz.gstin)) throw new Error(`GSTIN "${biz.gstin}" should be 15 characters (example: 27ABCDE1234F1Z5). Nothing was saved.`);
+      if (perCompany) {
+        const p = companies.profile(co);
+        companies.setProfile(co, { automation: { ...(p.automation || {}), ...patch }, displayName: biz.name || p.displayName || '', gstin: biz.gstin, upiId: biz.upiId });
+      } else {
+        settings.set('automation', { ...settings.get('automation'), ...patch });
+        const b = settings.get('business');
+        settings.set('business', { ...b, name: biz.name || b.name, gstin: biz.gstin, upiId: biz.upiId });
+      }
+    }
+    const a = companies.automationFor(co); const b = companies.business(co);
+    const yn = (v) => (v ? 'Yes' : 'No');
+    send(res, {
+      STATUS: 'OK', MESSAGE: perCompany ? `Saved for ${co} only (each company has its own settings).` : 'Saved.',
+      AUTOSEND: yn(a.autoSend), DAILYSEND: yn(a.dailySend), DAILYTIME: a.dailySendTime, REMINDERS: yn(a.reminders),
+      REMDAYS: String(a.reminderEveryDays), REMMIN: String(a.reminderMinAmount), SUMMARY: yn(a.ownerSummary), SUMTIME: a.ownerSummaryTime,
+      OWNERS: a.ownerPhones || '', MONTHLY: yn(a.monthlyStatements), BIZNAME: b.name || '', GSTIN: b.gstin || '', UPI: b.upiId || '',
+    });
+  } catch (e) { fail(res, e); }
+});
+
 module.exports = r;
 module.exports.worker = worker;
