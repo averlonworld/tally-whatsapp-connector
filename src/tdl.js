@@ -265,6 +265,7 @@ r.get('/check', (req, res) => {
     if (!ref) return ok(res, '');
     const vtype = doc === 'voucher' ? String(req.query.vtype || '').trim() : '';
     const co = tally.currentCompany() || '';
+    if (doc === 'voucher') require('./ageing').stale(co); // a voucher was saved: F4 ageing needs fresh figures
     // same number in another voucher type or another company is a different document
     const m = db.prepare(`SELECT m.*, COALESCE(m.party, c.name) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
       WHERE m.direction='out' AND m.doc_type=? AND m.doc_ref=? AND m.status!='failed' AND ${wa.realOnly('m.wa_id')}
@@ -310,6 +311,8 @@ r.get('/status', (req, res) => {
   });
   // Tally is evidently running (it is asking). Recheck soon, once it is free again, instead of waiting for the 60 s timer.
   if (!tallyState.connected) setTimeout(refreshTally, 3000);
+  // the WhatsApp screen is open: get the receivables copy ready for F4
+  require('./ageing').kick(tally.currentCompany() || '', 2500);
 });
 
 r.get('/pair', async (req, res) => {
@@ -323,9 +326,45 @@ r.get('/pair', async (req, res) => {
 r.get('/remind-all', (req, res) => {
   try {
     checkReady();
-    setTimeout(() => automation.runReminders({ force: true }).catch((e) => inbox.notify(null, 'Payment reminders failed', e.message)), 2000);
-    ok(res, 'Sending payment reminders to parties with overdue bills (as per your reminder rules). This runs in the background; see Sent Log.');
+    // over = only parties with a bill overdue more than this many days (Tally asks before F7)
+    const over = req.query.over !== undefined && String(req.query.over).trim() !== '' ? Math.max(0, parseInt(String(req.query.over).replace(/[^0-9]/g, ''), 10) || 0) : undefined;
+    setTimeout(() => automation.runReminders({ force: true, minDays: over }).catch((e) => inbox.notify(null, 'Payment reminders failed', e.message)), 2000);
+    ok(res, `Sending payment reminders to parties with ${over ? `bills overdue more than ${over} days` : 'overdue bills'} (minimum amount and repeat days as per your reminder rules). This runs in the background; see Sent Log.`);
   } catch (e) { fail(res, e); }
+});
+
+/**
+ * F4 Receivables in Tally: parties with their outstanding split by ageing slab.
+ * Served from the connector's copy (Tally cannot be asked while it waits for this answer); the copy is
+ * refreshed a moment later in the background, so reopening the screen shows the latest figures.
+ * head=1: column labels, totals, "as of" time; otherwise one ROW per party.
+ */
+r.get('/receivables', (req, res) => {
+  const ageing = require('./ageing');
+  const co = tally.currentCompany() || '';
+  const snap = ageing.snapshot(co);
+  ageing.kick(co);
+  const lab = ageing.labels(); const n2 = (x) => (x ? Number(x).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
+  const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  const rows = (snap?.rows || []).slice().sort((a, b) => (b.slab - a.slab) || (b.amount - a.amount));
+  const col = (i) => `S${i}`;
+  if (yes(req.query.head, false)) {
+    const tot = Array(5).fill(0); let all = 0;
+    for (const o of rows) { o.ageing.forEach((x, i) => { if (i < 5) tot[i] += x; }); all += o.amount; }
+    const head = { STATUS: 'OK', PARTY: 'Party', MOBILE: 'Mobile No.', TOTAL: 'Outstanding', OLDEST: 'Oldest', SLABTEXT: lab.slice(1).join(', ') };
+    for (let i = 0; i < 5; i++) head[col(i)] = lab[i] || '';
+    const totals = { TPARTY: `Total (${rows.length} part${rows.length === 1 ? 'y' : 'ies'})`, TTOTAL: n2(all) };
+    for (let i = 0; i < 5; i++) totals[`T${i}`] = i < lab.length ? n2(tot[i]) : '';
+    const when = snap ? snap.at.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' }) : '';
+    return send(res, { ...head, ...totals,
+      MESSAGE: snap ? `Ageing by days overdue (due date = bill date + credit period) as of ${when}. Reopen F4 for the latest figures.  Alt+W reminder, Alt+S statement, F7 remind by days overdue.`
+        : 'Reading receivables from Tally... press Esc and open F4 again in a few seconds.' });
+  }
+  sendRows(res, rows.map((o) => {
+    const row = { PARTY: o.party, MOBILE: o.phone || saved[o.party] || '(no mobile no.)', TOTAL: n2(o.amount), OLDEST: o.slab > 0 ? lab[o.slab] : o.slab === 0 ? 'Not due' : 'Not bill-wise' };
+    for (let i = 0; i < 5; i++) row[col(i)] = n2(o.ageing[i]);
+    return row;
+  }));
 });
 
 r.get('/messages', (req, res) => {
@@ -420,6 +459,11 @@ r.get('/config', (req, res) => {
       const biz = { name: String(q.bizname ?? '').trim(), gstin: String(q.gstin ?? '').trim().toUpperCase(), upiId: String(q.upi ?? '').trim() };
       if (biz.upiId && !/^[\w.-]{2,}@[a-zA-Z]{2,}$/.test(biz.upiId)) throw new Error(`UPI ID "${biz.upiId}" does not look right (example: business@okhdfcbank). Nothing was saved.`);
       if (biz.gstin && !/^[0-9]{2}[A-Z0-9]{13}$/.test(biz.gstin)) throw new Error(`GSTIN "${biz.gstin}" should be 15 characters (example: 27ABCDE1234F1Z5). Nothing was saved.`);
+      // ageing slabs and the reminder PDF are the same for every company (main settings)
+      const main = {};
+      if (q.slabs !== undefined) { try { main.ageingSlabs = require('./ageing').parseSlabs(q.slabs); } catch (e) { throw new Error(`${e.message}. Nothing was saved.`); } }
+      if (q.remletter !== undefined) main.reminderPdf = yes(q.remletter) ? 'letter' : 'statement';
+      if (Object.keys(main).length) settings.set('automation', { ...settings.get('automation'), ...main });
       if (perCompany) {
         const p = companies.profile(co);
         companies.setProfile(co, { automation: { ...(p.automation || {}), ...patch }, displayName: biz.name || p.displayName || '', gstin: biz.gstin, upiId: biz.upiId });
@@ -436,6 +480,7 @@ r.get('/config', (req, res) => {
       AUTOSEND: yn(a.autoSend), DAILYSEND: yn(a.dailySend), DAILYTIME: a.dailySendTime, REMINDERS: yn(a.reminders),
       REMDAYS: String(a.reminderEveryDays), REMMIN: String(a.reminderMinAmount), SUMMARY: yn(a.ownerSummary), SUMTIME: a.ownerSummaryTime,
       OWNERS: a.ownerPhones || '', MONTHLY: yn(a.monthlyStatements), BIZNAME: b.name || '', GSTIN: b.gstin || '', UPI: b.upiId || '',
+      SLABS: require('./ageing').slabs().join(', '), REMLETTER: yn(settings.get('automation').reminderPdf !== 'statement'),
     });
   } catch (e) { fail(res, e); }
 });

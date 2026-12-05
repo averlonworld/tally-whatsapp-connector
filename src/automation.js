@@ -78,8 +78,10 @@ async function pollVouchers({ force = false } = {}) {
   return { sent, errors };
 }
 
-async function runReminders({ force = false } = {}) {
+/** minDays: only parties with a bill overdue more than this many days (Tally F7 / dashboard), else the reminder rule */
+async function runReminders({ force = false, minDays } = {}) {
   const a = cfgA();
+  const over = minDays !== undefined && minDays !== null && minDays !== '' ? Math.max(0, Number(minDays) || 0) : Math.max(0, Number(a.reminderMinOverdue) || 0);
   if (!force && !a.reminders) return { sent: 0, skipped: 'Reminders are off' };
   if (!wa.isConnected()) return { sent: 0, skipped: 'WhatsApp not connected' };
   if (!force) {
@@ -92,7 +94,8 @@ async function runReminders({ force = false } = {}) {
   let sent = 0, recent = 0; const errors = [];
   for (const o of list) {
     if (o.amount < Number(a.reminderMinAmount)) continue;
-    if (o.bills.length && o.maxOverdue <= 0) continue; // nothing overdue yet
+    if (o.bills.length && o.maxOverdue <= over) continue; // nothing overdue (long enough) yet
+    if (!o.bills.length && over > 0) continue; // not bill-wise: its age is unknown, so only "all overdue" includes it
     const last = db.prepare(`SELECT created_at FROM messages WHERE doc_type='reminder' AND party=? AND status!='failed' AND ${wa.realOnly()} ORDER BY id DESC LIMIT 1`).get(o.party);
     if (last && (Date.now() - new Date(last.created_at.replace(' ', 'T') + 'Z').getTime()) < Number(a.reminderEveryDays) * 86400000) { recent++; continue; }
     try {
@@ -103,7 +106,7 @@ async function runReminders({ force = false } = {}) {
     } catch (e) { errors.push(`${o.party}: ${e.message}`); }
   }
   status.lastReminderRun = new Date().toISOString();
-  status.lastReminderResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}${sent} reminder(s) sent${recent ? `, ${recent} already reminded in the last ${a.reminderEveryDays} day(s)` : ''}${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
+  status.lastReminderResult = `${tally.currentCompany() ? tally.currentCompany() + ': ' : ''}${sent} reminder(s) sent${over ? ` (bills overdue more than ${over} days)` : ''}${recent ? `, ${recent} already reminded in the last ${a.reminderEveryDays} day(s)` : ''}${errors.length ? `, ${errors.length} skipped (${errors.slice(0, 3).join('; ')})` : ''}`;
   inbox.notify(null, 'Payment reminders', status.lastReminderResult);
   return { sent, errors };
 }

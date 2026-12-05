@@ -47,6 +47,8 @@ r.get('/tally/outstanding', wrap(async (req, res) => {
   const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
   res.json(list.map((o) => ({ ...o, phone: o.phone || saved[o.party] || '', lastReminder: info[o.party] || null })));
 }));
+// ageing slab limits and column labels (Not due, 1-15 days, ...)
+r.get('/ageing', wrap(async (req, res) => { const ag = require('./ageing'); res.json({ slabs: ag.slabs(), labels: ag.labels() }); }));
 r.get('/tally/parties', wrap(async (req, res) => {
   const ls = (await tally.getLedgers()).filter((l) => /sundry (debtors|creditors)/i.test(l.primaryGroup || l.group) || l.phone);
   const info = sentInfo('ledger', ls.map((l) => l.name));
@@ -274,6 +276,7 @@ r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
   if (!settings.DEFAULTS[key]) throw new Error('Unknown setting');
   if (key === 'quickReplies' && req.user.role !== 'admin') throw new Error('Admin only');
   const before = settings.get('automation');
+  if (key === 'automation' && req.body.ageingSlabs !== undefined) req.body.ageingSlabs = require('./ageing').parseSlabs(Array.isArray(req.body.ageingSlabs) ? req.body.ageingSlabs.join(',') : req.body.ageingSlabs);
   const saved = settings.set(key, req.body);
   if (key === 'automation' && ((!before.autoSend && saved.autoSend) || (!before.receiptThanks && saved.receiptThanks))) await automation.baseline();
   res.json(saved);
@@ -281,7 +284,7 @@ r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
 r.get('/templates/preview', wrap(async (req, res) => {
   const t = settings.get('templates')[req.query.key] || '';
   res.json({ text: share.fill(t, { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr',
-    payment: '💳 Pay online: https://rzp.io/l/abc\n📱 UPI: *' + (settings.get('business').upiId || 'yourname@upi') + '*', bills: 'Pending bills:\n• INV-087 (10 Oct 2026) – ₹15,000.00 – *24 days overdue*',
+    payment: '💳 Pay online: https://rzp.io/l/abc\n📱 UPI: *' + (settings.get('business').upiId || 'yourname@upi') + '*', bills: 'Pending bills:\n• INV-087 (10 Oct 2026, due 09 Nov 2026) – ₹15,000.00 – *26 days overdue*', ageing: '16-30 days overdue: ₹15,000',
     business: settings.get('business').name, report: 'Balance Sheet', period: ' for Apr 2026 to Dec 2026' }) });
 }));
 

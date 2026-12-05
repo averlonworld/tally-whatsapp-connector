@@ -5,6 +5,7 @@ const pdf = require('./pdf');
 const payments = require('./payments');
 const wa = require('./whatsapp');
 const settings = require('./settings');
+const ageing = require('./ageing');
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 const safe = (s) => String(s || '').replace(/[^a-z0-9\-_]+/gi, '_');
@@ -80,18 +81,23 @@ async function build(req) {
     const payment = req.includePayment !== false && due > 0
       ? await payments.createPayment({ amount: due, voucherNo: 'Outstanding', party: req.ledger, phone: phoneFor(st.ledger) }) : null;
     const t = settings.get('templates');
-    let text, buffer = null;
+    let text, buffer = null, fileName = '';
     if (docType === 'reminder') {
-      const bills = (await tally.getBills()).filter((x) => x.party === req.ledger);
-      const billLines = bills.length ? 'Pending bills:\n' + bills.map((x) => `• ${x.ref} (${fmtDate(x.date)}) – ${inr(x.amount)}${x.overdueDays ? ` – *${x.overdueDays} days overdue*` : ''}`).join('\n') : '';
-      text = req.message || fill(t.reminder, { ...base, party: req.ledger, amount: inr(due), balance: inr(due), bills: billLines, payment: paymentText(payment), period });
-      const attach = req.attachStatement !== undefined ? req.attachStatement : settings.get('automation').reminderAttachStatement;
-      if (attach) buffer = await pdf.ledgerPdf(st, payment, due);
+      const bills = (await tally.getBills()).filter((x) => x.party === req.ledger).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      // each bill with its due date (when Tally has a credit period) and days overdue
+      const billLines = bills.length ? 'Pending bills:\n' + bills.map((x) => `• ${x.ref} (${fmtDate(x.date)}${x.dueDate && x.dueDate !== x.date ? `, due ${fmtDate(x.dueDate)}` : ''}) – ${inr(x.amount)}${x.overdueDays ? ` – *${x.overdueDays} days overdue*` : ' – not due yet'}`).join('\n') : '';
+      text = req.message || fill(t.reminder, { ...base, party: req.ledger, amount: inr(due), balance: inr(due), bills: billLines, ageing: ageing.summaryText(bills), payment: paymentText(payment), period });
+      const a = settings.get('automation');
+      const attach = req.attachStatement !== undefined ? req.attachStatement : a.reminderAttachStatement;
+      // the PDF: a formal reminder letter (pending bills, due dates, days overdue, ageing) or the ledger statement
+      const letter = (req.reminderPdf || a.reminderPdf) !== 'statement';
+      if (attach) buffer = letter ? await pdf.reminderLetterPdf(st, bills, payment, due) : await pdf.ledgerPdf(st, payment, due);
+      if (attach && letter) fileName = `Reminder_${safe(req.ledger)}.pdf`;
     } else {
       text = req.message || fill(t.ledger, { ...base, party: req.ledger, balance: `${inr(Math.abs(st.closing))} ${st.closing < 0 ? 'Dr' : 'Cr'}`, amount: inr(due), payment: paymentText(payment), period });
       buffer = await pdf.ledgerPdf(st, payment, due);
     }
-    return { buffer, fileName: `Statement_${safe(req.ledger)}.pdf`, docRef: req.ledger, party: st.ledger, partyName: req.ledger, text,
+    return { buffer, fileName: fileName || `Statement_${safe(req.ledger)}.pdf`, docRef: req.ledger, party: st.ledger, partyName: req.ledger, text,
       title: docType === 'reminder' ? `Payment reminder – ${req.ledger}` : `Statement – ${req.ledger}`, amount: due };
   }
 

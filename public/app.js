@@ -368,28 +368,46 @@ async function tabVouchers(params) {
 
 async function tabOutstanding() {
   $('#pane').innerHTML = `<div class="grid g3" id="osum">${Array(3).fill(`<div class="card">${loading(2)}</div>`).join('')}</div>
+    <div class="card" style="margin-top:16px"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><h3 class="grow" style="margin:0">Ageing <span class="mut" style="font-weight:400;font-size:13px">by days overdue (due date = bill date + credit period in Tally)</span></h3><a href="#automation" class="mut" style="font-size:13px">Change slabs</a></div><div class="age-strip" id="oage">${loading(1)}</div></div>
     <div class="card p0" style="margin-top:16px"><div style="padding:14px 18px;display:flex;gap:10px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--bd)">
-      <input id="oq" placeholder="Search party…" style="max-width:260px"><div class="seg" id="oflt"><button data-k="all" class="on">All</button><button data-k="overdue">Overdue</button><button data-k="30">30+ days</button><button data-k="nophone">No number</button></div>
+      <input id="oq" placeholder="Search party…" style="max-width:240px"><div class="seg" id="oflt"></div>
       <div class="grow"></div><a href="#automation" class="mut" style="font-size:13px">${ic('zap')} Automate reminders</a></div><div id="olist" style="padding:18px">${loading()}</div></div><div id="obulk"></div>`;
-  let data = []; let flt = 'all';
+  let data = []; let flt = 'all'; let lab = ['Not due', '1-15 days', '16-30 days', '31-60 days', 'Over 60 days'];
+  const filters = () => [['all', 'All'], ['overdue', 'Overdue'], ...lab.map((l, i) => [`s${i}`, l]).slice(1), ['nophone', 'No number']];
+  const match = (o) => flt === 'all' || (flt === 'overdue' && o.maxOverdue > 0) || (flt === 'nophone' && !o.phone) || (flt[0] === 's' && (o.ageing?.[Number(flt.slice(1))] || 0) > 0);
+  const setFlt = (k) => { flt = k; $$('#oflt button').forEach((x) => x.classList.toggle('on', x.dataset.k === k)); $$('#oage [data-age]').forEach((x) => x.classList.toggle('on', `s${x.dataset.age}` === k)); draw(); };
   const load = async () => {
-    try { data = await api('/tally/outstanding'); } catch (e) { $('#olist').innerHTML = empty('alert', 'Could not load outstanding from Tally', esc(e.message)); $('#osum').innerHTML = ''; return; }
-    const total = data.reduce((s, o) => s + o.amount, 0), overdue = data.filter((o) => o.maxOverdue > 0), od30 = data.filter((o) => o.maxOverdue > 30);
-    $('#osum').innerHTML = [['rupee', 'Total receivable', inr0(total), `${data.length} parties`], ['clock', 'Overdue', inr0(overdue.reduce((s, o) => s + o.amount, 0)), `${overdue.length} parties`], ['alert', 'Overdue 30+ days', inr0(od30.reduce((s, o) => s + o.amount, 0)), `${od30.length} parties`]]
+    try { const [list, ag] = await Promise.all([api('/tally/outstanding'), api('/ageing')]); data = list; lab = ag.labels; } catch (e) { $('#olist').innerHTML = empty('alert', 'Could not load outstanding from Tally', esc(e.message)); $('#osum').innerHTML = ''; $('#oage').innerHTML = ''; return; }
+    $('#oflt').innerHTML = filters().map(([k, l]) => `<button data-k="${k}" class="${k === flt ? 'on' : ''}">${esc(l)}</button>`).join('');
+    $$('#oflt button').forEach((b) => (b.onclick = () => setFlt(b.dataset.k)));
+    const last = lab.length - 1;
+    const due = (o) => (o.ageing || []).slice(1).reduce((a, b) => a + b, 0);
+    const total = data.reduce((s, o) => s + o.amount, 0), overdue = data.filter((o) => o.maxOverdue > 0), oldest = data.filter((o) => (o.ageing?.[last] || 0) > 0);
+    $('#osum').innerHTML = [['rupee', 'Total receivable', inr0(total), `${data.length} parties`], ['clock', 'Overdue bills', inr0(overdue.reduce((s, o) => s + due(o), 0)), `${overdue.length} parties`], ['alert', `Overdue ${lab[last].toLowerCase()}`, inr0(oldest.reduce((s, o) => s + o.ageing[last], 0)), `${oldest.length} parties`]]
       .map(([i, l, v, s], n) => `<div class="card kpi"><div class="ic" style="${n === 2 ? 'background:var(--red-l);color:var(--red)' : n === 1 ? 'background:var(--amber-l);color:#b7791f' : ''}">${ic(i)}</div><div><span>${l}</span><b>${v}</b><span>${s}</span></div></div>`).join('');
+    // one box per slab with amount and parties; a click shows only those parties
+    const tot = lab.map((_, i) => data.reduce((s, o) => s + (o.ageing?.[i] || 0), 0)); const cnt = lab.map((_, i) => data.filter((o) => (o.ageing?.[i] || 0) > 0).length);
+    const nbList = data.filter((o) => !o.bills.length); const nb = nbList.reduce((s, o) => s + o.amount, 0);
+    const tone = (i) => (i === 0 ? 'ok' : i === last ? 'bad' : last > 2 && i === last - 1 ? 'warn' : '');
+    $('#oage').innerHTML = lab.map((l, i) => `<button class="age-box ${tone(i)} ${flt === 's' + i ? 'on' : ''}" data-age="${i}" title="Show parties with bills in this slab"><span>${esc(l)}</span><b>${inr0(tot[i])}</b><span>${cnt[i]} part${cnt[i] === 1 ? 'y' : 'ies'}</span></button>`).join('')
+      + (nb > 0 ? `<div class="age-box" title="Ledgers not maintained bill-wise in Tally: their age is not known"><span>Not bill-wise</span><b>${inr0(nb)}</b><span>${nbList.length} part${nbList.length === 1 ? 'y' : 'ies'}</span></div>` : '');
+    $$('#oage [data-age]').forEach((b) => (b.onclick = () => setFlt(flt === 's' + b.dataset.age ? 'all' : 's' + b.dataset.age)));
     draw();
   };
-  const age = (d) => !d ? '<span class="pill">—</span>' : d > 60 ? `<span class="pill bad">${d} days</span>` : d > 30 ? `<span class="pill warn">${d} days</span>` : `<span class="pill blue">${d} days</span>`;
+  const cell = (o, i) => {
+    const v = o.ageing?.[i] || 0; if (!v) return '<td class="amt mut">—</td>';
+    const last = lab.length - 1; const c = i === last ? 'color:var(--red);font-weight:600' : last > 2 && i === last - 1 ? 'color:#b7791f;font-weight:600' : '';
+    return `<td class="amt" style="${c}">${inr0(v)}</td>`;
+  };
   const draw = () => {
     const q = $('#oq').value.toLowerCase();
-    const list = data.filter((o) => (!q || o.party.toLowerCase().includes(q)) && (flt === 'all' || (flt === 'overdue' && o.maxOverdue > 0) || (flt === '30' && o.maxOverdue > 30) || (flt === 'nophone' && !o.phone)));
-    if (!list.length) { $('#olist').innerHTML = empty('check', data.length ? 'No parties match' : 'No outstanding receivables 🎉', ''); bulkBar($('#obulk'), 0); return; }
+    const list = data.filter((o) => (!q || o.party.toLowerCase().includes(q)) && match(o));
+    if (!list.length) { $('#olist').style.padding = '18px'; $('#olist').innerHTML = empty('check', data.length ? 'No parties match' : 'No outstanding receivables 🎉', ''); bulkBar($('#obulk'), 0); return; }
     $('#olist').style.padding = '0';
-    $('#olist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Party</th><th>WhatsApp no.</th><th>Pending bills</th><th>Oldest overdue</th><th class="right">Outstanding</th><th>Last reminder</th><th></th></tr></thead><tbody>
-      ${list.map((o) => `<tr><td><input type="checkbox" data-sel="${esc(o.party)}"></td><td><div style="display:flex;gap:10px;align-items:center">${avatar(o.party, 30)}<b>${esc(o.party)}</b></div></td>
+    $('#olist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Party</th><th>WhatsApp no.</th>${lab.map((l) => `<th class="right nowrap">${esc(l)}</th>`).join('')}<th class="right">Outstanding</th><th>Last reminder</th><th></th></tr></thead><tbody>
+      ${list.map((o) => `<tr><td><input type="checkbox" data-sel="${esc(o.party)}"></td><td><div style="display:flex;gap:10px;align-items:center">${avatar(o.party, 30)}<div><b>${esc(o.party)}</b><div class="mut" style="font-size:11.5px" title="${esc(o.bills.map((b) => `${b.ref}: ${inr(b.amount)}${b.overdueDays ? ` (${b.overdueDays} days overdue)` : ' (not due)'}`).join('\n'))}">${o.bills.length ? `${o.bills.length} bill${o.bills.length > 1 ? 's' : ''}${o.maxOverdue ? ` · oldest ${o.maxOverdue} days overdue` : ' · not due'}` : 'not bill-wise'}</div></div></div></td>
         <td>${o.phone ? '+' + esc(o.phone) : `<button class="ghost sm" data-ph="${esc(o.party)}" style="color:var(--brand-d)">${ic('plus')} Add number</button>`}</td>
-        <td>${o.bills.length ? `<span title="${esc(o.bills.map((b) => `${b.ref}: ${inr(b.amount)}`).join('\n'))}">${o.bills.length} bill${o.bills.length > 1 ? 's' : ''}</span>` : '<span class="mut">—</span>'}</td>
-        <td>${age(o.maxOverdue)}</td><td class="amt">${inr(o.amount)}</td><td>${o.lastReminder ? `${statusPill(o.lastReminder.status)}<div class="mut" style="font-size:11px">${ago(o.lastReminder.at)}</div>` : '<span class="mut">Never</span>'}</td>
+        ${lab.map((_, i) => cell(o, i)).join('')}<td class="amt"><b>${inr(o.amount)}</b></td><td>${o.lastReminder ? `${statusPill(o.lastReminder.status)}<div class="mut" style="font-size:11px">${ago(o.lastReminder.at)}</div>` : '<span class="mut">Never</span>'}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${esc(o.party)}" title="Open chat">${ic('inbox')}</button> <button class="sec sm" data-st="${esc(o.party)}" title="Send statement">${ic('book')}</button> <button class="sm" data-rem="${esc(o.party)}">${ic('send')} Remind</button></td></tr>`).join('')}
       </tbody></table></div>`;
     $$('[data-rem]').forEach((b) => (b.onclick = () => openSend({ docType: 'reminder', ledger: b.dataset.rem }, load)));
@@ -399,7 +417,6 @@ async function tabOutstanding() {
     selectable($('#olist'), (sel) => bulkBar($('#obulk'), sel.length, `Send ${sel.length} payment reminder${sel.length > 1 ? 's' : ''}`, () => bulkSend(sel.map((p) => ({ label: p, req: { docType: 'reminder', ledger: p } })), load)));
   };
   $('#oq').oninput = draw;
-  $$('#oflt button').forEach((b) => (b.onclick = () => { $$('#oflt button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); flt = b.dataset.k; draw(); }));
   load();
 }
 
@@ -474,7 +491,7 @@ async function openSend(req, onDone) {
         <label class="f">Message</label><textarea id="sm" rows="10">${esc(d.text)}</textarea>
         <div class="hint">Formatting: *bold*  _italic_  ~strike~</div>
         ${hasPay ? `<label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="spay" checked> Include payment link & UPI QR</label>` : ''}
-        ${isRem ? `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="satt" ${appSettings.automation?.reminderAttachStatement !== false ? 'checked' : ''}> Attach ledger statement PDF</label>` : ''}
+        ${isRem ? `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="satt" ${appSettings.automation?.reminderAttachStatement !== false ? 'checked' : ''}> Attach ${appSettings.automation?.reminderPdf === 'statement' ? 'ledger statement' : 'reminder letter'} PDF</label>` : ''}
       </div><div><label class="f" style="margin-top:0">Preview</label><div class="wa-prev" id="wprev"></div></div></div>`;
     $('.modal', m.el).insertAdjacentHTML('beforeend', `<div class="modal-f"><span class="grow"></span><button class="sec" data-c>Cancel</button><button id="sgo">${ic('send')} Send</button></div>`);
     const attach = () => !isRem || $('#satt')?.checked;
@@ -690,7 +707,11 @@ async function pageAutomation() {
     <div class="row" id="aRemOpts" style="${a.reminders ? '' : 'opacity:.5'}"><div class="f1"><label class="f">Send at</label><select id="aHour">${Array.from({ length: 14 }, (_, i) => i + 8).map((h) => `<option value="${h}" ${h === Number(a.reminderHour) ? 'selected' : ''}>${h > 12 ? h - 12 : h}:00 ${h >= 12 ? 'PM' : 'AM'}</option>`).join('')}</select></div>
       <div class="f1"><label class="f">Repeat every</label><select id="aEvery">${[3, 5, 7, 10, 15, 30].map((n) => `<option value="${n}" ${n === Number(a.reminderEveryDays) ? 'selected' : ''}>${n} days</option>`).join('')}</select></div>
       <div class="f1"><label class="f">Minimum outstanding (₹)</label><input type="number" id="aMin" value="${a.reminderMinAmount}"></div>
-      <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="aAtt" ${a.reminderAttachStatement ? 'checked' : ''}> Attach statement PDF</label></div>
+      <div class="f1"><label class="f">Only bills overdue more than</label><select id="aOver">${[...new Set([0, Number(a.reminderMinOverdue) || 0, ...(a.ageingSlabs || [15, 30, 60])])].sort((x, y) => x - y).map((n) => `<option value="${n}" ${n === (Number(a.reminderMinOverdue) || 0) ? 'selected' : ''}>${n ? n + ' days' : 'Any overdue bill'}</option>`).join('')}</select></div></div>
+    <div class="row"><div class="f1" style="max-width:240px"><label class="f">Ageing slabs (days overdue)</label><input id="aSlabs" value="${esc((a.ageingSlabs || [15, 30, 60]).join(', '))}" placeholder="15, 30, 60"></div>
+      <div class="f1" style="max-width:260px"><label class="f">PDF with the reminder</label><select id="aRPdf"><option value="letter" ${a.reminderPdf !== 'statement' ? 'selected' : ''}>Reminder letter (bills, due dates, days overdue)</option><option value="statement" ${a.reminderPdf === 'statement' ? 'selected' : ''}>Ledger statement</option></select></div>
+      <label style="display:flex;gap:8px;align-items:center;margin-bottom:10px"><input type="checkbox" id="aAtt" ${a.reminderAttachStatement ? 'checked' : ''}> Attach the PDF</label></div>
+    <div class="hint">Slabs: 1 to 3 day limits, e.g. <b>15, 30, 60</b> gives Not due · 1-15 · 16-30 · 31-60 · Over 60 days. Used on Outstanding &amp; Reminders, in Tally (F4 Receivables) and in the reminder letter.</div>
     <div class="hint">Last run: ${st.lastReminderRun ? ago(st.lastReminderRun) + ' · ' + esc(st.lastReminderResult) : 'not yet'}</div></div></div></div>
   <div class="card"><div class="auto-card"><div class="ic">${ic('send')}</div><div class="grow"><div style="display:flex;align-items:center;gap:10px"><h3 class="grow" style="margin:0">Send the day's vouchers at a fixed time</h3>${sw('aDay', a.dailySend)}</div>
     <p class="mut" style="margin:4px 0 0">Create invoices in Tally all day. At the time you choose, every voucher of the day that was not sent yet goes to its party on WhatsApp, with PDF. Also in Tally: Gateway &gt; WhatsApp &gt; F9.</p>
@@ -723,6 +744,7 @@ async function pageAutomation() {
   $('#aSave').onclick = async () => {
     const body = { autoSend: $('#aSend').checked, autoSendTypes: $$('.aType').filter((x) => x.checked).map((x) => x.value), pollMinutes: Number($('#aPoll').value), includePayment: $('#aPay').checked,
       receiptThanks: $('#aThanks').checked, reminders: $('#aRem').checked, reminderHour: Number($('#aHour').value), reminderEveryDays: Number($('#aEvery').value), reminderMinAmount: Number($('#aMin').value), reminderAttachStatement: $('#aAtt').checked,
+      reminderMinOverdue: Number($('#aOver').value) || 0, ageingSlabs: $('#aSlabs').value.trim() || '15, 30, 60', reminderPdf: $('#aRPdf').value,
       dailySend: $('#aDay').checked, dailySendTime: $('#aDayTime').value || '17:00', dailySendTypes: $$('.aDType').filter((x) => x.checked).map((x) => x.value),
       ownerSummary: $('#aOwn').checked, ownerSummaryTime: $('#aOwnTime').value || '20:00', ownerPhones: $('#aOwnPh').value.trim(),
       monthlyStatements: $('#aMon').checked, monthlyDay: Number($('#aMonDay').value), monthlyMinAmount: Math.max(0, Number($('#aMonMin').value) || 0) };
@@ -878,9 +900,9 @@ async function pageTeam() {
 const TPL = { invoice: ['Sales invoice', 'Sent with Sales vouchers'], salesOrder: ['Sales order', 'Order confirmation to customers'], purchaseOrder: ['Purchase order', 'Sent to suppliers'],
   receipt: ['Payment received', 'Thank-you on Receipt vouchers'], voucher: ['Other vouchers', 'Credit/Debit notes, Purchase, etc.'], ledger: ['Ledger statement', 'Account statement'], reminder: ['Payment reminder', 'Outstanding reminder'], report: ['Reports', 'Balance Sheet / P&L'] };
 const TPL_VARS = { invoice: ['party', 'type', 'number', 'date', 'amount', 'payment', 'business'], salesOrder: ['party', 'number', 'date', 'amount', 'payment', 'business'], purchaseOrder: ['party', 'number', 'date', 'amount', 'business'],
-  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'payment', 'business'], report: ['report', 'period', 'business'] };
+  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'ageing', 'payment', 'business'], report: ['report', 'period', 'business'] };
 const SAMPLE = { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr', period: ' for 01 Apr 2026 to 03 Dec 2026', report: 'Balance Sheet',
-  bills: 'Pending bills:\n• INV-087 (10 Oct 2026) – ₹15,000.00 – *24 days overdue*', payment: '💳 Pay online: https://rzp.io/l/demo\n📱 UPI: *yourname@upi* (or scan the QR code in the PDF)' };
+  bills: 'Pending bills:\n• INV-087 (10 Oct 2026, due 09 Nov 2026) – ₹15,000.00 – *26 days overdue*', ageing: '16-30 days overdue: ₹15,000', payment: '💳 Pay online: https://rzp.io/l/demo\n📱 UPI: *yourname@upi* (or scan the QR code in the PDF)' };
 const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m)).replace(/\n{3,}/g, '\n\n').trim();
 
 async function pageSettings(params) {

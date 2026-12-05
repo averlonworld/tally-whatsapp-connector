@@ -209,6 +209,13 @@
     Type : String
 [Variable: vWACCOk]
     Type : Logical
+[Variable: vWACCSlabs]
+    Type : String
+[Variable: vWACCLetter]
+    Type : Logical
+;; F7: remind parties with bills overdue more than this many days (0 = every overdue bill)
+[Variable: vWACRemOver]
+    Type : String
 
 [System: Variable]
     vWACAskSales : Yes
@@ -244,6 +251,9 @@
     vWACCGst     : ""
     vWACCUpi     : ""
     vWACCOk      : No
+    vWACCSlabs   : ""
+    vWACCLetter  : Yes
+    vWACRemOver  : "0"
     vWACConfirm  : Yes
     vWACShowDone : Yes
     vWACPay      : Yes
@@ -291,14 +301,14 @@
     Data Source     : HTTP XML : @@WACBase + "/sent?t=1" + @@WACKey + @@WACNow
     XML Object Path : ROW : 1 : ENVELOPE
 
-;; Native Tally data (read directly by Tally - fast, no connector needed)
-[Collection: WAC Receivables]
-    Type       : Ledger
-    Child Of   : $$GroupSundryDebtors
-    Belongs To : Yes
-    Fetch      : Name, LedgerMobile, ClosingBalance
-    Filter     : WACIsDr
-    Sort       : Default : $ClosingBalance
+;; F4 Receivables: parties with outstanding by ageing slab (rows), and labels / totals / note (head)
+[Collection: WACAgeingColl]
+    Data Source     : HTTP XML : @@WACBase + "/receivables?t=1" + @@WACKey + @@WACNow
+    XML Object Path : ROW : 1 : ENVELOPE
+
+[Collection: WACAgeingHead]
+    Data Source     : HTTP XML : @@WACBase + "/receivables?head=1" + @@WACKey + @@WACNow
+    XML Object Path : RESULT : 1 : ENVELOPE
 
 [Collection: WAC Party Coll]
     Title  : "Parties with Mobile No."
@@ -850,7 +860,7 @@
     Local : Field : WAC Info Field : Set As : "Ledger Vouchers - Ctrl+Alt+S statement.  Ledger master - Alt+W statement.  Both - Ctrl+Alt+W payment reminder."
 [Line: WAC HL Help3]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Receivables (F4) - remind parties one by one, or all overdue at once (F7)."
+    Local : Field : WAC Info Field : Set As : "Receivables & ageing (F4) - outstanding by days overdue; remind one party (Alt+W) or by days overdue (F7)."
 [Line: WAC HL Help4]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : "Numbers come from the ledger Mobile No. - Alt+U lists parties without one.   F12 = Configure,  Alt+H = all shortcuts."
@@ -888,7 +898,7 @@
     Action : Modify Variables : WAC Msg Form
 [Button: WAC B RemindAll]
     Key    : F7
-    Title  : "Remind All Overdue"
+    Title  : "Remind Overdue"
     Action : Call : WACRemindAll
 [Button: WAC B Today]
     Key    : F9
@@ -969,6 +979,8 @@
     80 :   SET : vWACCBiz     : $BIZNAME
     82 :   SET : vWACCGst     : $GSTIN
     84 :   SET : vWACCUpi     : $UPI
+    86 :   SET : vWACCSlabs   : $SLABS
+    88 :   SET : vWACCLetter  : $REMLETTER = "Yes"
     90 : END WALK
 
 [Part: WAC Cfg Main]
@@ -981,7 +993,7 @@
     Border : Thin Right
 
 [Part: WAC Cfg Right]
-    Lines : WAC SHA, WAC SNA, WAC CA1, WAC CA2, WAC CA3, WAC CA4, WAC CA5, WAC CA6, WAC CA7, WAC CA8, WAC CA9, WAC SHB, WAC CB1, WAC CB2, WAC CB3, WAC SH3, WAC S8, WAC S9, WAC S10
+    Lines : WAC SHA, WAC SNA, WAC CA1, WAC CA2, WAC CA3, WAC CA4, WAC CA5, WAC CA5S, WAC CA5L, WAC CA6, WAC CA7, WAC CA8, WAC CA9, WAC SHB, WAC CB1, WAC CB2, WAC CB3, WAC SH3, WAC S8, WAC S9, WAC S10
     Width : 47% Page
 
 [Part: WAC Cfg Foot]
@@ -1089,6 +1101,14 @@
     Fields    : WAC CPrompt, WAC CF RemM
     Invisible : NOT ##vWACCOk
     Local     : Field : WAC CPrompt : Info : "   Only when outstanding is at least (Rs.)"
+[Line: WAC CA5S]
+    Fields    : WAC CPrompt, WAC CF Slabs
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Ageing slabs, days overdue (e.g. 15,30,60)"
+[Line: WAC CA5L]
+    Fields    : WAC CPrompt, WAC CF Letter
+    Invisible : NOT ##vWACCOk
+    Local     : Field : WAC CPrompt : Info : "Reminder PDF as letter (No = statement)"
 [Line: WAC CA6]
     Fields    : WAC CPrompt, WAC CF Monthly
     Invisible : NOT ##vWACCOk
@@ -1264,6 +1284,15 @@
     Set As   : ##vWACCRemM
     Modifies : vWACCRemM
     Width    : 10% Page
+[Field: WAC CF Slabs]
+    Use      : Name Field
+    Set As   : ##vWACCSlabs
+    Modifies : vWACCSlabs
+    Width    : 10% Page
+[Field: WAC CF Letter]
+    Use      : Logical Field
+    Set As   : ##vWACCLetter
+    Modifies : vWACCLetter
 [Field: WAC CF Monthly]
     Use      : Logical Field
     Set As   : ##vWACCMonthly
@@ -1308,7 +1337,7 @@
     00 : SET : vF : $$WACCall:("invoice-format?set=" + (if ##vWACTallyFmt then "Tally" else "Connector"))
     02 : SET : vC : ""
     03 : IF : ##vWACCOk
-    04 :   SET : vC : $$WACCall:("config?set=1&autosend=" + (if ##vWACCAuto then "Yes" else "No") + "&dailysend=" + (if ##vWACCDaily then "Yes" else "No") + "&dailytime=" + ($$WACEnc:##vWACCDailyT) + "&reminders=" + (if ##vWACCRem then "Yes" else "No") + "&remdays=" + ($$WACEnc:##vWACCRemD) + "&remmin=" + ($$WACEnc:##vWACCRemM) + "&summary=" + (if ##vWACCSum then "Yes" else "No") + "&sumtime=" + ($$WACEnc:##vWACCSumT) + "&owners=" + ($$WACEnc:##vWACCOwners) + "&monthly=" + (if ##vWACCMonthly then "Yes" else "No") + "&bizname=" + ($$WACEnc:##vWACCBiz) + "&gstin=" + ($$WACEnc:##vWACCGst) + "&upi=" + ($$WACEnc:##vWACCUpi))
+    04 :   SET : vC : $$WACCall:("config?set=1&autosend=" + (if ##vWACCAuto then "Yes" else "No") + "&dailysend=" + (if ##vWACCDaily then "Yes" else "No") + "&dailytime=" + ($$WACEnc:##vWACCDailyT) + "&reminders=" + (if ##vWACCRem then "Yes" else "No") + "&remdays=" + ($$WACEnc:##vWACCRemD) + "&remmin=" + ($$WACEnc:##vWACCRemM) + "&summary=" + (if ##vWACCSum then "Yes" else "No") + "&sumtime=" + ($$WACEnc:##vWACCSumT) + "&owners=" + ($$WACEnc:##vWACCOwners) + "&monthly=" + (if ##vWACCMonthly then "Yes" else "No") + "&bizname=" + ($$WACEnc:##vWACCBiz) + "&gstin=" + ($$WACEnc:##vWACCGst) + "&upi=" + ($$WACEnc:##vWACCUpi) + "&slabs=" + ($$WACEnc:##vWACCSlabs) + "&remletter=" + (if ##vWACCLetter then "Yes" else "No"))
     05 :   IF : NOT (##vWACStatus = "OK")
     06 :     MSG BOX : "WhatsApp Configuration - please check" : ##vC
     07 :     SET : vC : "Automatic sending and business details were NOT saved."
@@ -1366,7 +1395,7 @@
 [Line: WAC H06]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "F4"
-    Local  : Field : WAC HText : Set As : "Receivables: Alt+W reminder, Alt+S statement for the selected party; F7 remind all overdue"
+    Local  : Field : WAC HText : Set As : "Receivables & ageing (F4): Alt+W reminder, Alt+S statement for the selected party; F7 remind by days overdue"
 [Line: WAC H07]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+U"
@@ -1428,23 +1457,24 @@
     Skip  : Yes
     Width : 66% Page
 
+;; F7 asks for the days overdue (by ageing slab), then the connector reminds those parties in the background
 [Function: WACRemindAll]
+    00 : MODIFY VARIABLES : WAC RemOver Form
+
+[Function: WACDoRemindAll]
     Variable : vR : String
-    ;; $$QueryBox shows nothing when called from a function: use the QUERY BOX action and $$LastResult
-    00 : QUERY BOX : "Send payment reminders now to all parties with overdue bills (as per your reminder rules)?" : Yes : No
-    05 : IF : NOT $$LastResult
-    08 :   RETURN
-    09 : END IF
-    10 : SET : vR : $$WACCall:"remind-all?t=1"
+    10 : SET : vR : $$WACCall:("remind-all?over=" + ($$WACEnc:##vWACRemOver))
     20 : MSG BOX : "Payment reminders" : ##vR
 
-;; ---------------------------------------------------------------- Receivables (native Tally data)
+;; ---------------------------------------------------------------- Receivables with ageing slabs
+;; Figures come from the connector (pending bills by days overdue, the same as the dashboard and the reminders).
+;; The connector answers from its copy and refreshes it in the background: reopen F4 for the latest figures.
 [Report: WAC Receivables Rpt]
     Form  : WAC Receivables Rpt
-    Title : "WhatsApp - Receivables & Reminders"
+    Title : "WhatsApp - Receivables & Ageing"
 
 [Form: WAC Receivables Rpt]
-    Parts   : WAC RC Head, WAC RC Body
+    Parts   : WAC RC Head, WAC RC Body, WAC RC Foot
     Width   : 100% Page
     Height  : 100% Page
     Buttons : WAC RC Remind, WAC RC Statement, WAC B RemindAll
@@ -1454,57 +1484,131 @@
 
 [Line: WAC RC Hint]
     Field : WAC Info Field
-    Local : Field : WAC Info Field : Set As : "Select a party: Alt+W = payment reminder, Alt+S = statement.  F7 = remind all overdue (bill-wise rules)."
+    Local : Field : WAC Info Field : Set As : $$CollectionField:$MESSAGE:1:WACAgeingHead
+    Local : Field : WAC Info Field : Width  : 98% Page
 
 [Line: WAC RC Title]
     Use    : WAC RC Row
     Border : Thin Top Bottom
     Local  : Field : WAC RC Party  : Set As : "Party"
     Local  : Field : WAC RC Mobile : Set As : "Mobile No. (WhatsApp)"
+    Local  : Field : WAC RC S0     : Set As : $$CollectionField:$S0:1:WACAgeingHead
+    Local  : Field : WAC RC S1     : Set As : $$CollectionField:$S1:1:WACAgeingHead
+    Local  : Field : WAC RC S2     : Set As : $$CollectionField:$S2:1:WACAgeingHead
+    Local  : Field : WAC RC S3     : Set As : $$CollectionField:$S3:1:WACAgeingHead
+    Local  : Field : WAC RC S4     : Set As : $$CollectionField:$S4:1:WACAgeingHead
     Local  : Field : WAC RC Amount : Set As : "Outstanding"
     Local  : Field : Default       : Style  : Normal Bold
 
 [Part: WAC RC Body]
     Line   : WAC RC Row
-    Repeat : WAC RC Row : WAC Receivables
+    Repeat : WAC RC Row : WACAgeingColl
     Scroll : Vertical
 
+[Part: WAC RC Foot]
+    Line : WAC RC Total
+
+[Line: WAC RC Total]
+    Use    : WAC RC Row
+    Border : Thin Top Bottom
+    Local  : Field : WAC RC Party  : Set As : $$CollectionField:$TPARTY:1:WACAgeingHead
+    Local  : Field : WAC RC Mobile : Set As : ""
+    Local  : Field : WAC RC S0     : Set As : $$CollectionField:$T0:1:WACAgeingHead
+    Local  : Field : WAC RC S1     : Set As : $$CollectionField:$T1:1:WACAgeingHead
+    Local  : Field : WAC RC S2     : Set As : $$CollectionField:$T2:1:WACAgeingHead
+    Local  : Field : WAC RC S3     : Set As : $$CollectionField:$T3:1:WACAgeingHead
+    Local  : Field : WAC RC S4     : Set As : $$CollectionField:$T4:1:WACAgeingHead
+    Local  : Field : WAC RC Amount : Set As : $$CollectionField:$TTOTAL:1:WACAgeingHead
+    Local  : Field : Default       : Style  : Normal Bold
+
 [Line: WAC RC Row]
-    Fields : WAC RC Party, WAC RC Mobile, WAC RC Amount
+    Fields : WAC RC Party, WAC RC Mobile, WAC RC S0, WAC RC S1, WAC RC S2, WAC RC S3, WAC RC S4, WAC RC Amount
     Key    : WAC RC Remind Key, WAC RC Stmt Key
 
-;; Keys on the row run in the highlighted party's context ($Name = that ledger).
+;; Keys on the row run in the highlighted party's context ($PARTY = that ledger).
 ;; The form buttons below only show the keys in the button bar.
 [Key: WAC RC Remind Key]
     Key    : Alt + W
-    Action : Call : WACSendLedger : $Name : "reminder"
+    Action : Call : WACSendLedger : $PARTY : "reminder"
 [Key: WAC RC Stmt Key]
     Key    : Alt + S
-    Action : Call : WACSendLedger : $Name : "ledger"
+    Action : Call : WACSendLedger : $PARTY : "ledger"
 
 [Field: WAC RC Party]
     Use    : Name Field
-    Set As : $Name
-    Width  : 45% Page
+    Set As : $PARTY
+    Width  : 24% Page
 [Field: WAC RC Mobile]
     Use    : Name Field
-    Set As : if $$IsEmpty:$LedgerMobile then "(no mobile no.)" else $LedgerMobile
-    Width  : 25% Page
+    Set As : $MOBILE
+    Width  : 13% Page
+[Field: WAC RC S0]
+    Use    : Name Field
+    Set As : $S0
+    Align  : Right
+    Width  : 10% Page
+[Field: WAC RC S1]
+    Use    : WAC RC S0
+    Set As : $S1
+[Field: WAC RC S2]
+    Use    : WAC RC S0
+    Set As : $S2
+[Field: WAC RC S3]
+    Use    : WAC RC S0
+    Set As : $S3
+[Field: WAC RC S4]
+    Use    : WAC RC S0
+    Set As : $S4
 [Field: WAC RC Amount]
     Use    : Name Field
-    Set As : $$String:$ClosingBalance
+    Set As : $TOTAL
     Align  : Right
-    Width  : 25% Page
+    Width  : 11% Page
 
 [Button: WAC RC Remind]
     Key    : Alt + W
     Title  : "Send Reminder"
-    Action : Call : WACSendLedger : $Name : "reminder"
+    Action : Call : WACSendLedger : $PARTY : "reminder"
 
 [Button: WAC RC Statement]
     Key    : Alt + S
     Title  : "Send Statement"
-    Action : Call : WACSendLedger : $Name : "ledger"
+    Action : Call : WACSendLedger : $PARTY : "ledger"
+
+;; ---------------------------------------------------------------- F7: remind by days overdue
+[Report: WAC RemOver Form]
+    Form  : WAC RemOver Form
+    Title : "Send Payment Reminders"
+
+[Form: WAC RemOver Form]
+    Part  : WAC RF Part
+    Width : 75% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACDoRemindAll
+
+[Part: WAC RF Part]
+    Lines : WAC RF1, WAC RF2, WAC RF3, WAC RF4
+
+[Line: WAC RF1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Each party gets one reminder with only their own pending bills, due dates and days overdue."
+[Line: WAC RF2]
+    Fields    : WAC Prompt, WAC RF Days
+    Space Top : 0.5
+    Local     : Field : WAC Prompt : Info : "Remind parties with bills overdue more than (days)"
+[Line: WAC RF3]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "0 = every overdue bill.  Your ageing slabs: " + ($$CollectionField:$SLABTEXT:1:WACAgeingHead) + "  (change in F12)."
+[Line: WAC RF4]
+    Field     : WAC Info Field
+    Space Top : 0.5
+    Local     : Field : WAC Info Field : Set As : "Your reminder rules still apply (minimum amount, not reminded in the last few days). Ctrl+A = send, Esc = cancel."
+
+[Field: WAC RF Days]
+    Use      : Name Field
+    Set As   : ##vWACRemOver
+    Modifies : vWACRemOver
+    Width    : 8% Page
 
 ;; ---------------------------------------------------------------- Parties without Mobile No.
 [Report: WAC NoMobile Rpt]

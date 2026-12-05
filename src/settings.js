@@ -30,6 +30,9 @@ const DEFAULTS = {
     autoSend: false, autoSendTypes: ['Sales'], pollMinutes: 5, includePayment: true,
     receiptThanks: true,
     reminders: false, reminderHour: 10, reminderEveryDays: 7, reminderMinAmount: 1000, reminderAttachStatement: true,
+    // ageing slabs in days overdue (15,30,60 -> Not due, 1-15, 16-30, 31-60, Over 60); remind only bills overdue more than N days;
+    // PDF with reminders: 'letter' (formal reminder letter with pending bills) or 'statement' (ledger statement)
+    ageingSlabs: [15, 30, 60], reminderMinOverdue: 0, reminderPdf: 'letter',
     // send the whole day's vouchers (not sent yet) to their parties at a fixed time
     dailySend: false, dailySendTime: '17:00', dailySendTypes: ['Sales'],
     // owner's daily business summary on WhatsApp (sales, receipts, outstanding)

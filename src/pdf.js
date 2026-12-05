@@ -323,6 +323,52 @@ function ledgerPdf(st, payment, due) {
   });
 }
 
+/** Formal payment reminder letter: pending bills with bill date, due date and days overdue, ageing by slab, QR */
+function reminderLetterPdf(st, bills, payment, due) {
+  const d = design(); const b = biz(); const acc = okHex(d.accent);
+  const ageing = require('./ageing'); const s = ageing.slabs(); const lab = ageing.labels(s);
+  const p = st.ledger || {};
+  const overdue = bills.filter((x) => x.overdueDays > 0);
+  const overdueAmt = overdue.reduce((t, x) => t + x.amount, 0);
+  return toBuffer((doc) => {
+    header(doc, 'PAYMENT REMINDER', `Date: ${td(new Date())}`, d);
+    doc.font('Helvetica').fontSize(10).fillColor('#111').text('To,', L);
+    doc.font('Helvetica-Bold').text(p.name || '', L);
+    doc.font('Helvetica').fontSize(9).fillColor('#444');
+    if (p.address) doc.text(p.address, L, doc.y, { width: 300 });
+    if (p.gstin) doc.text(`GSTIN: ${p.gstin}`, L);
+    doc.fillColor('#111').moveDown(0.8).font('Helvetica-Bold').fontSize(10)
+      .text(`Subject: Payment of outstanding amount ${inr(due)}`, L);
+    doc.moveDown(0.6).font('Helvetica').fontSize(10).text('Dear Sir / Madam,', L).moveDown(0.4)
+      .text(overdue.length
+        ? `As per our records, the following bill${bills.length > 1 ? 's are' : ' is'} pending on your account. ${overdue.length} bill${overdue.length > 1 ? 's are' : ' is'} past the due date, totalling ${inr(overdueAmt)}. We request you to kindly arrange the payment at the earliest.`
+        : `As per our records, ${inr(due)} is outstanding on your account. We request you to kindly arrange the payment on or before the due date.`, L, doc.y, { width: W, align: 'justify' });
+    doc.moveDown(0.8);
+    if (bills.length) {
+      table(doc, [{ label: 'Bill No.', width: 105 }, { label: 'Bill Date', width: 80 }, { label: 'Due Date', width: 80 }, { label: 'Days Overdue', width: 80, align: 'right' }, { label: 'Ageing', width: 75 }, { label: 'Amount', width: 95, align: 'right' }], [
+        ...bills.map((x) => [x.ref, td(x.date), td(x.dueDate || x.date), x.overdueDays > 0 ? String(x.overdueDays) : 'Not due', lab[ageing.slabOf(x.overdueDays, s)], inr(x.amount)]),
+        { cells: ['Total pending', '', '', '', '', inr(bills.reduce((t, x) => t + x.amount, 0))], bold: true },
+      ], d);
+      // ageing summary: amount in each slab
+      const amt = Array(s.length + 2).fill(0);
+      for (const x of bills) amt[ageing.slabOf(x.overdueDays, s)] += x.amount;
+      doc.moveDown(0.8).font('Helvetica-Bold').fontSize(10).fillColor(acc).text('Ageing summary', L).fillColor('black').moveDown(0.3);
+      const w = Math.floor(W / lab.length);
+      table(doc, lab.map((l) => ({ label: l, width: w, align: 'right' })), [amt.map((a) => (a ? inr(a) : '-'))], d);
+    }
+    if (Math.abs(bills.reduce((t, x) => t + x.amount, 0) - due) > 1) {
+      doc.moveDown(0.5).font('Helvetica').fontSize(9).fillColor('#444').text(`Balance as per your ledger account: ${inr(due)} Dr (includes amounts not adjusted against bills).`, L).fillColor('black');
+    }
+    doc.moveDown(0.8).font('Helvetica').fontSize(10)
+      .text('If the payment has already been made, please share the payment details so that we can update our records, and ignore this reminder.', L, doc.y, { width: W });
+    footerQR(doc, payment, due);
+    if (doc.y > 700) doc.addPage();
+    doc.moveDown(1).font('Helvetica').fontSize(10).text('Thanking you,', L).moveDown(0.3).font('Helvetica-Bold').text(`For ${b.name || ''}`, L);
+    doc.moveDown(2).font('Helvetica').fontSize(9).text(d.signatory || 'Authorised Signatory', L);
+    footer(doc, d);
+  });
+}
+
 function balanceSheetPdf(bs) {
   const d = design();
   const sum = (a) => a.reduce((s, x) => s + x.amount, 0);
@@ -348,4 +394,4 @@ function profitLossPdf(pl) {
   });
 }
 
-module.exports = { voucherPdf, ledgerPdf, balanceSheetPdf, profitLossPdf, inr, inWords, sampleVoucher, sampleParty };
+module.exports = { voucherPdf, ledgerPdf, reminderLetterPdf, balanceSheetPdf, profitLossPdf, inr, inWords, sampleVoucher, sampleParty };

@@ -231,14 +231,16 @@ async function getBills() {
 /** Receivables grouped by party: Sundry Debtors with a Dr balance, plus pending bills where available */
 async function getOutstanding() {
   const [ledgers, bills] = await Promise.all([getLedgers(), getBills()]);
+  const ageing = require('./ageing'); const slabs = ageing.slabs();
   const byParty = {};
   for (const b of bills) (byParty[b.party] = byParty[b.party] || []).push(b);
   return ledgers
     .filter((l) => /sundry debtors/i.test(l.primaryGroup || l.group) && l.closingBalance < 0)
     .map((l) => {
       const pb = (byParty[l.name] || []).sort((a, b) => a.date.localeCompare(b.date));
-      return { party: l.name, phone: l.phone, group: l.group, amount: -l.closingBalance, bills: pb,
+      const o = { party: l.name, phone: l.phone, group: l.group, amount: -l.closingBalance, bills: pb,
         maxOverdue: pb.reduce((m, b) => Math.max(m, b.overdueDays), 0) };
+      return { ...o, ...ageing.forParty(o, slabs) }; // amounts per ageing slab
     })
     .sort((a, b) => b.amount - a.amount);
 }
