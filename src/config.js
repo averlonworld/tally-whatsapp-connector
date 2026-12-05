@@ -2,7 +2,6 @@ require('dotenv').config();
 const num = (v, d) => (v === undefined || v === '' ? d : Number(v));
 module.exports = {
   port: num(process.env.PORT, 3500),
-  jwtSecret: process.env.JWT_SECRET || 'change-me',
   adminEmail: process.env.ADMIN_EMAIL || 'admin@local',
   adminPassword: process.env.ADMIN_PASSWORD || 'admin123',
   tally: {

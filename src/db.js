@@ -97,7 +97,11 @@ if (!cols.includes('doc_vtype')) db.exec('ALTER TABLE messages ADD COLUMN doc_vt
 // Linking an Inbox chat to a ledger used to save WhatsApp's internal id of a hidden number (contact jid "...@lid")
 // as the ledger's phone, so documents went to a number that does not exist: drop those
 db.exec("DELETE FROM ledger_phones WHERE phone IN (SELECT phone FROM contacts WHERE jid LIKE '%@lid' AND phone IS NOT NULL)");
-const tcols =db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
+const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+if (!ucols.includes('last_login')) db.exec('ALTER TABLE users ADD COLUMN last_login TEXT');
+// 1 = must choose a new password at the next sign-in (a password an admin set for someone else)
+if (!ucols.includes('must_change')) db.exec('ALTER TABLE users ADD COLUMN must_change INTEGER NOT NULL DEFAULT 0');
+const tcols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
 if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies TEXT DEFAULT '[]'");
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');
 if (!tcols.includes('ref')) db.exec('ALTER TABLE tickets ADD COLUMN ref TEXT');

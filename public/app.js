@@ -44,6 +44,9 @@ const ICONS = {
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>', menu: '<path d="M3 6h18M3 12h18M3 18h18"/>', eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>', link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>',
   paperclip: '<path d="m21.4 11-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>', user: '<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
+  lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', store: '<path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
@@ -112,31 +115,107 @@ function logout() { try { localStorage.removeItem('token'); localStorage.removeI
 function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch { /* */ } }
 
 /* ---------- Login ---------- */
-// the email box starts with the last email that signed in here (it used to always say admin@local, so people
-// typed only the password and signed in as the wrong user)
+// the email box starts with the last email that signed in on this browser (never a fixed account)
 const lastEmail = () => { try { return localStorage.getItem('lastEmail') || ''; } catch { return ''; } };
-function renderLogin() {
-  $('#root').innerHTML = `<div class="login-wrap"><div class="login-art">
+const LOGIN_ART = () => `<div class="login-art">
     <div class="logo" style="padding:0;margin-bottom:28px"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small style="color:#c9f1e5">Connector</small></div></div>
     <h1>Send invoices, statements & reminders from Tally to WhatsApp, in one click.</h1>
     <ul style="list-style:none;padding:0;font-size:15px">
       <li>${ic('check')} Use your own WhatsApp number</li><li>${ic('check')} Payment links & UPI QR on every invoice</li>
-      <li>${ic('check')} Auto-send invoices & payment reminders</li><li>${ic('check')} Shared team inbox with delivery tracking</li></ul></div>
-    <div class="login-form"><div class="card"><h2>Welcome back</h2><p class="mut" style="margin-top:0">Sign in to your connector</p>
-      <label class="f">Email</label><input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="you@company.com" autocomplete="username">
-      <label class="f">Password</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••••">
-      <button id="lbtn" style="width:100%;margin-top:18px;padding:11px">Sign in</button><p id="lerr" style="color:var(--red);min-height:18px"></p>
-      <p class="hint">First time? Default login is <b>admin@local</b> / <b>admin123</b>. Change it in Team after signing in.</p></div></div></div>`;
-  const go = async () => {
-    $('#lbtn').disabled = true; $('#lerr').textContent = '';
+      <li>${ic('check')} Auto-send invoices & payment reminders</li><li>${ic('check')} Shared team inbox with delivery tracking</li></ul></div>`;
+const authShell = (inner) => `<div class="login-wrap">${LOGIN_ART()}<div class="login-form">${inner}</div></div>`;
+const authHead = (title, sub) => `<div class="auth-head"><div class="mark">${ic('inbox')}</div><div><h2>${title}</h2><p class="mut">${sub}</p></div></div>`;
+const pwField = (id, label, auto, extra = '') => `<div class="auth-row"><label class="f" for="${id}">${label}</label>${extra}</div>
+      <div class="pw-wrap"><input id="${id}" type="password" autocomplete="${auto}" required maxlength="128" spellcheck="false">
+      <button type="button" class="pw-eye" data-eye="${id}" aria-label="Show password" title="Show password">${ic('eye')}</button></div>`;
+function wireAuthForm(root) {
+  $$('[data-eye]', root).forEach((b) => (b.onclick = () => {
+    const i = $('#' + b.dataset.eye); const show = i.type === 'password'; i.type = show ? 'text' : 'password';
+    b.innerHTML = ic(show ? 'eyeOff' : 'eye'); b.title = show ? 'Hide password' : 'Show password'; b.setAttribute('aria-label', b.title); i.focus();
+  }));
+  $$('input[type=password]', root).forEach((i) => ['keydown', 'keyup'].forEach((ev) => i.addEventListener(ev, (e) => {
+    const c = $('#authCaps'); if (c && e.getModifierState) c.classList.toggle('hidden', !e.getModifierState('CapsLock'));
+  })));
+}
+const authError = (msg) => { const el = $('#authErr'); el.innerHTML = msg ? `${ic('alert')}<span>${esc(msg)}</span>` : ''; el.classList.toggle('hidden', !msg); };
+function busy(btn, on, label) { btn.disabled = on; btn.innerHTML = on ? `<span class="spin"></span> ${label}` : label; }
+
+function renderLogin(notice = '') {
+  $('#root').innerHTML = authShell(`<form class="card auth-card" id="lform" novalidate>
+      ${authHead('Sign in', 'to your Tally WhatsApp Connector')}
+      ${notice ? `<div class="auth-note">${ic('info')}<span>${esc(notice)}</span></div>` : ''}
+      <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+      <label class="f" for="lemail">Email</label>
+      <input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="name@company.com" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="off">
+      ${pwField('lpass', 'Password', 'current-password', '<a href="#" id="lforgot" class="auth-link">Forgot password?</a>')}
+      <div id="authCaps" class="auth-caps hidden">${ic('alert')} Caps Lock is on</div>
+      <button type="submit" id="lbtn" class="auth-btn">Sign in</button>
+      <div class="auth-foot">${ic('lock')}<span>Your connection is encrypted. You stay signed in on this browser for 7 days.</span></div>
+    </form>`);
+  const f = $('#lform'); wireAuthForm(f);
+  f.onsubmit = async (e) => {
+    e.preventDefault(); authError('');
+    const email = $('#lemail').value.trim(), password = $('#lpass').value;
+    if (!/^[^\s@]+@[^\s@]+$/.test(email)) { authError('Enter a valid email address.'); return $('#lemail').focus(); }
+    if (!password) { authError('Enter your password.'); return $('#lpass').focus(); }
+    busy($('#lbtn'), true, 'Signing in…');
     try {
-      const d = await api('/auth/login', { method: 'POST', body: { email: $('#lemail').value.trim(), password: $('#lpass').value } });
-      token = d.token; me = d.user; try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); localStorage.setItem('lastEmail', me.email || ''); } catch { /* */ }
-      boot();
-    } catch (e) { $('#lerr').textContent = e.message; $('#lbtn').disabled = false; }
+      const d = await api('/auth/login', { method: 'POST', body: { email, password } });
+      try { localStorage.setItem('lastEmail', d.user.email || email); } catch { /* */ }
+      if (d.mustChange) return renderSetPassword(d, password);
+      startSession(d);
+    } catch (err) { authError(err.message); busy($('#lbtn'), false, 'Sign in'); $('#lpass').select(); }
   };
-  $('#lbtn').onclick = go; // a { } body: an onkeydown that returns false (any key but Enter) cancels the key, so nothing could be typed
-  $('#lpass').onkeydown = (e) => { if (e.key === 'Enter') go(); }; ($('#lemail').value ? $('#lpass') : $('#lemail')).focus();
+  $('#lforgot').onclick = (e) => { e.preventDefault(); renderForgot($('#lemail').value.trim()); };
+  ($('#lemail').value ? $('#lpass') : $('#lemail')).focus();
+}
+function startSession(d) {
+  token = d.token; me = d.user;
+  try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); } catch { /* */ }
+  boot();
+}
+function renderForgot(email) {
+  $('#root').innerHTML = authShell(`<div class="card auth-card">
+      ${authHead('Reset your password', email ? esc(email) : 'Tally WhatsApp Connector')}
+      <p style="line-height:1.6;margin-top:0">For security, passwords are reset by your organisation's administrator.</p>
+      <ol class="auth-steps"><li>Ask an administrator to open <b>Team</b> and choose <b>Change password</b> for your account.</li>
+        <li>Sign in with the temporary password they give you.</li><li>You will then choose your own new password.</li></ol>
+      <details class="auth-details"><summary>I am the administrator and cannot sign in</summary>
+        <p>The person who manages the server can set a new password for any account with the <b>reset-password</b> tool included with the connector (see the setup guide). No email is sent.</p></details>
+      <button type="button" class="auth-btn sec" id="fback">Back to sign in</button></div>`);
+  $('#fback').onclick = () => renderLogin();
+}
+const PW_RULES = [
+  ['At least 8 characters', (p) => p.length >= 8],
+  ['Letters and numbers', (p) => /[a-z]/i.test(p) && /[0-9]/.test(p)],
+  ['Not a common password', (p) => p.length > 0 && !['admin123', 'password', 'password1', 'password123', '12345678', '123456789', 'qwerty123', 'welcome1', 'welcome123', 'admin@123'].includes(p.toLowerCase())],
+];
+function renderSetPassword(d, current) {
+  token = d.token; // in memory only: a refresh before the new password is set means signing in again
+  $('#root').innerHTML = authShell(`<form class="card auth-card" id="sform" novalidate>
+      ${authHead('Choose a new password', esc(d.user.email))}
+      <div class="auth-note">${ic('lock')}<span>For your security, set your own password before you continue.</span></div>
+      <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+      ${pwField('snew', 'New password', 'new-password')}
+      <ul class="pw-rules" id="srules">${PW_RULES.map(([t]) => `<li>${ic('check')}<span>${t}</span></li>`).join('')}</ul>
+      ${pwField('sconf', 'Confirm new password', 'new-password')}
+      <div id="authCaps" class="auth-caps hidden">${ic('alert')} Caps Lock is on</div>
+      <button type="submit" id="sbtn" class="auth-btn">Save and continue</button>
+      <button type="button" class="auth-link center" id="sout">Sign out</button></form>`);
+  const f = $('#sform'); wireAuthForm(f);
+  const paint = () => { const p = $('#snew').value; $$('#srules li').forEach((li, i) => li.classList.toggle('ok', PW_RULES[i][1](p))); };
+  $('#snew').oninput = paint;
+  $('#sout').onclick = () => { token = null; renderLogin(); };
+  f.onsubmit = async (e) => {
+    e.preventDefault(); authError('');
+    const p = $('#snew').value;
+    const fail = PW_RULES.find(([, t]) => !t(p)); if (fail) { authError(`Password: ${fail[0].toLowerCase()}.`); return $('#snew').focus(); }
+    if (p !== $('#sconf').value) { authError('The two passwords do not match.'); return $('#sconf').focus(); }
+    busy($('#sbtn'), true, 'Saving…');
+    try { await api('/auth/change-password', { method: 'POST', body: { current, password: p } }); toast('Password updated', 'ok'); startSession(d); }
+    catch (err) { authError(err.message); busy($('#sbtn'), false, 'Save and continue'); }
+  };
+  $('#snew').focus();
 }
 
 /* ---------- Shell ---------- */
@@ -912,8 +991,8 @@ async function pageTeam() {
   });
   $$('[data-tog]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); pageTeam(); }));
   $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
-  $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (min 6 characters)'); if (!p) return; if (p.length < 6) return toast('Password too short', 'err');
-    try { await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); toast('Password updated', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
+  $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
+    try { await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
 }
 
 /* ---------- Settings ---------- */

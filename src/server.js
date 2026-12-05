@@ -11,6 +11,10 @@ const settings = require('./settings');
 const automation = require('./automation');
 
 const app = express();
+// behind a reverse proxy (nginx / Docker network) req.ip is the visitor's address from X-Forwarded-For;
+// the Tally add-on check uses the direct socket address and is not affected
+app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+app.disable('x-powered-by');
 const pub = path.join(__dirname, '..', 'public');
 app.use(express.json({ limit: '8mb' }));
 app.use('/api', require('./api'));

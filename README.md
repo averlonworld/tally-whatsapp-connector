@@ -85,7 +85,7 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 3. In TallyPrime: **F1 (Help) → Settings → Connectivity → Client/Server configuration** → TallyPrime acts as **Both**, port **9000**.
 4. Load the add-on: **F1 (Help) → TDLs & Add-ons → Manage Local TDLs** → *Load TDL files on startup* = **Yes** → *List of TDL files* = full path of `tdl\WhatsAppConnector.tdl` (optionally also `tdl\WhatsAppConnector-Extras.tdl`, listed after it). TallyPrime 2.0 or later is recommended. If you changed the port, use the copy from **Settings → Tally connection → Download add-on** in the dashboard instead.
 5. In Tally: **Gateway of Tally → W: WhatsApp → Alt+L Link WhatsApp**. Enter your number and type the code into WhatsApp on your phone (*Linked devices → Link a device → Link with phone number instead*).
-6. One-time setup in the dashboard (http://localhost:3500, login `admin@local` / `admin123`): business name, GSTIN, UPI ID and logo, and your plan (**Subscription**: buy the plan, then sign in). Change the admin password under **Team**.
+6. One-time setup in the dashboard (http://localhost:3500, first sign-in `admin@local` / `admin123`, after which you must choose your own password): business name, GSTIN, UPI ID and logo, and your plan (**Subscription**: buy the plan, then sign in).
 7. Open any saved sales invoice in Tally and press **Alt+W**.
 
 > Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. That's where the add-on finds the WhatsApp number.
@@ -116,7 +116,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | Variable | Description |
 |---|---|
 | `PORT` | Connector port (default 3500). The downloaded add-on uses this port automatically. |
-| `JWT_SECRET` | Change this to a long random string |
+| `JWT_SECRET` | Optional. Key that signs dashboard sessions; if not set, a random key is created once per install and kept in its database |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, created on the first run only. Changing them later does not change the password: run `reset-password.bat` (or `node scripts/reset-password.js`) instead |
 | `TALLY_URL`, `TALLY_COMPANY` | Defaults for the Tally connection (editable in Settings) |
 | `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |

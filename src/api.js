@@ -13,12 +13,15 @@ const r = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
 r.post('/auth/login', (req, res) => {
-  const out = auth.login(req.body.email, req.body.password);
-  if (!out) return res.status(401).json({ error: 'Wrong email or password. Forgot it? Run reset-password.bat in the connector folder on the PC or server where the connector runs.' });
-  res.json(out);
+  try { res.json(auth.login(req.body?.email, req.body?.password, req.ip)); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 
 r.use(auth.requireAuth);
+r.post('/auth/change-password', (req, res) => {
+  try { auth.changePassword(req.user.id, req.body?.current, req.body?.password); res.json({ ok: true }); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
 r.get('/me', (req, res) => res.json(db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user.id)));
 
 // ---- WhatsApp session ----
@@ -363,14 +366,17 @@ r.post('/notifications/read', (req, res) => {
 });
 
 // ---- Team ----
-r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.role,u.active,
+r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.role,u.active,u.last_login,
   (SELECT COUNT(*) FROM conversations WHERE assigned_to=u.id AND status='open') open_chats,
   (SELECT COUNT(*) FROM messages WHERE sent_by=u.id) sent FROM users u ORDER BY u.id`).all()));
 r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
   const { name, email, password, role } = req.body;
   if (!name || !email || !password) throw new Error('Name, email and password required');
-  const x = db.prepare('INSERT INTO users (name,email,password,role) VALUES (?,?,?,?)')
-    .run(name, email, bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
+  const bad = auth.passwordProblem(password, email); if (bad) throw new Error('Password: ' + bad);
+  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(String(email).trim())) throw new Error('A user with this email already exists');
+  // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
+  const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
+    .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
   res.json({ id: x.lastInsertRowid });
 }));
 r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(req.params.id) === req.user.id && Object.keys(req.body).every((k) => k === 'password')) ? next() : res.status(403).json({ error: 'Admin only' })), wrap(async (req, res) => {
@@ -378,7 +384,13 @@ r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(
   if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
   if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);
   if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, req.params.id);
-  if (password) db.prepare('UPDATE users SET password=? WHERE id=?').run(bcrypt.hashSync(password, 10), req.params.id);
+  if (password) {
+    const target = db.prepare('SELECT email FROM users WHERE id=?').get(req.params.id);
+    const bad = auth.passwordProblem(password, target?.email); if (bad) throw new Error('Password: ' + bad);
+    // set by an admin for someone else = temporary; they choose their own at the next sign-in
+    const temp = Number(req.params.id) !== req.user.id ? 1 : 0;
+    db.prepare('UPDATE users SET password=?, must_change=? WHERE id=?').run(bcrypt.hashSync(password, 10), temp, req.params.id);
+  }
   res.json({ ok: true });
 }));
 

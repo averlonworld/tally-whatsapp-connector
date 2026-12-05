@@ -10,6 +10,7 @@ const readline = require('readline');
 process.chdir(path.join(__dirname, '..')); // so .env and data/ are found wherever this is started from
 const bcrypt = require('bcryptjs');
 const db = require('../src/db');
+const { passwordProblem } = require('../src/auth');
 
 // One reader; answers kept in order, so lines typed or pasted quickly are never lost. The password is shown
 // while typing (hiding it broke typing in some Windows terminals); the screen is cleared at the end.
@@ -43,13 +44,14 @@ const finish = (code, msg) => { if (msg) console.log(msg); rl.close(); process.e
     if (!/^y/i.test(yes)) return finish(1, 'Nothing changed.');
   }
 
-  const p1 = await ask('New password (at least 6 characters): ');
-  if (p1.length < 6) return finish(1, `That password has ${p1.length} character(s); at least 6 are needed. Nothing changed.`);
+  const p1 = await ask('New password (at least 8 characters, letters and numbers): ');
+  const bad = passwordProblem(p1, email);
+  if (bad) return finish(1, `${bad} Nothing changed.`);
   const p2 = await ask('Type the same password again: ');
   if (p1 !== p2) return finish(1, 'The two passwords are different. Nothing changed.');
 
   const hash = bcrypt.hashSync(p1, 10);
-  if (u) db.prepare('UPDATE users SET password=?, active=1 WHERE id=?').run(hash, u.id);
+  if (u) db.prepare('UPDATE users SET password=?, active=1, must_change=0 WHERE id=?').run(hash, u.id);
   else {
     db.prepare("INSERT INTO users (name,email,password,role) VALUES (?,?,?,'admin')").run(email.split('@')[0], email.toLowerCase(), hash);
     u = { email: email.toLowerCase() };
