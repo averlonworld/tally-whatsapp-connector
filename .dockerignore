@@ -10,5 +10,7 @@ data/
 *.bat
 TESTING.md
 README.md
-scripts/
+scripts/*
+# the dashboard password reset tool runs inside the container: docker exec -it tally-whatsapp-connector node scripts/reset-password.js
+!scripts/reset-password.js
 

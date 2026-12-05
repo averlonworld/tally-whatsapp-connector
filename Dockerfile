@@ -31,6 +31,8 @@ COPY package.json ./
 COPY src ./src
 COPY public ./public
 COPY tdl ./tdl
+# dashboard password reset: docker exec -it tally-whatsapp-connector node scripts/reset-password.js [email]
+COPY scripts ./scripts
 
 # Persistent storage for SQLite (connector.db), Baileys auth (wa-auth/), docs/, and tally-pdf/
 RUN mkdir -p /app/data/docs /app/data/tally-pdf /app/data/wa-auth && \
