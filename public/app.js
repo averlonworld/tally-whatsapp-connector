@@ -80,7 +80,7 @@ function promptBox(title, label, value = '', placeholder = '') {
     const m = modal({ title, body: `<label class="f">${label}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
     const inp = $('#pb', m.el); inp.focus(); inp.select();
     const ok = () => { resolve(inp.value.trim()); m.el.remove(); };
-    $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = ok; inp.onkeydown = (e) => e.key === 'Enter' && ok();
+    $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = ok; inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
   });
 }
 function popover(anchor, html) {
@@ -132,7 +132,8 @@ function renderLogin() {
       boot();
     } catch (e) { $('#lerr').textContent = e.message; $('#lbtn').disabled = false; }
   };
-  $('#lbtn').onclick = go; $('#lpass').onkeydown = (e) => e.key === 'Enter' && go(); $('#lpass').focus();
+  $('#lbtn').onclick = go; // a { } body: an onkeydown that returns false (any key but Enter) cancels the key, so nothing could be typed
+  $('#lpass').onkeydown = (e) => { if (e.key === 'Enter') go(); }; $('#lpass').focus();
 }
 
 /* ---------- Shell ---------- */
