@@ -112,6 +112,9 @@ function logout() { try { localStorage.removeItem('token'); localStorage.removeI
 function setTheme(t) { document.documentElement.dataset.theme = t; try { localStorage.setItem('theme', t); } catch { /* */ } }
 
 /* ---------- Login ---------- */
+// the email box starts with the last email that signed in here (it used to always say admin@local, so people
+// typed only the password and signed in as the wrong user)
+const lastEmail = () => { try { return localStorage.getItem('lastEmail') || ''; } catch { return ''; } };
 function renderLogin() {
   $('#root').innerHTML = `<div class="login-wrap"><div class="login-art">
     <div class="logo" style="padding:0;margin-bottom:28px"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small style="color:#c9f1e5">Connector</small></div></div>
@@ -120,7 +123,7 @@ function renderLogin() {
       <li>${ic('check')} Use your own WhatsApp number</li><li>${ic('check')} Payment links & UPI QR on every invoice</li>
       <li>${ic('check')} Auto-send invoices & payment reminders</li><li>${ic('check')} Shared team inbox with delivery tracking</li></ul></div>
     <div class="login-form"><div class="card"><h2>Welcome back</h2><p class="mut" style="margin-top:0">Sign in to your connector</p>
-      <label class="f">Email</label><input id="lemail" value="admin@local" autocomplete="username">
+      <label class="f">Email</label><input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="you@company.com" autocomplete="username">
       <label class="f">Password</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••••">
       <button id="lbtn" style="width:100%;margin-top:18px;padding:11px">Sign in</button><p id="lerr" style="color:var(--red);min-height:18px"></p>
       <p class="hint">First time? Default login is <b>admin@local</b> / <b>admin123</b>. Change it in Team after signing in.</p></div></div></div>`;
@@ -128,12 +131,12 @@ function renderLogin() {
     $('#lbtn').disabled = true; $('#lerr').textContent = '';
     try {
       const d = await api('/auth/login', { method: 'POST', body: { email: $('#lemail').value.trim(), password: $('#lpass').value } });
-      token = d.token; me = d.user; try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); } catch { /* */ }
+      token = d.token; me = d.user; try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); localStorage.setItem('lastEmail', me.email || ''); } catch { /* */ }
       boot();
     } catch (e) { $('#lerr').textContent = e.message; $('#lbtn').disabled = false; }
   };
   $('#lbtn').onclick = go; // a { } body: an onkeydown that returns false (any key but Enter) cancels the key, so nothing could be typed
-  $('#lpass').onkeydown = (e) => { if (e.key === 'Enter') go(); }; $('#lpass').focus();
+  $('#lpass').onkeydown = (e) => { if (e.key === 'Enter') go(); }; ($('#lemail').value ? $('#lpass') : $('#lemail')).focus();
 }
 
 /* ---------- Shell ---------- */
