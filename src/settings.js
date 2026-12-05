@@ -17,6 +17,7 @@ const DEFAULTS = {
     voucher: 'Dear {party},\n\nPlease find attached {type} *{number}* dated {date} for *{amount}*.\n\nRegards,\n{business}',
     ledger: 'Dear {party},\n\nPlease find attached your account statement{period}.\nClosing balance: *{balance}*\n{payment}\n\nRegards,\n{business}',
     reminder: 'Dear {party},\n\nThis is a gentle reminder that *{amount}* is outstanding on your account.\n{bills}\n{payment}\n\nPlease ignore if already paid. 🙏\n\nRegards,\n{business}',
+    confirmation: 'Dear {party},\n\nPlease find attached the confirmation of accounts{period}.\nAs per our books, the balance in your account as on {date} is *{balance}*.\n\nKindly check and reply *Confirmed*, or send us your statement if your books show a different balance.\n\nRegards,\n{business}',
     report: 'Please find attached the {report} of {business}{period}.',
   },
   quickReplies: [

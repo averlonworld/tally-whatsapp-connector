@@ -263,7 +263,7 @@ async function pageHome() {
       : `<p class="mut" style="margin-top:0">${esc(t.error || '')}</p><ol style="padding-left:18px;line-height:1.8;margin:0"><li>Open TallyPrime and load your company</li><li>Press <b>F1 → Settings → Connectivity</b></li><li>Set <b>TallyPrime acts as: Both</b>, Port <b>9000</b></li></ol><button class="sec sm" id="retryTally" style="margin-top:10px">${ic('refresh')} Retry</button>`);
   $('#retryTally')?.addEventListener('click', pageHome);
 }
-const docLabel = (t) => ({ voucher: 'Invoice / Voucher', ledger: 'Ledger statement', reminder: 'Payment reminder', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss', summary: 'Daily summary' }[t] || 'Message');
+const docLabel = (t) => ({ voucher: 'Invoice / Voucher', ledger: 'Ledger statement', reminder: 'Payment reminder', confirmation: 'Confirmation of accounts', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss', summary: 'Daily summary' }[t] || 'Message');
 
 function renderWACard() {
   const el = $('#waCard'); if (!el) return; const s = waState;
@@ -423,10 +423,13 @@ async function tabOutstanding() {
 async function tabStatements() {
   $('#pane').innerHTML = `<div class="card"><div class="row"><div class="f1"><label class="f">Search party</label><input id="lq" placeholder="Name…"></div>
       <div><label class="f">Group</label><div class="seg" id="lg"><button data-k="all" class="on">All</button><button data-k="debtors">Customers</button><button data-k="creditors">Suppliers</button></div></div>
+      <div><label class="f">Send as</label><div class="seg" id="lkind"><button data-k="ledger" class="on">Statement</button><button data-k="confirmation">Confirmation of accounts</button></div></div>
       <div class="f1" style="max-width:160px"><label class="f">From</label><input type="date" id="lf"></div><div class="f1" style="max-width:160px"><label class="f">To</label><input type="date" id="lt"></div></div>
-      <p class="hint">Leave dates empty to use the current financial year in Tally.</p></div>
+      <p class="hint" id="lhint">Leave dates empty to use the current financial year in Tally.</p></div>
     <div class="card p0" style="margin-top:16px"><div id="llist" style="padding:18px">${loading()}</div></div><div id="lbulk"></div>`;
-  let data = []; let grp = 'all';
+  let data = []; let grp = 'all'; let kind = 'ledger';
+  const HINT = { ledger: 'Leave dates empty to use the current financial year in Tally.',
+    confirmation: 'Confirmation of accounts: a balance confirmation letter as on the <b>To</b> date (e.g. 31 March for year-end), with a reply slip and the ledger account. The party replies <b>Confirmed</b> or sends their statement. Tip: filter by group, select all, send.' };
   try { data = await api('/tally/parties'); } catch (e) { $('#llist').innerHTML = empty('alert', 'Could not load ledgers from Tally', esc(e.message)); return; }
   const range = () => ({ from: $('#lf').value, to: $('#lt').value });
   const draw = () => {
@@ -437,13 +440,15 @@ async function tabStatements() {
     $('#llist').innerHTML = `<div class="tbl-wrap"><table class="tbl"><thead><tr><th style="width:36px"><input type="checkbox" data-all></th><th>Party</th><th>Group</th><th>WhatsApp no.</th><th class="right">Closing balance</th><th>Last sent</th><th></th></tr></thead><tbody>
       ${list.map((l) => `<tr><td><input type="checkbox" data-sel="${esc(l.name)}"></td><td><div style="display:flex;gap:10px;align-items:center">${avatar(l.name, 30)}<b>${esc(l.name)}</b></div></td><td class="mut">${esc(l.group)}</td>
         <td>${l.phone ? '+' + esc(l.phone) : '<span class="mut">—</span>'}</td><td class="amt">${inr(Math.abs(l.closingBalance))} <span class="mut">${l.closingBalance < 0 ? 'Dr' : 'Cr'}</span></td>
-        <td>${l.sent ? statusPill(l.sent.status) + `<div class="mut" style="font-size:11px">${ago(l.sent.at)}</div>` : '<span class="mut">—</span>'}</td>
+        <td>${(kind === 'confirmation' ? l.confirmSent : l.sent) ? statusPill((kind === 'confirmation' ? l.confirmSent : l.sent).status) + `<div class="mut" style="font-size:11px">${ago((kind === 'confirmation' ? l.confirmSent : l.sent).at)}</div>` : '<span class="mut">—</span>'}</td>
         <td class="right nowrap"><button class="ghost sm" data-pv="${esc(l.name)}">${ic('eye')}</button> <button class="sm" data-send="${esc(l.name)}">${ic('send')} Send</button></td></tr>`).join('')}</tbody></table></div>`;
-    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: 'ledger', ledger: b.dataset.send, ...range() })));
-    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: 'ledger', ledger: b.dataset.pv, ...range() })));
-    selectable($('#llist'), (sel) => bulkBar($('#lbulk'), sel.length, `Send ${sel.length} statement${sel.length > 1 ? 's' : ''}`, () => bulkSend(sel.map((n) => ({ label: n, req: { docType: 'ledger', ledger: n, ...range() } })))));
+    $$('[data-send]').forEach((b) => (b.onclick = () => openSend({ docType: kind, ledger: b.dataset.send, ...range() })));
+    $$('[data-pv]').forEach((b) => (b.onclick = () => previewPdf({ docType: kind, ledger: b.dataset.pv, ...range() })));
+    const what = kind === 'confirmation' ? 'confirmation' : 'statement';
+    selectable($('#llist'), (sel) => bulkBar($('#lbulk'), sel.length, `Send ${sel.length} ${what}${sel.length > 1 ? 's' : ''}`, () => bulkSend(sel.map((n) => ({ label: n, req: { docType: kind, ledger: n, ...range() } })))));
   };
   $('#lq').oninput = draw;
+  $$('#lkind button').forEach((b) => (b.onclick = () => { $$('#lkind button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); kind = b.dataset.k; $('#lhint').innerHTML = HINT[kind]; draw(); }));
   $$('#lg button').forEach((b) => (b.onclick = () => { $$('#lg button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); grp = b.dataset.k; draw(); }));
   draw();
 }
@@ -664,7 +669,7 @@ async function loadProfile(id, c) {
 /* ---------- Sent History ---------- */
 async function pageHistory() {
   $('#main').innerHTML = `<div class="card"><div class="row"><div class="f1"><label class="f">Search</label><input id="hq" placeholder="Party, number, voucher…"></div>
-    <div class="f1" style="max-width:200px"><label class="f">Type</label><select id="ht"><option value="">All types</option><option value="voucher">Invoices / vouchers</option><option value="reminder">Payment reminders</option><option value="ledger">Ledger statements</option><option value="balance-sheet">Balance Sheet</option><option value="profit-loss">Profit & Loss</option><option value="text">Chat messages</option></select></div>
+    <div class="f1" style="max-width:200px"><label class="f">Type</label><select id="ht"><option value="">All types</option><option value="voucher">Invoices / vouchers</option><option value="reminder">Payment reminders</option><option value="ledger">Ledger statements</option><option value="confirmation">Confirmation of accounts</option><option value="balance-sheet">Balance Sheet</option><option value="profit-loss">Profit & Loss</option><option value="text">Chat messages</option></select></div>
     <div class="f1" style="max-width:170px"><label class="f">Status</label><select id="hs"><option value="">Any status</option><option value="read">Read</option><option value="delivered">Delivered</option><option value="sent">Sent</option><option value="failed">Failed</option></select></div></div></div>
     <div class="card p0" style="margin-top:16px" id="hlist">${loading()}</div>`;
   const load = async () => {
@@ -898,9 +903,9 @@ async function pageTeam() {
 
 /* ---------- Settings ---------- */
 const TPL = { invoice: ['Sales invoice', 'Sent with Sales vouchers'], salesOrder: ['Sales order', 'Order confirmation to customers'], purchaseOrder: ['Purchase order', 'Sent to suppliers'],
-  receipt: ['Payment received', 'Thank-you on Receipt vouchers'], voucher: ['Other vouchers', 'Credit/Debit notes, Purchase, etc.'], ledger: ['Ledger statement', 'Account statement'], reminder: ['Payment reminder', 'Outstanding reminder'], report: ['Reports', 'Balance Sheet / P&L'] };
+  receipt: ['Payment received', 'Thank-you on Receipt vouchers'], voucher: ['Other vouchers', 'Credit/Debit notes, Purchase, etc.'], ledger: ['Ledger statement', 'Account statement'], reminder: ['Payment reminder', 'Outstanding reminder'], confirmation: ['Confirmation of accounts', 'Balance confirmation letter'], report: ['Reports', 'Balance Sheet / P&L'] };
 const TPL_VARS = { invoice: ['party', 'type', 'number', 'date', 'amount', 'payment', 'business'], salesOrder: ['party', 'number', 'date', 'amount', 'payment', 'business'], purchaseOrder: ['party', 'number', 'date', 'amount', 'business'],
-  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'ageing', 'payment', 'business'], report: ['report', 'period', 'business'] };
+  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'ageing', 'payment', 'business'], confirmation: ['party', 'balance', 'date', 'period', 'business'], report: ['report', 'period', 'business'] };
 const SAMPLE = { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr', period: ' for 01 Apr 2026 to 03 Dec 2026', report: 'Balance Sheet',
   bills: 'Pending bills:\n• INV-087 (10 Oct 2026, due 09 Nov 2026) – ₹15,000.00 – *26 days overdue*', ageing: '16-30 days overdue: ₹15,000', payment: '💳 Pay online: https://rzp.io/l/demo\n📱 UPI: *yourname@upi* (or scan the QR code in the PDF)' };
 const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m)).replace(/\n{3,}/g, '\n\n').trim();

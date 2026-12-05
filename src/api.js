@@ -52,8 +52,9 @@ r.get('/ageing', wrap(async (req, res) => { const ag = require('./ageing'); res.
 r.get('/tally/parties', wrap(async (req, res) => {
   const ls = (await tally.getLedgers()).filter((l) => /sundry (debtors|creditors)/i.test(l.primaryGroup || l.group) || l.phone);
   const info = sentInfo('ledger', ls.map((l) => l.name));
+  const cnf = sentInfo('confirmation', ls.map((l) => l.name));
   const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
-  res.json(ls.map((l) => ({ ...l, phone: l.phone || saved[l.name] || '', sent: info[l.name] || null })));
+  res.json(ls.map((l) => ({ ...l, phone: l.phone || saved[l.name] || '', sent: info[l.name] || null, confirmSent: cnf[l.name] || null })));
 }));
 r.post('/ledger-phone', wrap(async (req, res) => { share.rememberPhone(req.body.ledger, req.body.phone); res.json({ ok: true }); }));
 r.get('/tally/voucher', wrap(async (req, res) => res.json(await tally.getVoucher(req.query.number, req.query.type))));

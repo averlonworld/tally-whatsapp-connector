@@ -309,16 +309,70 @@ function sampleVoucher() {
 const sampleParty = { name: 'Sharma Traders', address: 'Shop 12, Lamington Road, Mumbai 400007', gstin: '27AAACS1234F1Z5', phone: '919876543210' };
 
 /* ---------------------------------------------------------------- statements & reports */
+function ledgerTable(doc, st, d) {
+  table(doc, [{ label: 'Date', width: 60 }, { label: 'Type', width: 60 }, { label: 'Vch No', width: 55 }, { label: 'Particulars', width: 105 }, { label: 'Debit', width: 75, align: 'right' }, { label: 'Credit', width: 75, align: 'right' }, { label: 'Balance', width: 85, align: 'right' }], [
+    { cells: ['', '', '', 'Opening Balance', '', '', drcr(st.opening)], bold: true },
+    ...st.rows.map((r) => [td(r.date), r.type, r.number, r.narration, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', drcr(r.balance)]),
+    { cells: ['', '', '', 'Closing Balance', '', '', drcr(st.closing)], bold: true },
+  ], d);
+}
+const period = (st) => `${td(st.from) || 'start'} to ${td(st.to) || td(new Date())}`;
+
 function ledgerPdf(st, payment, due) {
   const d = design();
   return toBuffer((doc) => {
-    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}${st.from || st.to ? `    Period: ${td(st.from) || 'start'} to ${td(st.to) || td(new Date())}` : ''}`, d);
-    table(doc, [{ label: 'Date', width: 60 }, { label: 'Type', width: 60 }, { label: 'Vch No', width: 55 }, { label: 'Particulars', width: 105 }, { label: 'Debit', width: 75, align: 'right' }, { label: 'Credit', width: 75, align: 'right' }, { label: 'Balance', width: 85, align: 'right' }], [
-      { cells: ['', '', '', 'Opening Balance', '', '', drcr(st.opening)], bold: true },
-      ...st.rows.map((r) => [td(r.date), r.type, r.number, r.narration, r.debit ? inr(r.debit) : '', r.credit ? inr(r.credit) : '', drcr(r.balance)]),
-      { cells: ['', '', '', 'Closing Balance', '', '', drcr(st.closing)], bold: true },
-    ], d);
+    header(doc, 'LEDGER STATEMENT', `${st.ledger.name}${st.from || st.to ? `    Period: ${period(st)}` : ''}`, d);
+    ledgerTable(doc, st, d);
     footerQR(doc, payment, due);
+    footer(doc, d);
+  });
+}
+
+/**
+ * Confirmation of Accounts (balance confirmation): a letter stating the balance in our books as on a date,
+ * a reply slip for the party to sign (agree / their balance), and the ledger account on the next page.
+ */
+function confirmationPdf(st) {
+  const d = design(); const b = biz(); const acc = okHex(d.accent);
+  const p = st.ledger || {};
+  const asOn = td(st.to || new Date());
+  const dr = st.rows.reduce((t, r) => t + (r.debit || 0), 0), cr = st.rows.reduce((t, r) => t + (r.credit || 0), 0);
+  const bal = st.closing; // negative = Dr = payable by the party to us
+  const meaning = Math.abs(bal) < 0.005 ? 'i.e. Nil - no amount is payable either way.'
+    : bal < 0 ? `i.e. ${inr(-bal)} payable by you to us.` : `i.e. ${inr(bal)} payable by us to you.`;
+  return toBuffer((doc) => {
+    header(doc, 'CONFIRMATION OF ACCOUNTS', `Date: ${td(new Date())}`, d);
+    doc.font('Helvetica').fontSize(10).fillColor('#111').text('To,', L);
+    doc.font('Helvetica-Bold').text(p.name || '', L);
+    doc.font('Helvetica').fontSize(9).fillColor('#444');
+    if (p.address) doc.text(p.address, L, doc.y, { width: 300 });
+    if (p.gstin) doc.text(`GSTIN: ${p.gstin}`, L);
+    doc.fillColor('#111').moveDown(0.8).font('Helvetica-Bold').fontSize(10).text(`Subject: Confirmation of balance as on ${asOn}`, L);
+    doc.moveDown(0.6).font('Helvetica').fontSize(10).text('Dear Sir / Madam,', L).moveDown(0.4)
+      .text(`As per our books of account, your account ${st.from ? `for the period ${period(st)}` : `up to ${asOn}`} stands as follows:`, L, doc.y, { width: W });
+    doc.moveDown(0.6);
+    table(doc, [{ label: 'Particulars', width: 335 }, { label: 'Amount', width: 180, align: 'right' }], [
+      ['Opening balance', drcr(st.opening)], ['Total debits during the period', inr(dr)], ['Total credits during the period', inr(cr)],
+      { cells: [`Closing balance as on ${asOn}`, drcr(bal)], bold: true },
+    ], d);
+    doc.moveDown(0.4).font('Helvetica-Bold').fontSize(10).fillColor(acc).text(meaning, L).fillColor('black');
+    doc.moveDown(0.6).font('Helvetica').fontSize(10).text('We request you to kindly confirm the above balance by signing and returning a copy of this letter, or simply by replying "Confirmed" on WhatsApp. If the balance in your books is different, please send us your statement of account so that the difference can be reconciled. A copy of your account in our books is attached.', L, doc.y, { width: W, align: 'justify' });
+    doc.moveDown(0.6).text('If we do not hear from you within 15 days, we shall take the above balance as correct.', L, doc.y, { width: W });
+    doc.moveDown(1).text('Thanking you,', L).moveDown(0.3).font('Helvetica-Bold').text(`For ${b.name || ''}`, L);
+    doc.moveDown(2).font('Helvetica').fontSize(9).text(d.signatory || 'Authorised Signatory', L);
+    // reply slip for the party
+    if (doc.y > 600) doc.addPage();
+    doc.moveDown(1.2);
+    const y = doc.y; doc.dash(4, { space: 3 }).moveTo(L, y).lineTo(R, y).stroke('#999999').undash();
+    doc.moveDown(0.6).font('Helvetica-Bold').fontSize(10).text(`CONFIRMATION  (to be filled by ${p.name || 'the party'})`, L).moveDown(0.4);
+    doc.font('Helvetica').fontSize(10)
+      .text(`[   ]  We confirm that the balance of ${drcr(bal)} as on ${asOn} in our account with ${b.name || 'you'} is correct.`, L, doc.y, { width: W }).moveDown(0.4)
+      .text(`[   ]  We do not agree. As per our books the balance is Rs. ____________________ Dr / Cr. Our statement is enclosed.`, L, doc.y, { width: W });
+    doc.moveDown(2).text(`For ${p.name || ''}`, L).moveDown(2).fontSize(9).text('Signature & stamp                                        Date: ______________', L);
+    // the ledger account in our books
+    doc.addPage(); doc.y = 40;
+    header(doc, 'LEDGER ACCOUNT', `${p.name || ''}    ${st.from ? `Period: ${period(st)}` : `Up to ${asOn}`}`, d);
+    ledgerTable(doc, st, d);
     footer(doc, d);
   });
 }
@@ -394,4 +448,4 @@ function profitLossPdf(pl) {
   });
 }
 
-module.exports = { voucherPdf, ledgerPdf, reminderLetterPdf, balanceSheetPdf, profitLossPdf, inr, inWords, sampleVoucher, sampleParty };
+module.exports = { voucherPdf, ledgerPdf, reminderLetterPdf, confirmationPdf, balanceSheetPdf, profitLossPdf, inr, inWords, sampleVoucher, sampleParty };

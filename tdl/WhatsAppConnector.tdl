@@ -209,6 +209,10 @@
     Type : String
 [Variable: vWACCOk]
     Type : Logical
+[Variable: vWACCnfDr]
+    Type : Logical
+[Variable: vWACCnfCr]
+    Type : Logical
 [Variable: vWACCSlabs]
     Type : String
 [Variable: vWACCLetter]
@@ -251,6 +255,8 @@
     vWACCGst     : ""
     vWACCUpi     : ""
     vWACCOk      : No
+    vWACCnfDr    : No
+    vWACCnfCr    : No
     vWACCSlabs   : ""
     vWACCLetter  : Yes
     vWACRemOver  : "0"
@@ -500,12 +506,13 @@
     Invisible : NOT ##vWACAskMore
     Local     : Field : WAC SD Prompt : Info : "Always send this party's documents to them too"
 [Line: WAC SD Pay]
-    Fields : WAC SD Prompt, WAC SD FPay
-    Local  : Field : WAC SD Prompt : Info : "Payment link & UPI QR"
+    Fields    : WAC SD Prompt, WAC SD FPay
+    Invisible : (##vWACDKind = "confirmation")
+    Local     : Field : WAC SD Prompt : Info : "Payment link & UPI QR"
 [Line: WAC SD Att]
     Fields    : WAC SD Prompt, WAC SD FAtt
     Invisible : NOT (##vWACDKind = "reminder")
-    Local     : Field : WAC SD Prompt : Info : "Attach ledger statement PDF"
+    Local     : Field : WAC SD Prompt : Info : "Attach PDF (reminder letter or statement)"
 [Line: WAC SD Fmt]
     Fields    : WAC SD Prompt, WAC SD Val
     Invisible : NOT (##vWACDKind = "voucher")
@@ -737,17 +744,22 @@
     20 :   CALL : WACNoNumber : ##vL
     30 :   RETURN
     40 : END IF
-    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Payment reminder" else "Ledger statement") + "   (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr)" else " Cr)")) : ##vL : ##vPh : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No : ##pDoc
+    50 : CALL : WACQueue : ((if ##pDoc = "reminder" then "Payment reminder" else if ##pDoc = "confirmation" then "Confirmation of accounts" else "Ledger statement") + "   (balance " + ($$String:($ClosingBalance:Ledger:##vL):"Indian") + (if ($$IsDr:($ClosingBalance:Ledger:##vL)) then " Dr)" else " Cr)")) : ##vL : ##vPh : ("doc=" + ##pDoc + "&ledger=" + ($$WACEnc:##vL) + "&lid=" + ($$String:($MasterId:Ledger:##vL)) + "&party=" + ($$WACEnc:##vL) + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate)) : ("doc=" + ##pDoc + "&ref=" + $$WACEnc:##vL) : No : ##pDoc
 
 ;; Alt+W is taken here by Tally's own "GST Portal View" button (and by the voucher row key above),
 ;; so the statement uses Ctrl+Alt+S
 [#Form: Ledger Vouchers]
-    Add : Button : WAC LV Statement, WAC LV Reminder, WAC Open Dash
+    Add : Button : WAC LV Statement, WAC LV Reminder, WAC LV Confirm, WAC Open Dash
 
 [Button: WAC LV Statement]
     Key    : Ctrl + Alt + S
     Title  : "WA Statement"
     Action : Call : WACSendLedger : ##LedgerName : "ledger"
+
+[Button: WAC LV Confirm]
+    Key    : Ctrl + Alt + C
+    Title  : "WA Confirmation"
+    Action : Call : WACSendLedger : ##LedgerName : "confirmation"
 
 [Button: WAC LV Reminder]
     Key    : Ctrl + Alt + W
@@ -794,7 +806,7 @@
 [Form: WAC Home]
     Part    : WAC Home Part
     Width   : 85% Page
-    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
+    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Confirm, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
 
 [Part: WAC Home Part]
     Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Plan, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
@@ -904,6 +916,10 @@
     Key    : F9
     Title  : "Send Today's Vouchers"
     Action : Call : WACSendToday
+[Button: WAC B Confirm]
+    Key    : Alt + C
+    Title  : "Confirm Balances"
+    Action : Modify Variables : WAC Cnf Form
 [Button: WAC B SendBS]
     Key    : Alt + B
     Title  : "Send Bal. Sheet"
@@ -1028,7 +1044,7 @@
     Local  : Field : WAC Prompt : Info : "Payment link & UPI QR on invoices and reminders"
 [Line: WAC S4]
     Fields : WAC Prompt, WAC SF Attach
-    Local  : Field : WAC Prompt : Info : "Attach ledger statement PDF to reminders"
+    Local  : Field : WAC Prompt : Info : "Attach PDF to reminders (letter or statement)"
 [Line: WAC SI1]
     Fields : WAC Prompt, WAC SF TallyFmt
     Local  : Field : WAC Prompt : Info : "Invoice PDF in Tally's own print format"
@@ -1701,6 +1717,74 @@
     70 :   RETURN : ""
     80 : END IF
     90 : RETURN : $$WACPhoneFor:##vWACParty
+
+;; ---------------------------------------------------------------- Confirmation of Accounts (Alt+C)
+;; One party: the usual Send on WhatsApp screen. Or every customer / supplier with a balance, in the background.
+[Report: WAC Cnf Form]
+    Form  : WAC Cnf Form
+    Title : "Confirmation of Accounts on WhatsApp"
+
+[Form: WAC Cnf Form]
+    Part  : WAC Cnf Part
+    Width : 75% Page
+    On    : Form Accept : Yes : Form Accept
+    On    : Form Accept : Yes : Call : WACDoConfirm
+
+[Part: WAC Cnf Part]
+    Lines : WAC CN1, WAC CN2, WAC CN3, WAC CN4, WAC CN5, WAC CN6
+
+[Line: WAC CN1]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Sends a balance confirmation letter (PDF) with a reply slip and the party's ledger account. The party replies Confirmed or sends their statement."
+[Line: WAC CN2]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Balance as on " + ($$String:##SVToDate) + "  (period " + ($$String:##SVFromDate) + " to " + ($$String:##SVToDate) + ").  To change: Esc, then F2 Date / Alt+F2 Period."
+[Line: WAC CN3]
+    Fields    : WAC Prompt, WAC F Party
+    Space Top : 0.5
+    Local     : Field : WAC Prompt : Info : "One party (list shows ledgers with Mobile No.)"
+[Line: WAC CN4]
+    Fields : WAC Prompt, WAC CN Dr
+    Local  : Field : WAC Prompt : Info : "Or: every customer with a balance"
+[Line: WAC CN5]
+    Fields : WAC Prompt, WAC CN Cr
+    Local  : Field : WAC Prompt : Info : "Or: every supplier with a balance"
+[Line: WAC CN6]
+    Field     : WAC Info Field
+    Space Top : 0.5
+    Local     : Field : WAC Info Field : Set As : "Ctrl+A = continue, Esc = cancel.  Many parties are sent one by one within your sending limits."
+
+[Field: WAC CN Dr]
+    Use      : Logical Field
+    Set As   : No
+    Modifies : vWACCnfDr
+[Field: WAC CN Cr]
+    Use      : Logical Field
+    Set As   : No
+    Modifies : vWACCnfCr
+
+[Function: WACDoConfirm]
+    Variable : vR : String
+    Variable : vW : String
+    ;; "Not Applicable" is a Tally system value: treat it as no party
+    00 : IF : $$IsSysName:##vWACParty
+    05 :   SET : vWACParty : ""
+    08 : END IF
+    10 : IF : NOT $$IsEmpty:##vWACParty
+    20 :   CALL : WACSendLedger : ##vWACParty : "confirmation"
+    30 :   RETURN
+    40 : END IF
+    50 : IF : NOT ##vWACCnfDr AND NOT ##vWACCnfCr
+    60 :   MSG BOX : "Confirmation of Accounts" : "Choose one party, or set Yes for every customer and/or every supplier."
+    70 :   RETURN
+    80 : END IF
+    90 : SET : vW : if ##vWACCnfDr AND ##vWACCnfCr then "all" else if ##vWACCnfDr then "debtors" else "creditors"
+   100 : QUERY BOX : ("Send confirmation of accounts to every " + (if ##vW = "all" then "customer and supplier" else if ##vW = "debtors" then "customer" else "supplier") + " with a balance?") : Yes : No
+   110 : IF : NOT $$LastResult
+   120 :   RETURN
+   130 : END IF
+   140 : SET : vR : $$WACCall:("confirm-all?who=" + ##vW + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + $$WACEnc:($$String:##SVToDate))
+   150 : MSG BOX : "Confirmation of Accounts" : ##vR
 
 [Report: WAC BS Form]
     Form  : WAC BS Form

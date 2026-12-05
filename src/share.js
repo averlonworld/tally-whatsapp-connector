@@ -74,14 +74,22 @@ async function build(req) {
       title: `${v.type} ${v.number}`, amount: v.total, contactType: v.type.includes('Purchase') ? 'supplier' : 'customer' };
   }
 
-  if (docType === 'ledger' || docType === 'reminder') {
+  if (docType === 'ledger' || docType === 'reminder' || docType === 'confirmation') {
     const st = await tally.getLedgerStatement(req.ledger, req.from, req.to);
     st.ledger = { name: req.ledger, ...(st.ledger || {}) };
     const due = st.closing < 0 ? -st.closing : 0; // Dr balance => party owes us
-    const payment = req.includePayment !== false && due > 0
+    const payment = docType !== 'confirmation' && req.includePayment !== false && due > 0
       ? await payments.createPayment({ amount: due, voucherNo: 'Outstanding', party: req.ledger, phone: phoneFor(st.ledger) }) : null;
     const t = settings.get('templates');
     let text, buffer = null, fileName = '';
+    if (docType === 'confirmation') {
+      // Confirmation of Accounts: balance as on the period end, with a reply slip and the ledger account
+      if (req.from) st.from = req.from; if (req.to) st.to = req.to; // the letter shows the period that was asked for
+      const bal = `${inr(Math.abs(st.closing))} ${Math.abs(st.closing) < 0.005 ? '(Nil)' : st.closing < 0 ? 'Dr' : 'Cr'}`;
+      text = req.message || fill(t.confirmation, { ...base, party: req.ledger, balance: bal, date: fmtDate(req.to || new Date()), period });
+      return { buffer: await pdf.confirmationPdf(st), fileName: `Confirmation_of_Accounts_${safe(req.ledger)}.pdf`, docRef: req.ledger, party: st.ledger, partyName: req.ledger, text,
+        title: `Confirmation of accounts – ${req.ledger}`, amount: Math.abs(st.closing) };
+    }
     if (docType === 'reminder') {
       const bills = (await tally.getBills()).filter((x) => x.party === req.ledger).sort((a, b) => (a.date || '').localeCompare(b.date || ''));
       // each bill with its due date (when Tally has a credit period) and days overdue

@@ -100,7 +100,7 @@ async function refreshTally() { try { tallyState = await tally.ping(); } catch {
 setTimeout(refreshTally, 2000); setInterval(refreshTally, 60000);
 
 /* ------------------------------------------------------------------ job queue */
-const LABEL = { voucher: 'Voucher', ledger: 'Statement', reminder: 'Payment reminder', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss', message: 'Message' };
+const LABEL = { voucher: 'Voucher', ledger: 'Statement', reminder: 'Payment reminder', confirmation: 'Confirmation of accounts', 'balance-sheet': 'Balance Sheet', 'profit-loss': 'Profit & Loss', message: 'Message' };
 
 /** Converts queued add-on parameters into a share request (may call Tally: only used by the worker) */
 async function toRequest(q) {
@@ -122,7 +122,7 @@ async function toRequest(q) {
     Object.assign(req, { number: v.number, voucherType: v.type });
     const tf = tallyFile(q.file);
     if (tf) req.tallyPdf = tf;
-  } else if (doc === 'ledger' || doc === 'reminder') {
+  } else if (doc === 'ledger' || doc === 'reminder' || doc === 'confirmation') {
     let l = null;
     if (q.lid && Number(q.lid) > 0) l = await tally.getLedgerById(q.lid);
     const name = l?.name || String(q.ledger || q.party || '').trim();
@@ -213,6 +213,44 @@ r.get('/bulk-today', async (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
+/**
+ * Confirmation of Accounts to every customer and/or supplier with a balance (year-end / month-end).
+ * who = debtors | creditors | all. Replies first (Tally waits), then reads the ledgers and queues one job per party.
+ */
+r.get('/confirm-all', (req, res) => {
+  try {
+    checkReady();
+    const who = /^(debtors|creditors)$/i.test(String(req.query.who || '')) ? String(req.query.who).toLowerCase() : 'all';
+    const from = String(req.query.from || ''); const to = String(req.query.tdate || '');
+    const co = tally.currentCompany() || '';
+    const whom = who === 'debtors' ? 'customers' : who === 'creditors' ? 'suppliers' : 'customers and suppliers';
+    ok(res, `Confirmation of accounts is being sent to all ${whom} with a balance, one by one in the background (within your sending limits). You can continue working. Check Gateway > WhatsApp > Sent Log.`);
+    setTimeout(async () => {
+      try {
+        const r2 = await queueConfirmations({ who, from, to, co });
+        inbox.notify(null, 'Confirmation of accounts', `${r2.queued} queued${r2.noPhone.length ? `, ${r2.noPhone.length} skipped - no mobile number: ${r2.noPhone.slice(0, 5).join(', ')}${r2.noPhone.length > 5 ? '...' : ''}` : ''}${r2.queued ? '' : ' (no party with a balance and a mobile number)'}`);
+      } catch (e) { inbox.notify(null, 'Confirmation of accounts not sent', e.message); }
+    }, 2000);
+  } catch (e) { fail(res, e); }
+});
+
+/** Queues a confirmation for each party with a non-zero balance and a WhatsApp number (also used by the dashboard) */
+async function queueConfirmations({ who = 'all', from = '', to = '', co = tally.currentCompany() || '' } = {}) {
+  const re = who === 'debtors' ? /sundry debtors/i : who === 'creditors' ? /sundry creditors/i : /sundry (debtors|creditors)/i;
+  const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+  const parties = (await tally.getLedgers()).filter((l) => re.test(l.primaryGroup || l.group) && Math.abs(l.closingBalance) >= 0.005);
+  const out = { queued: 0, noPhone: [] };
+  const ins = db.prepare('INSERT INTO jobs (req, label, party) VALUES (?,?,?)');
+  for (const l of parties) {
+    const phone = l.phone || saved[l.name];
+    if (!phone) { out.noPhone.push(l.name); continue; }
+    ins.run(JSON.stringify({ doc: 'confirmation', ledger: l.name, party: l.name, from, tdate: to, pay: 'No', bulk: 'Yes', co }), LABEL.confirmation, l.name);
+    out.queued++;
+  }
+  if (out.queued) setImmediate(worker);
+  return out;
+}
+
 /** Queue a document send. Responds immediately; the worker sends it a moment later. */
 r.get('/queue', (req, res) => {
   try {
@@ -274,7 +312,7 @@ r.get('/check', (req, res) => {
         AND (?='' OR json_extract(req,'$.vtype') IS NULL OR json_extract(req,'$.vtype')=?) AND (?='' OR json_extract(req,'$.co') IS NULL OR json_extract(req,'$.co')=?)`).get(doc, ref, ref, vtype, vtype, co, co).n;
     if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.' });
     if (!m) return ok(res, '');
-    const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
+    const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : doc === 'confirmation' ? 'The confirmation of accounts was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
     send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.` });
   } catch (e) { if (e.code === 'OFF') return send(res, { STATUS: 'OFF', MESSAGE: e.message }); fail(res, e); }
 });
