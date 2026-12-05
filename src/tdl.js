@@ -164,6 +164,11 @@ async function worker() {
           clearTimeout(limitTimer); limitTimer = setTimeout(worker, 2 * 60000);
           break;
         }
+        if (e.code === 'NOCOMPANY') { // the job's company is not open in Tally (yet): keep it, it goes out once it is
+          db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
+          clearTimeout(limitTimer); limitTimer = setTimeout(worker, 60000);
+          break;
+        }
         if (e.code === 'LIMIT') { // sending limit reached: keep the job and try again later
           db.prepare("UPDATE jobs SET status='queued', attempts=attempts-1, error=?, updated_at=CURRENT_TIMESTAMP WHERE id=?").run(e.message, job.id);
           clearTimeout(limitTimer); limitTimer = setTimeout(worker, 5 * 60000);

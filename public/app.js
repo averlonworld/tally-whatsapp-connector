@@ -181,6 +181,7 @@ function paintChips() {
 
 async function boot() {
   try { lic = await api('/license'); } catch { /* older server */ }
+  if (!token) return; // the saved sign-in had expired: the login form is showing, do not draw the app over it
   renderShell(); paintLic();
   socket = io({ auth: { token } });
   socket.on('wa-state', (s) => {
@@ -189,7 +190,12 @@ async function boot() {
   });
   socket.on('message', (m) => { refreshBadges(); window.onMessage && window.onMessage(m); if (m.direction === 'in' && page !== 'inbox') toast('New message: ' + (m.body || '').slice(0, 60)); });
   socket.on('status', (s) => { $$(`[data-mid="${s.id}"] .st`).forEach((el) => (el.innerHTML = tick(s.status))); window.onStatus && window.onStatus(s); });
-  socket.on('license', (s) => { const was = lic.active; lic = s; paintLic(); if (page === 'subscription' || was !== s.active) route(); });
+  socket.on('license', (s) => {
+    const was = lic.active; lic = s; paintLic();
+    // never redraw while someone is typing in a box on the page (e.g. the Licentic email / password)
+    const typing = document.activeElement?.matches?.('#main input, #main textarea');
+    if (!typing && (page === 'subscription' || was !== s.active)) route();
+  });
   socket.on('notification', () => refreshBadges());
   socket.on('conversation', () => window.onConversation && window.onConversation());
   try { [users, appSettings] = await Promise.all([api('/users'), api('/settings')]); } catch { /* */ }
@@ -807,15 +813,20 @@ async function pageSubscription() {
   $('#lcCheck')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { lic = await api('/license/check', { method: 'POST' }); toast(lic.active ? 'Subscription is active' : lic.message, lic.active ? 'ok' : 'err'); } catch (err) { toast(err.message, 'err'); } pageSubscription(); });
   $('#lcOut')?.addEventListener('click', async () => { if (!await confirmBox('Sign out of Licentic?', 'WhatsApp will be paused until you sign in again.', 'Sign out', true)) return; lic = await api('/license/logout', { method: 'POST' }); pageSubscription(); });
   let mfaToken = null;
-  $('#lcIn')?.addEventListener('click', async (e) => {
-    const b = e.currentTarget; b.disabled = true;
+  const lcSignIn = async () => {
+    const b = $('#lcIn'); if (!b || b.disabled) return;
+    if (!mfaToken && (!$('#lcEmail').value.trim() || !$('#lcPass').value)) { toast('Enter your Licentic email and password', 'err'); return ($('#lcEmail').value.trim() ? $('#lcPass') : $('#lcEmail')).focus(); }
+    const label = b.innerHTML; b.disabled = true; b.textContent = 'Signing in… (checking your plan with Licentic)';
     try {
       const r = await api('/license/login', { method: 'POST', body: mfaToken ? { mfaToken, code: $('#lcCode').value.trim() } : { email: $('#lcEmail').value.trim(), password: $('#lcPass').value } });
       if (r.mfaRequired) { mfaToken = r.mfaToken; $('#lcMfa').style.display = ''; $('#lcCode').focus(); toast('Enter the code from your authenticator app'); }
       else { lic = r; toast(r.active ? `Signed in. ${r.plan} active till ${r.endText}` : r.message, r.active ? 'ok' : 'err'); return pageSubscription(); }
     } catch (err) { toast(err.message, 'err'); }
-    b.disabled = false;
-  });
+    b.disabled = false; b.innerHTML = label;
+  };
+  $('#lcIn')?.addEventListener('click', lcSignIn);
+  // Enter in the email, password or code box signs in (like the dashboard login)
+  ['#lcEmail', '#lcPass', '#lcCode'].forEach((s) => $(s)?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); lcSignIn(); } }));
   $('#lrGo')?.addEventListener('click', async (e) => {
     e.currentTarget.disabled = true;
     try { const r = await api('/license/register', { method: 'POST', body: { name: $('#lrName').value.trim(), mobile: $('#lrMob').value.trim(), email: $('#lrEmail').value.trim() } }); toast(r.message, 'ok'); return pageSubscription(); }

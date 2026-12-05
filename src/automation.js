@@ -218,7 +218,8 @@ function start() {
       // every company open in Tally where WhatsApp is on, each with its own automation settings
       let open = [];
       try { open = (await tally.getCompanies()).filter((c) => companies.isEnabled(c)); open.forEach(companies.remember); } catch { /* Tally offline */ }
-      for (const co of open.length ? open : ['']) {
+      // no company open (Tally starting, on Select Company or a company's login box): ask Tally nothing else
+      for (const co of open) {
         await tally.withCompany(co, async () => {
           for (const job of [pollVouchers, runReminders, runDailySend, runOwnerSummary, runMonthlyStatements]) {
             try { await job(); } catch (e) { console.error(`automation ${co} ${job.name}:`, e.message); }

@@ -13,7 +13,9 @@ const { AsyncLocalStorage } = require('async_hooks');
 // with every call and the worker / automation run each job inside withCompany(), so every XML request names it.
 const als = new AsyncLocalStorage();
 const withCompany = (company, fn) => als.run({ company: company || '' }, fn);
-const currentCompany = () => als.getStore()?.company || tcfg().company || '';
+// Requests that must not name any company (the list of open companies itself)
+const withoutCompany = (fn) => als.run({ company: '', none: true }, fn);
+const currentCompany = () => { const s = als.getStore(); return s?.none ? '' : s?.company || tcfg().company || ''; };
 
 // Tally puts object names in attributes (<LEDGER NAME="X">) and types on every value (<AMOUNT TYPE="Amount">),
 // so attributes are parsed and then normalised: {#text, @_TYPE} -> value, @_NAME -> NAME.
@@ -44,7 +46,29 @@ async function rawPost(xml) {
     return (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
   } finally { clearTimeout(timer); }
 }
+/* Companies open (loaded) in Tally, cached for a few seconds. A request naming a company that is not open makes
+   Tally try to open it: while Tally is on Select Company or a company's login (user name / password) box that
+   blocks the box and can freeze or crash Tally. So nothing names a company until Tally shows it is open. */
+let openCache = { at: 0, list: [] };
+async function openCompanies(maxAge = 15000) {
+  if (Date.now() - openCache.at < maxAge) return openCache.list;
+  const r = await withoutCompany(async () => post(collectionRequest('WACompanies', 'Company', 'Name')));
+  openCache = { at: Date.now(), list: findList(r, 'COMPANY').map((c) => c.NAME).filter(Boolean) };
+  return openCache.list;
+}
+const unesc = (s) => String(s).replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+async function assertOpen(xml) {
+  const m = /<SVCURRENTCOMPANY>([^<]*)<\/SVCURRENTCOMPANY>/i.exec(xml);
+  if (!m || !m[1].trim()) return;
+  const want = unesc(m[1]).trim().toLowerCase();
+  const has = (list) => list.some((c) => String(c).trim().toLowerCase() === want);
+  if (has(await openCompanies())) return;
+  if (has(await openCompanies(0))) return; // just opened: look again before giving up
+  throw Object.assign(new Error(`The company "${unesc(m[1]).trim()}" is not open in Tally. Open it in Tally and try again.`), { code: 'NOCOMPANY' });
+}
+
 async function post(xml) {
+  await assertOpen(xml);
   const text = await rawPost(xml);
   if (/<LINEERROR>/i.test(text)) throw new Error('Tally: ' + (text.match(/<LINEERROR>([^<]*)/i)?.[1] || 'request error'));
   return normalise(parser.parse(text));
@@ -323,9 +347,10 @@ async function getProfitLoss(from, to) {
 async function ping() {
   if (config.tally.mock) return { connected: true, mock: true, company: 'Demo Company (mock)' };
   try {
-    const r = await post(collectionRequest('WACompany', 'Company', 'Name'));
-    const c = findList(r, 'COMPANY')[0];
-    return { connected: true, mock: false, company: currentCompany() || c?.NAME || '', url: tcfg().url };
+    const open = await openCompanies(0); // names no company, so it never makes Tally open one
+    const cur = currentCompany();
+    const company = open.find((c) => c.toLowerCase() === cur.toLowerCase()) || open[0] || '';
+    return { connected: true, mock: false, company, open, url: tcfg().url, ...(open.length ? {} : { error: 'No company is open in Tally' }) };
   } catch (e) {
     return { connected: false, mock: false, url: tcfg().url, error: e.name === 'AbortError' ? 'Timed out' : (e.cause?.code === 'ECONNREFUSED' ? 'Tally is not running or XML port is closed' : e.message) };
   }
@@ -334,8 +359,7 @@ async function ping() {
 /** Companies currently open (loaded) in Tally */
 async function getCompanies() {
   if (config.tally.mock) return ['Demo Company (mock)'];
-  const r = await post(collectionRequest('WACompanies', 'Company', 'Name'));
-  return findList(r, 'COMPANY').map((c) => c.NAME).filter(Boolean);
+  return [...await openCompanies(5000)];
 }
 
-module.exports = { withCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+module.exports = { withCompany, withoutCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
