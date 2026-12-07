@@ -1,4 +1,5 @@
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const http = require('http');
 const express = require('express');
@@ -16,12 +17,20 @@ const app = express();
 app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
 const pub = path.join(__dirname, '..', 'public');
+/* Pages name their script and styles with a version stamp (/app.js?v=...), so after an update browsers load the
+   new files at once. Without it a proxy cache (Cloudflare keeps .js/.css for 4 hours) shows the old screens. */
+const ASSET_V = crypto.createHash('sha1').update(['app.js', 'styles.css'].map((f) => fs.readFileSync(path.join(pub, f))).join('')).digest('hex').slice(0, 10);
+const page = (file) => (req, res) => {
+  const html = fs.readFileSync(path.join(pub, file), 'utf8').replace(/(href|src)="\/(app\.js|styles\.css)"/g, `$1="/$2?v=${ASSET_V}"`);
+  res.setHeader('Cache-Control', 'no-cache');
+  res.type('html').send(html);
+};
 app.use(express.json({ limit: '8mb' }));
 app.use('/api', require('./api'));
 app.use('/tdl', require('./tdl')); // called from inside Tally by the TDL add-on
 
 // Entry points used by the Tally TDL add-on buttons (Alt+W)
-app.get('/tally/send', (req, res) => res.sendFile(path.join(pub, 'send.html')));
+app.get('/tally/send', page('send.html'));
 app.get('/tally/chat', (req, res) => res.redirect('/#inbox?ledger=' + encodeURIComponent(req.query.ledger || '')));
 app.get('/tally/outstanding', (req, res) => res.redirect('/#send?tab=outstanding'));
 
@@ -40,7 +49,10 @@ app.get('/download/tdl-extras', (req, res) => {
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector-Extras.tdl"');
   res.sendFile(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector-Extras.tdl'));
 });
-app.use(express.static(pub));
+app.get(['/', '/index.html'], page('index.html'));
+app.get('/send.html', page('send.html'));
+// versioned files can be kept for a year; anything else is checked again on each load
+app.use(express.static(pub, { index: false, setHeaders: (res, file, stat) => res.setHeader('Cache-Control', /\.(js|css)$/.test(file) && res.req.query.v ? 'public, max-age=31536000, immutable' : 'no-cache') }));
 
 const server = http.createServer(app);
 const io = new Server(server);
