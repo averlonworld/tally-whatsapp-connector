@@ -124,7 +124,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |
 | `RAZORPAY_KEY_ID/SECRET` | Optional Razorpay payment links in addition to UPI |
 | `BUSINESS_*`, `COST_*` | Initial defaults (editable in Settings) |
-| `LICENTIC_PRODUCT` | **Required.** This connector's product code (or id) from Licentic's Products page. Billing is by subscription only; without it sending stays paused |
+| `LICENTIC_PRODUCT` | Optional. The connector's Licentic product code (`TALLY-WHATSAPP-CONNECTOR_UFPP`) is built in; set this only to use another product (for example in a Licentic sandbox). Billing is by subscription only |
 | `LICENTIC_PRODUCT_NAME` | Product name as it appears on the customer's licence (used to pick the right licence; optional) |
 | `LICENTIC_URL` | Licentic address (default `https://dashboard.licentic.org`) |
 | `LICENTIC_FREE_PLAN` | Leave empty: there is no free plan. Set a Licentic plan name only to show a *Start free plan* form |

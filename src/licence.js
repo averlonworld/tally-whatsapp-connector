@@ -1,8 +1,8 @@
 /**
  * Subscription licensing through Licentic (https://dashboard.licentic.org).
  *
- * This is the only way to pay: LICENTIC_PRODUCT in .env is this connector's product code (or id) in Licentic.
- * Without it nothing can be sent ("subscription not set up"). Safe mode (WA_MOCK=true) only simulates WhatsApp,
+ * This is the only way to pay: the connector's Licentic product code is built in (LICENTIC_PRODUCT in .env overrides it).
+ * Without a product nothing can be sent ("subscription not set up"). Safe mode (WA_MOCK=true) only simulates WhatsApp,
  * so it does not check the subscription. The customer signs in with their own Licentic customer account (a free-plan form shows only if
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
@@ -15,7 +15,10 @@ const settings = require('./settings');
 const inbox = require('./inbox');
 
 const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, '');
-const PRODUCT = (process.env.LICENTIC_PRODUCT || '').trim(); // product code (pricing, sign-up)
+// This connector's product in Licentic (code from its Products page). Built in, so every install checks the right
+// product without extra setup; LICENTIC_PRODUCT in .env overrides it (e.g. a test product in a Licentic sandbox).
+const DEFAULT_PRODUCT = 'TALLY-WHATSAPP-CONNECTOR_UFPP';
+const PRODUCT = (process.env.LICENTIC_PRODUCT || DEFAULT_PRODUCT).trim(); // product code (pricing, sign-up)
 const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
 const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no free plan (paid subscription only)
 const TENANT = process.env.LICENTIC_TENANT || '';
