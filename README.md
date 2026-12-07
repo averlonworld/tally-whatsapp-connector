@@ -117,6 +117,8 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 |---|---|
 | `PORT` | Connector port (default 3500). The downloaded add-on uses this port automatically. |
 | `JWT_SECRET` | Optional. Key that signs dashboard sessions; if not set, a random key is created once per install and kept in its database |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM` | Email for "Forgot password?" reset links and security notices (e.g. port 587, or 465 with `SMTP_SECURE=true`). Without `SMTP_HOST` the page explains how an administrator resets passwords |
+| `APP_URL` | Public address of the dashboard used in reset links, e.g. `https://tallywhatsapp.example.com` (set it when the connector is behind a reverse proxy) |
 | `ADMIN_EMAIL`, `ADMIN_PASSWORD` | First admin account, created on the first run only. Changing them later does not change the password: run `reset-password.bat` (or `node scripts/reset-password.js`) instead |
 | `TALLY_URL`, `TALLY_COMPANY` | Defaults for the Tally connection (editable in Settings) |
 | `TALLY_MOCK`, `WA_MOCK` | `true` = demo data / simulated WhatsApp |

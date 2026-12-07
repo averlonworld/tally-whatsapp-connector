@@ -174,17 +174,6 @@ function startSession(d) {
   try { localStorage.setItem('token', token); localStorage.setItem('me', JSON.stringify(me)); } catch { /* */ }
   boot();
 }
-function renderForgot(email) {
-  $('#root').innerHTML = authShell(`<div class="card auth-card">
-      ${authHead('Reset your password', email ? esc(email) : 'Tally WhatsApp Connector')}
-      <p style="line-height:1.6;margin-top:0">For security, passwords are reset by your organisation's administrator.</p>
-      <ol class="auth-steps"><li>Ask an administrator to open <b>Team</b> and choose <b>Change password</b> for your account.</li>
-        <li>Sign in with the temporary password they give you.</li><li>You will then choose your own new password.</li></ol>
-      <details class="auth-details"><summary>I am the administrator and cannot sign in</summary>
-        <p>The person who manages the server can set a new password for any account with the <b>reset-password</b> tool included with the connector (see the setup guide). No email is sent.</p></details>
-      <button type="button" class="auth-btn sec" id="fback">Back to sign in</button></div>`);
-  $('#fback').onclick = () => renderLogin();
-}
 const PW_RULES = [
   ['At least 8 characters', (p) => p.length >= 8],
   ['Letters and numbers', (p) => /[a-z]/i.test(p) && /[0-9]/.test(p)],
@@ -212,10 +201,98 @@ function renderSetPassword(d, current) {
     const fail = PW_RULES.find(([, t]) => !t(p)); if (fail) { authError(`Password: ${fail[0].toLowerCase()}.`); return $('#snew').focus(); }
     if (p !== $('#sconf').value) { authError('The two passwords do not match.'); return $('#sconf').focus(); }
     busy($('#sbtn'), true, 'Saving…');
-    try { await api('/auth/change-password', { method: 'POST', body: { current, password: p } }); toast('Password updated', 'ok'); startSession(d); }
+    try { const r = await api('/auth/change-password', { method: 'POST', body: { current, password: p } }); toast('Password updated', 'ok'); startSession({ ...d, token: r.token || d.token }); }
     catch (err) { authError(err.message); busy($('#sbtn'), false, 'Save and continue'); }
   };
   $('#snew').focus();
+}
+
+async function renderForgot(email) {
+  let opts = { emailReset: false };
+  try { opts = await api('/auth/options'); } catch { /* older server */ }
+  const adminHelp = (open) => `<details class="auth-details"${open ? ' open' : ''}><summary>${opts.emailReset ? 'No access to your email?' : 'I am the administrator and cannot sign in'}</summary>
+        <p>An administrator can set a temporary password for you in <b>Team → Change password</b>; you then choose your own when you sign in. If no administrator can sign in, the person who manages the server can reset any account with the <b>reset-password</b> tool included with the connector (see the setup guide).</p></details>`;
+  if (!opts.emailReset) {
+    $('#root').innerHTML = authShell(`<div class="card auth-card">
+      ${authHead('Reset your password', email ? esc(email) : 'Tally WhatsApp Connector')}
+      <p style="line-height:1.6;margin-top:0">Password reset by email is not set up on this connector, so passwords are reset by your administrator.</p>
+      <ol class="auth-steps"><li>Ask an administrator to open <b>Team</b> and choose <b>Change password</b> for your account.</li>
+        <li>Sign in with the temporary password they give you.</li><li>You will then choose your own new password.</li></ol>
+      ${adminHelp(false)}
+      <button type="button" class="auth-btn sec" id="fback">Back to sign in</button></div>`);
+    $('#fback').onclick = () => renderLogin();
+    return;
+  }
+  $('#root').innerHTML = authShell(`<form class="card auth-card" id="fform" novalidate>
+      ${authHead('Reset your password', 'We will email you a secure link')}
+      <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+      <label class="f" for="femail">Email</label>
+      <input id="femail" type="email" value="${esc(email || lastEmail())}" placeholder="name@company.com" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="off">
+      <div class="hint">Enter the email you sign in with. The link is valid for 30 minutes and works once.</div>
+      <button type="submit" id="fbtn" class="auth-btn">Send reset link</button>
+      <button type="button" class="auth-link center" id="fback">Back to sign in</button>
+      <div style="margin-top:14px">${adminHelp(false)}</div></form>`);
+  $('#fback').onclick = () => renderLogin();
+  $('#fform').onsubmit = async (e) => {
+    e.preventDefault(); authError('');
+    const em = $('#femail').value.trim();
+    if (!/^[^\s@]+@[^\s@]+$/.test(em)) { authError('Enter a valid email address.'); return $('#femail').focus(); }
+    busy($('#fbtn'), true, 'Sending…');
+    try { await api('/auth/forgot', { method: 'POST', body: { email: em } }); renderResetSent(em); }
+    catch (err) { authError(err.message); busy($('#fbtn'), false, 'Send reset link'); }
+  };
+  $('#femail').focus();
+}
+function renderResetSent(email) {
+  $('#root').innerHTML = authShell(`<div class="card auth-card">
+      ${authHead('Check your email', esc(email))}
+      <div class="auth-note">${ic('check')}<span>If an account exists for this email, we have sent a link to reset the password.</span></div>
+      <ol class="auth-steps"><li>Open the email "Reset your password".</li><li>Click <b>Choose a new password</b> within 30 minutes.</li><li>Sign in with your new password.</li></ol>
+      <p class="hint" style="margin-top:0">No email after a few minutes? Check your spam folder, make sure the email address is the one you sign in with, or send it again.</p>
+      <button type="button" class="auth-btn" id="rback">Back to sign in</button>
+      <button type="button" class="auth-link center" id="ragain">Send the link again</button></div>`);
+  $('#rback').onclick = () => renderLogin();
+  $('#ragain').onclick = () => renderForgot(email);
+}
+async function renderReset(tok) {
+  history.replaceState(null, '', location.pathname); // keep the one-time link out of the address bar and history
+  let chk = { valid: false };
+  try { chk = await api('/auth/reset/' + encodeURIComponent(tok)); } catch { /* */ }
+  if (!chk.valid) {
+    $('#root').innerHTML = authShell(`<div class="card auth-card">
+      ${authHead('Link not valid', 'Tally WhatsApp Connector')}
+      <div class="auth-alert">${ic('alert')}<span>This reset link has expired or was already used. Links work once, for 30 minutes.</span></div>
+      <button type="button" class="auth-btn" id="rnew">Request a new link</button>
+      <button type="button" class="auth-link center" id="rback">Back to sign in</button></div>`);
+    $('#rnew').onclick = () => renderForgot('');
+    $('#rback').onclick = () => renderLogin();
+    return;
+  }
+  $('#root').innerHTML = authShell(`<form class="card auth-card" id="rform" novalidate>
+      ${authHead('Choose a new password', esc(chk.email))}
+      <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
+      ${pwField('rnew1', 'New password', 'new-password')}
+      <ul class="pw-rules" id="rrules">${PW_RULES.map(([t]) => `<li>${ic('check')}<span>${t}</span></li>`).join('')}</ul>
+      ${pwField('rnew2', 'Confirm new password', 'new-password')}
+      <div id="authCaps" class="auth-caps hidden">${ic('alert')} Caps Lock is on</div>
+      <button type="submit" id="rbtn" class="auth-btn">Save new password</button>
+      <button type="button" class="auth-link center" id="rback">Back to sign in</button></form>`);
+  const f = $('#rform'); wireAuthForm(f);
+  $('#rnew1').oninput = () => { const p = $('#rnew1').value; $$('#rrules li').forEach((li, i) => li.classList.toggle('ok', PW_RULES[i][1](p))); };
+  $('#rback').onclick = () => renderLogin();
+  f.onsubmit = async (e) => {
+    e.preventDefault(); authError('');
+    const p = $('#rnew1').value;
+    const fail = PW_RULES.find(([, t]) => !t(p)); if (fail) { authError(`Password: ${fail[0].toLowerCase()}.`); return $('#rnew1').focus(); }
+    if (p !== $('#rnew2').value) { authError('The two passwords do not match.'); return $('#rnew2').focus(); }
+    busy($('#rbtn'), true, 'Saving…');
+    try {
+      await api('/auth/reset', { method: 'POST', body: { token: tok, password: p } });
+      try { localStorage.removeItem('token'); localStorage.removeItem('me'); } catch { /* */ }
+      token = null; renderLogin('Your password has been changed. Sign in with your new password.');
+    } catch (err) { authError(err.message); busy($('#rbtn'), false, 'Save new password'); }
+  };
+  $('#rnew1').focus();
 }
 
 /* ---------- Shell ---------- */
@@ -302,7 +379,8 @@ async function showNotifications() {
   await api('/notifications/read', { method: 'POST' }); refreshBadges();
 }
 
-window.onhashchange = route;
+// a reset link opened in a tab where the connector is already open
+window.onhashchange = () => (location.hash.startsWith('#reset=') ? renderReset(decodeURIComponent(location.hash.slice(7))) : route());
 function route() {
   $$('.pop').forEach((x) => x.remove());
   if (!$('#pgTitle')) return;
@@ -992,7 +1070,7 @@ async function pageTeam() {
   $$('[data-tog]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); pageTeam(); }));
   $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
-    try { await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
+    try { const r = await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); if (r.token) { token = r.token; try { localStorage.setItem('token', token); } catch { /* */ } } toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
 }
 
 /* ---------- Settings ---------- */
@@ -1147,4 +1225,5 @@ async function pageSettings(params) {
 }
 
 /* ---------- Start ---------- */
-if (token && me) boot(); else renderLogin();
+if (location.hash.startsWith('#reset=')) renderReset(decodeURIComponent(location.hash.slice(7)));
+else if (token && me) boot(); else renderLogin();

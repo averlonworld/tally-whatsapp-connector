@@ -101,6 +101,11 @@ const ucols = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
 if (!ucols.includes('last_login')) db.exec('ALTER TABLE users ADD COLUMN last_login TEXT');
 // 1 = must choose a new password at the next sign-in (a password an admin set for someone else)
 if (!ucols.includes('must_change')) db.exec('ALTER TABLE users ADD COLUMN must_change INTEGER NOT NULL DEFAULT 0');
+// sessions signed in before this time stop working (set whenever the password changes)
+if (!ucols.includes('pw_changed_at')) db.exec('ALTER TABLE users ADD COLUMN pw_changed_at TEXT');
+// "Forgot password?" links: only a SHA-256 of the token is kept
+db.exec(`CREATE TABLE IF NOT EXISTS password_resets (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, token_hash TEXT NOT NULL UNIQUE,
+  expires_at TEXT NOT NULL, used_at TEXT, ip TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP)`);
 const tcols = db.prepare('PRAGMA table_info(tickets)').all().map((c) => c.name);
 if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies TEXT DEFAULT '[]'");
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');

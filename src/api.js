@@ -17,9 +17,23 @@ r.post('/auth/login', (req, res) => {
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 
+// Forgot password (email link). The link's address comes from APP_URL, or else the address the page was opened on.
+r.get('/auth/options', (req, res) => res.json({ emailReset: auth.emailReady() }));
+r.post('/auth/forgot', async (req, res) => {
+  try {
+    await auth.requestReset(req.body?.email, req.ip, process.env.APP_URL || `${req.protocol}://${req.get('host')}`);
+    res.json({ ok: true });
+  } catch (e) { console.error('[auth] reset email:', e.message); res.status(e.status || 500).json({ error: e.status ? e.message : 'The email could not be sent right now. Try again in a few minutes, or ask your administrator.' }); }
+});
+r.get('/auth/reset/:token', (req, res) => res.json(auth.checkReset(req.params.token)));
+r.post('/auth/reset', (req, res) => {
+  try { auth.resetWithToken(req.body?.token, req.body?.password); res.json({ ok: true }); }
+  catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+
 r.use(auth.requireAuth);
 r.post('/auth/change-password', (req, res) => {
-  try { auth.changePassword(req.user.id, req.body?.current, req.body?.password); res.json({ ok: true }); }
+  try { res.json({ ok: true, token: auth.changePassword(req.user.id, req.body?.current, req.body?.password) }); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 r.get('/me', (req, res) => res.json(db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user.id)));
@@ -387,9 +401,10 @@ r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(
   if (password) {
     const target = db.prepare('SELECT email FROM users WHERE id=?').get(req.params.id);
     const bad = auth.passwordProblem(password, target?.email); if (bad) throw new Error('Password: ' + bad);
-    // set by an admin for someone else = temporary; they choose their own at the next sign-in
-    const temp = Number(req.params.id) !== req.user.id ? 1 : 0;
-    db.prepare('UPDATE users SET password=?, must_change=? WHERE id=?').run(bcrypt.hashSync(password, 10), temp, req.params.id);
+    // set by an admin for someone else = temporary; they choose their own at the next sign-in. Their open sessions end.
+    const self = Number(req.params.id) === req.user.id;
+    auth.setPassword(req.params.id, password, { mustChange: !self });
+    if (self) return res.json({ ok: true, token: auth.sign(db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id)) });
   }
   res.json({ ok: true });
 }));

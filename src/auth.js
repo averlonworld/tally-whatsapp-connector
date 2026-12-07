@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const db = require('./db');
 const settings = require('./settings');
+const mailer = require('./mailer');
 
 /* Session signing key. JWT_SECRET from .env when set; otherwise a random key made once for this install and kept in
    its database. (The old fallback was a fixed word in the source code, so anyone could forge a sign-in.) */
@@ -68,12 +69,92 @@ function changePassword(userId, current, next) {
   if (String(next) === String(current)) throw Object.assign(new Error('Choose a password different from the current one.'), { status: 400 });
   const bad = passwordProblem(next, u.email);
   if (bad) throw Object.assign(new Error(bad), { status: 400 });
-  db.prepare('UPDATE users SET password=?, must_change=0 WHERE id=?').run(bcrypt.hashSync(String(next), 10), u.id);
+  setPassword(u.id, next, { mustChange: false });
   console.log(`[auth] password changed for "${u.email}"`);
+  notifyChanged(u);
+  return sign(u); // a fresh session: sessions from before the change no longer work
 }
 
+/** Store a new password; sessions signed in before this moment stop working */
+function setPassword(userId, password, { mustChange = false } = {}) {
+  db.prepare("UPDATE users SET password=?, must_change=?, pw_changed_at=datetime('now') WHERE id=?")
+    .run(bcrypt.hashSync(String(password), 10), mustChange ? 1 : 0, userId);
+}
+function notifyChanged(u) {
+  if (!mailer.configured()) return;
+  mailer.send({
+    to: u.email, subject: 'Your password was changed',
+    text: `The password of your Tally WhatsApp Connector account (${u.email}) was just changed.
+
+If you did not do this, ask your administrator to reset your password straight away.`,
+    html: mailer.layout({ heading: 'Your password was changed', paras: [`The password of your Tally WhatsApp Connector account (${u.email}) was just changed.`, 'If you did not do this, ask your administrator to reset your password straight away.'] }),
+  }).catch((e) => console.error('[auth] could not send the password changed email:', e.message));
+}
+
+/* ---- Forgot password: one-time link by email. Only a hash of the link's token is stored; 30 minutes; one use. */
+const RESET_MIN = 30;
+const sha = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+const asked = new Map(); // limit reset emails: 3 per email and 10 per address an hour
+function tooMany(key, max) { const a = (asked.get(key) || []).filter((t) => Date.now() - t < 3600000); asked.set(key, [...a, Date.now()]); return a.length >= max; }
+async function requestReset(email, ip, baseUrl) {
+  email = String(email || '').trim().toLowerCase();
+  if (!mailer.configured()) throw Object.assign(new Error('Email is not set up on this connector. Ask your administrator to reset your password.'), { status: 400 });
+  if (!/^[^\s@]+@[^\s@]+$/.test(email)) throw Object.assign(new Error('Enter a valid email address.'), { status: 400 });
+  // the same answer whether or not the account exists, so the page does not reveal who has an account
+  if (tooMany('e:' + email, 3) | tooMany('ip:' + ip, 10)) { console.warn(`[auth] reset requests limited for "${email}" from ${ip}`); return; }
+  const u = db.prepare('SELECT * FROM users WHERE lower(email)=? AND active=1').get(email);
+  if (!u) { console.warn(`[auth] reset requested for unknown "${email}" from ${ip}`); return; }
+  const token = crypto.randomBytes(32).toString('base64url');
+  db.prepare("UPDATE password_resets SET used_at=datetime('now') WHERE user_id=? AND used_at IS NULL").run(u.id); // older links stop working
+  db.prepare(`INSERT INTO password_resets (user_id, token_hash, expires_at, ip) VALUES (?,?,datetime('now','+${RESET_MIN} minutes'),?)`).run(u.id, sha(token), ip);
+  const url = `${String(baseUrl).replace(/\/+$/, '')}/#reset=${token}`;
+  await mailer.send({
+    to: u.email, subject: 'Reset your password',
+    text: `Hello ${u.name || ''},
+
+We received a request to reset the password of your Tally WhatsApp Connector account (${u.email}).
+
+Open this link to choose a new password (valid for ${RESET_MIN} minutes, works once):
+${url}
+
+If you did not ask for this, ignore this email: your password stays the same.`,
+    html: mailer.layout({
+      heading: 'Reset your password',
+      paras: [`Hello ${u.name || ''},`, `We received a request to reset the password of your Tally WhatsApp Connector account (${u.email}).`, `Choose a new password with the button below. The link is valid for ${RESET_MIN} minutes and works once.`],
+      button: { label: 'Choose a new password', url },
+      foot: 'If you did not ask for this, ignore this email: your password stays the same.',
+    }),
+  });
+  console.log(`[auth] reset link sent to "${u.email}" (asked from ${ip})`);
+}
+function resetRow(token) {
+  if (!/^[A-Za-z0-9_-]{40,60}$/.test(String(token || ''))) return null;
+  return db.prepare(`SELECT r.id, r.user_id, u.email, u.name FROM password_resets r JOIN users u ON u.id=r.user_id
+    WHERE r.token_hash=? AND r.used_at IS NULL AND r.expires_at > datetime('now') AND u.active=1`).get(sha(token));
+}
+const maskEmail = (e) => String(e).replace(/^(.{2})[^@]*(@.*)$/, (m, a, b) => a + '•••' + b);
+function checkReset(token) { const r = resetRow(token); return r ? { valid: true, email: maskEmail(r.email) } : { valid: false }; }
+function resetWithToken(token, password) {
+  const r = resetRow(token);
+  if (!r) throw Object.assign(new Error('This reset link is not valid any more (links work once, for 30 minutes). Request a new one.'), { status: 400 });
+  const bad = passwordProblem(password, r.email);
+  if (bad) throw Object.assign(new Error(bad), { status: 400 });
+  setPassword(r.user_id, password, { mustChange: false });
+  db.prepare("UPDATE password_resets SET used_at=datetime('now') WHERE user_id=? AND used_at IS NULL").run(r.user_id);
+  for (const k of fails.keys()) if (k.startsWith(`e:${r.email.toLowerCase()}|`)) fails.delete(k); // lift a wrong-password lock
+  console.log(`[auth] password reset by email link for "${r.email}"`);
+  notifyChanged(r);
+}
+
+/** A signed session that is still valid: the user is active and has not changed password since signing in */
 function verify(token) {
-  try { return jwt.verify(token, SECRET); } catch { return null; }
+  try {
+    const p = jwt.verify(token, SECRET);
+    const u = db.prepare('SELECT active, pw_changed_at FROM users WHERE id=?').get(p.id);
+    if (!u || !u.active) return null;
+    if (u.pw_changed_at && p.iat < Math.floor(Date.parse(u.pw_changed_at.replace(' ', 'T') + 'Z') / 1000)) return null;
+    return p;
+  } catch { return null; }
 }
 
 function requireAuth(req, res, next) {
@@ -90,4 +171,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { login, changePassword, passwordProblem, verify, requireAuth, requireAdmin };
+module.exports = { login, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };

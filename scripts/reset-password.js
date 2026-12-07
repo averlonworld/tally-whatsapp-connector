@@ -51,7 +51,7 @@ const finish = (code, msg) => { if (msg) console.log(msg); rl.close(); process.e
   if (p1 !== p2) return finish(1, 'The two passwords are different. Nothing changed.');
 
   const hash = bcrypt.hashSync(p1, 10);
-  if (u) db.prepare('UPDATE users SET password=?, active=1, must_change=0 WHERE id=?').run(hash, u.id);
+  if (u) db.prepare("UPDATE users SET password=?, active=1, must_change=0, pw_changed_at=datetime('now') WHERE id=?").run(hash, u.id);
   else {
     db.prepare("INSERT INTO users (name,email,password,role) VALUES (?,?,?,'admin')").run(email.split('@')[0], email.toLowerCase(), hash);
     u = { email: email.toLowerCase() };
