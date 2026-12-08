@@ -7,6 +7,10 @@
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
  *
+ * One plan per TallyPrime serial number: it covers every WhatsApp number linked here and every company of that serial.
+ * The first time the plan is active with Tally running, it is bound to Tally's serial number (kept per licence key, also
+ * after signing out); on a Tally with another serial it does not work ("each Tally serial needs its own plan").
+ *
  * When the subscription has ended (or cannot be verified for 72 hours), WhatsApp is paused: messages are refused,
  * the WhatsApp session is disconnected (kept linked, no new QR needed) and the dashboard and Tally show "buy a plan".
  * After renewing, "Check again" (or the 6-hourly check) resumes everything.
@@ -124,22 +128,38 @@ function check({ force = false } = {}) {
           endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
         const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
         all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
-        // one plan per WhatsApp number: every active, unexpired licence of this product is one number
-        // (a licence sold for several numbers says how many: users / quantity / seats)
-        const seats = all.filter((l) => l.status === 'active' && new Date(l.endDate) > new Date())
-          .reduce((n, l) => n + Math.max(1, Math.floor(Number(l.users ?? l.quantity ?? l.seats) || 1)), 0);
-        const best = all.pop();
-        s = store({ ...load(), seats, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
+        // one plan per Tally serial: prefer the active licence already bound to this Tally's serial, then one not bound yet
+        const cur = currentSerial(); const bound = bindings();
+        const usable = (l) => l.status === 'active' && new Date(l.endDate) > new Date();
+        const mine = cur && all.filter(usable).find((l) => l.licenseKey && bound[l.licenseKey] === cur);
+        const free = all.filter(usable).find((l) => !l.licenseKey || !bound[l.licenseKey]);
+        const best = mine || (cur ? free : null) || all.pop();
+        s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
       }
     }
+    bindSerial();
     applyState();
     return status();
   })().finally(() => { checking = null; });
   return checking;
 }
+
+/* ---- Tally serial binding: { licenseKey: serial } in settings raw 'licenceSerials' (not cleared by signing out) */
+const currentSerial = () => require('./companies').serialInfo().serial;
+const bindings = () => { try { return JSON.parse(settings.raw('licenceSerials') || '{}'); } catch { return {}; } };
+const boundSerial = (s = load()) => (s.licenseKey ? bindings()[s.licenseKey] || '' : '');
+/** The plan is active and Tally is running with a serial: bind the plan to that serial (once) */
+function bindSerial() {
+  const s = load(); const cur = currentSerial();
+  if (!cur || !s.licenseKey || SAFE || boundSerial(s)) return;
+  if (s.status !== 'active' || !s.endDate || new Date(s.endDate) <= new Date()) return;
+  settings.setRaw('licenceSerials', JSON.stringify({ ...bindings(), [s.licenseKey]: cur }));
+  console.log(`[licence] plan bound to Tally serial ${cur}`);
+}
+const maskSn = (x) => (x ? String(x).replace(/.(?=.{3})/g, '•') : '');
 
 function evaluate(s = load()) {
   if (SAFE) return { active: true, reason: 'SAFE_MODE' };
@@ -149,6 +169,8 @@ function evaluate(s = load()) {
   if (s.status && !['active'].includes(s.status)) return { active: false, reason: String(s.status).toUpperCase() };
   if (new Date(s.endDate) <= new Date()) return { active: false, reason: 'EXPIRED' };
   if (!s.lastOk || Date.now() - new Date(s.lastOk).getTime() > GRACE_MS) return { active: false, reason: 'UNVERIFIED' };
+  const b = boundSerial(s); const cur = currentSerial();
+  if (b && cur && b !== cur) return { active: false, reason: 'OTHER_SERIAL' };
   return { active: true, reason: '' };
 }
 
@@ -167,6 +189,7 @@ function status() {
     UNVERIFIED: (s.token || s.refreshToken)
       ? 'The subscription could not be checked for 3 days. Connect to the internet and press "Check again".'
       : 'Set your Licentic password from the email we sent, then sign in here to keep your plan verified.',
+    OTHER_SERIAL: `This plan is for the Tally with serial number ${maskSn(boundSerial(s))}, but this Tally has serial ${maskSn(currentSerial())}. One plan covers one Tally serial number with all its companies and WhatsApp numbers: buy a plan for this Tally, or contact support to move the plan.`,
     SUSPENDED: 'Your subscription is suspended. Contact support.', REVOKED: 'Your subscription was cancelled. Buy a plan to continue.',
   }[e.reason] || (e.active ? '' : 'Your subscription is not active. Buy a plan to continue.');
   return {
@@ -175,15 +198,17 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
-    seats: SAFE ? null : e.active ? Math.max(1, Number(s.seats) || 1) : 0, // WhatsApp numbers the plans cover (null = no limit)
+    // one plan per Tally serial: every WhatsApp number and company of it
+    tallySerial: currentSerial(), boundSerial: boundSerial(s),
   };
 }
 
 /** Pause / resume WhatsApp when the subscription state changes */
 function applyState() {
+  bindSerial();
   const st = status();
   const wa = require('./whatsapp');
-  if (lastActive === st.active) { if (st.active) wa.syncSeats(); return; } // plans bought / numbers added
+  if (lastActive === st.active) { if (st.active) wa.syncSeats(); return; } // numbers added
   const was = lastActive; lastActive = st.active;
   if (!st.active) { wa.suspend(st.message); if (was === true) inbox.notify(null, 'Subscription ended – WhatsApp paused', st.message); }
   else { wa.resume(); setTimeout(() => require('./tdl').worker(), 8000); if (was === false) inbox.notify(null, 'Subscription active', `WhatsApp is back on. Plan ${st.plan}, valid till ${st.endText}.`); }
@@ -283,4 +308,4 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };

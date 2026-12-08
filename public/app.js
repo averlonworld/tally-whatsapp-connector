@@ -1144,7 +1144,8 @@ async function pageSubscription() {
   const statusCard = !lic.email ? '' : `<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><div class="grow">
       <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
       ${lic.endDate ? `<div>${lic.daysLeft !== null && lic.daysLeft <= 0 ? 'Ended on' : 'Valid till'} <b>${esc(lic.endText)}</b>${lic.daysLeft > 0 ? ` · ${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'} left` : ''}${lic.autoRenew ? ' · auto-renew on' : ''}</div>` : ''}
-      <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div></div>
+      <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div>
+      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number, with all its companies and WhatsApp numbers.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
     ${!lic.active ? `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c)"><b>WhatsApp is paused.</b> ${esc(lic.message)} Queued documents go out automatically once the plan is active.</div>` : ''}
     ${lic.notice ? `<div class="hint" style="margin-top:8px">${esc(lic.notice)}</div>` : ''}</div>`;
@@ -1293,6 +1294,7 @@ async function paneNumbers(P) {
         <div class="mut" style="font-size:12.5px">${a.kind === 'personal' ? `${ic('user')} ${esc(a.owner_name || '')}'s own WhatsApp` : `${ic('store')} Company number`}${num ? ` · +${esc(num)}` : ''} · ${a.chats} chat${a.chats === 1 ? '' : 's'}</div></div>${waPill(a)}</div>
       ${a.paused ? `<div class="auth-note" style="margin-bottom:10px">${ic('alert')}<span>${esc(a.paused)}</span></div>` : ''}
       ${a.manage && s.status === 'qr' && s.qr ? `<div class="qr-box" style="margin-bottom:8px"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on ${a.kind === 'personal' ? `${esc(a.owner_name || 'the')}'s` : 'the company'} phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b> → <b>Linked devices</b></li><li>Tap <b>Link a device</b> and point the phone at this code</li></ol></div>` : ''}
+      ${a.kind === 'company' ? `<div class="hint" style="margin:0 0 4px">${ic('book')} Tally companies sending from it: ${a.companies?.length ? a.companies.map(esc).join(', ') : '<span class="mut">none</span>'}</div>` : ''}
       ${admin ? `<div class="hint" style="margin:0 0 10px">Who can see its chats: ${seen(a)}</div>` : `<div class="hint" style="margin:0 0 10px">Your access: ${LEVEL_TXT[a.level] || ''}</div>`}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${a.manage && !a.paused && s.status !== 'connected' && s.status !== 'qr' ? `<button class="sm" data-link="${a.id}">${ic('link')} Link this number</button>` : ''}
@@ -1305,8 +1307,8 @@ async function paneNumbers(P) {
   P.innerHTML = `<div class="card" style="background:var(--brand-l);border:0"><div style="display:flex;gap:12px;align-items:flex-start"><span style="color:var(--brand-d)">${ic('phone')}</span><div class="grow">
       <b>Link several WhatsApp numbers</b>: a <b>Company number</b> shared by the team, or a team member's <b>own WhatsApp</b>. Every chat on a linked number, groups included, comes into the Inbox.
       For each number the admin chooses who can see it: <b>All chats</b> or <b>Unassigned + own chats</b> (chats assigned to them). Admins see every number; the owner of an individual number always sees its chats.
-      Tally, automation and reminders send from the <b>Main</b> number; a campaign or a new chat can pick any number.
-      ${admin && !r.safeMode ? `<div class="hint" style="margin-top:6px">Each WhatsApp number needs its own plan: your plans cover <b>${r.seats ?? 0}</b> number${r.seats === 1 ? '' : 's'}, ${waAccounts.length} added. Numbers beyond your plans stay paused (<a href="#subscription">Subscription</a>).</div>` : ''}
+      Each Tally company sends its documents, automation and reminders from the Company number chosen for it (default: the <b>Main</b> number); a campaign or a new chat can pick any number.
+      ${admin ? `<div class="hint" style="margin-top:6px">${ic('book')} One plan per Tally serial number covers all these WhatsApp numbers and every company of that Tally${r.serial?.serial ? ` (this Tally: serial <b>${esc(r.serial.serial)}</b>${r.serial.companies.length ? `, companies: ${r.serial.companies.map(esc).join(', ')}` : ''})` : r.serial?.edu ? ' (this Tally is in Educational mode: no serial number)' : ''}. Choose which number each company sends from in <a href="#settings?tab=companies">Settings → Companies</a>.</div>` : ''}
       ${r.safeMode ? '<div class="hint" style="margin-top:6px">Safe mode: numbers are simulated, nothing is sent.</div>' : ''}</div>
       ${admin ? `<button id="naAdd">${ic('plus')} Add number</button>` : ''}</div></div>
     ${waAccounts.map(card).join('') || empty('phone', 'No WhatsApp number you can see', 'Ask an admin to give you access to a number.')}`;
@@ -1443,12 +1445,19 @@ async function pageSettings(params) {
   } else if (tab === 'companies') {
     const d = await api('/companies');
     const tri = (id, v) => `<select data-k="${id}" style="width:100%"><option value="" ${v === undefined || v === null || v === '' ? 'selected' : ''}>As main</option><option value="1" ${v === true ? 'selected' : ''}>On</option><option value="0" ${v === false ? 'selected' : ''}>Off</option></select>`;
-    P.innerHTML = `${ro}<div class="card"><h3>Companies in Tally</h3><p class="mut" style="margin-top:0">One WhatsApp number can serve several Tally companies. Choose where WhatsApp works; in other companies the Tally add-on stays quiet. The company's name goes on its messages and PDFs automatically. Each company can switch automation on or off for itself (<i>As main</i> = use the Automation page).</p>
+    const multi = d.numbers.length > 1;
+    const numSel = (c) => `<select class="coNum" style="width:100%">${d.numbers.map((n) => `<option value="${n.is_default ? '' : n.id}" ${n.id === c.accountId ? 'selected' : ''}>📱 ${esc(n.name)}${n.is_default ? ' (main)' : ''}</option>`).join('')}</select>`;
+    const sn = d.serial || {};
+    P.innerHTML = `${ro}<div class="card" style="background:var(--brand-l);border:0;margin-bottom:16px"><div style="display:flex;gap:12px;align-items:flex-start"><span style="color:var(--brand-d)">${ic('book')}</span><div class="grow">
+        ${sn.serial ? `<b>Tally serial number ${esc(sn.serial)}</b>${sn.companies.length ? ` · companies: ${sn.companies.map(esc).join(', ')}` : ''}` : sn.edu ? '<b>This Tally is in Educational mode</b> (no serial number)' : '<b>Tally serial number not read yet</b>: open TallyPrime with a company loaded.'}
+        <div class="mut" style="font-size:12.5px;margin-top:4px">One plan per Tally serial number covers all its companies and all linked WhatsApp numbers. Each company can send from its own Company number${multi ? '' : ' (add more under <a href="#settings?tab=numbers">WhatsApp numbers</a>)'}.</div></div></div></div>
+      <div class="card"><h3>Companies in Tally</h3><p class="mut" style="margin-top:0">Several Tally companies can share one WhatsApp number, or each can have its own. Choose where WhatsApp works; in other companies the Tally add-on stays quiet. The company's name goes on its messages and PDFs automatically. Each company can switch automation on or off for itself (<i>As main</i> = use the Automation page).</p>
       <div class="seg" id="coMode" style="margin-bottom:14px"><button data-k="all" class="${d.mode !== 'selected' ? 'on' : ''}">All companies</button><button data-k="selected" class="${d.mode === 'selected' ? 'on' : ''}">Only ticked companies</button></div>
       ${d.list.length ? `<div id="coTbl">${d.list.map((c) => { const a = c.profile.automation || {}; return `<div class="coRow" data-co="${esc(c.name)}" style="border:1px solid var(--bd);border-radius:10px;padding:12px 14px;margin-bottom:10px">
         <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:10px"><input type="checkbox" class="coOn" ${c.enabled ? 'checked' : ''}> ${esc(c.name)}
-          <span class="mut" style="font-weight:400;font-size:12px">${c.open ? '● open in Tally' : 'not open now'}</span></label>
+          <span class="mut" style="font-weight:400;font-size:12px">${c.open ? '● open in Tally' : 'not open now'}${c.serial && c.serial !== sn.serial ? ` · Tally serial ${esc(c.serial)}` : ''}</span></label>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px">
+          ${multi ? `<div><label>Sends from WhatsApp number</label>${numSel(c)}</div>` : ''}
           <div><label>Name on messages & PDFs</label><input class="coName" value="${esc(c.profile.displayName || '')}" placeholder="${esc(c.name)}"></div>
           <div><label>GSTIN</label><input class="coGst" value="${esc(c.profile.gstin || '')}" placeholder="as Business profile"></div>
           <div><label>UPI ID</label><input class="coUpi" value="${esc(c.profile.upiId || '')}" placeholder="as Business profile"></div>
@@ -1466,7 +1475,7 @@ async function pageSettings(params) {
     $('#coSave')?.addEventListener('click', async () => {
       const tv = (v) => (v === '1' ? true : v === '0' ? false : null);
       const list = $$('#coTbl .coRow').map((tr) => ({ name: tr.dataset.co, enabled: $('.coOn', tr).checked,
-        profile: { displayName: $('.coName', tr).value.trim(), gstin: $('.coGst', tr).value.trim(), upiId: $('.coUpi', tr).value.trim(),
+        profile: { ...($('.coNum', tr) ? { accountId: Number($('.coNum', tr).value) || null } : {}), displayName: $('.coName', tr).value.trim(), gstin: $('.coGst', tr).value.trim(), upiId: $('.coUpi', tr).value.trim(),
           automation: Object.fromEntries($$('select[data-k]', tr).map((x) => [x.dataset.k, tv(x.value)])) } }));
       if (mode === 'selected' && !list.some((x) => x.enabled)) return toast('Tick at least one company', 'err');
       try { await api('/companies', { method: 'PUT', body: { mode, list } }); toast('Companies saved', 'ok'); } catch (e) { toast(e.message, 'err'); }

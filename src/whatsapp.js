@@ -3,7 +3,8 @@
  *
  * Several numbers can be linked (see accounts.js): a Company number or a team member's own number. Each has its own
  * session (number 1 keeps the original folder data/wa-auth, others use data/wa-auth-<id>), its own sending queue and
- * its own sending limits. Everything that does not name a number (Tally, automation, campaigns) uses the main number.
+ * its own sending limits. Everything that does not name a number (Tally, automation, reminders) uses the number of the
+ * Tally company it works for (Settings > Companies), else the main number. One plan covers every number of a Tally serial.
  *
  * Chats include groups (one chat per group, messages show who wrote them) and messages sent from the phone itself.
  * Right after linking, WhatsApp shares recent chats; they are imported so the inbox starts with the existing chats.
@@ -24,8 +25,10 @@ const HISTORY_PER_CHAT = 40; const HISTORY_MAX = 4000; // messages imported when
 
 /* ---------------------------------------------------------------- sessions */
 const sessions = new Map(); // accountId -> session
+/** No number named: the number of the Tally company being worked on (Tally, automation run per company), else the main one */
+const companyAccount = () => accounts.forCompany(require('./tally').currentCompany());
 function session(id) {
-  id = accounts.pick(id);
+  id = id && accounts.exists(id) ? Number(id) : companyAccount();
   if (!sessions.has(id)) {
     sessions.set(id, { id, sock: null, state: { status: 'disconnected', qr: null, me: null }, suspended: false, gen: 0,
       chain: Promise.resolve(), lastSentAt: 0, groups: new Map(), authDir: path.join(config.dataDir, id === 1 ? 'wa-auth' : `wa-auth-${id}`) });
@@ -57,19 +60,10 @@ function demoSock(s) {
   };
 }
 
-/* ---- Subscription: one plan per WhatsApp number. Numbers beyond the plans bought stay paused. */
-function seatInfo() {
+/* ---- Subscription: one plan per Tally serial number covers every linked WhatsApp number and every company of it */
+function pausedReason() {
   const lic = require('./licence').status();
-  const ids = accounts.list().map((a) => a.id); // main number first
-  const seats = lic.safeMode ? ids.length : lic.active ? Math.max(1, Number(lic.seats) || 1) : 0;
-  return { lic, ids, seats };
-}
-function pausedReason(id) {
-  const { lic, ids, seats } = seatInfo();
-  if (!lic.active) return lic.message || 'Subscription ended';
-  const rank = ids.indexOf(Number(id));
-  if (rank >= seats) return `Each WhatsApp number needs its own plan: ${seats} plan${seats === 1 ? '' : 's'} for ${ids.length} numbers. Buy another plan for this number (Subscription page), then press "Check again".`;
-  return null;
+  return lic.active ? null : lic.message || 'Subscription ended';
 }
 function pause(s, reason) {
   if (s.suspended) { if (s.state.error !== reason) setState(s, { error: reason }); return; }
@@ -337,7 +331,7 @@ async function checkNumber(s, jid) {
 /* ---- Sending limits: protect each linked number from being flagged for bulk sending ----
  * gapSeconds: minimum pause between two messages; perHour / perDay: caps (0 = no cap), per number. */
 function limitStatus(accountId) {
-  const id = accounts.pick(accountId);
+  const id = session(accountId).id;
   const l = require('./settings').get('limits');
   const count = (since) => db.prepare(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
     WHERE m.direction='out' AND m.status!='failed' AND cv.account_id=? AND m.created_at >= datetime('now', ?) AND ${realOnly('m.wa_id')}

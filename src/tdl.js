@@ -96,7 +96,13 @@ function tdate(s) {
 
 /* ------------------------------------------------------------------ cached Tally status */
 let tallyState = { connected: false, company: '' };
-async function refreshTally() { try { tallyState = await tally.ping(); } catch { /* keep last */ } }
+async function refreshTally() {
+  try { tallyState = await tally.ping(); } catch { /* keep last */ }
+  // Tally serial number (one plan per serial) and the companies open under it
+  if (tallyState.connected) {
+    try { if (companies.noteSerial(await tally.getSerial(), tallyState.open || [tallyState.company])) require('./licence').applyState(); } catch { /* older Tally: no serial */ }
+  }
+}
 setTimeout(refreshTally, 2000); setInterval(refreshTally, 60000);
 
 /* ------------------------------------------------------------------ job queue */

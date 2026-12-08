@@ -64,4 +64,22 @@ function setProfile(name, patch) {
   save({ ...c, profiles: { ...c.profiles, [name]: { ...(c.profiles?.[name] || {}), ...patch } } });
 }
 
-module.exports = { cfg, save, remember, isEnabled, setEnabled, profile, displayName, business, automationFor, setProfile };
+/* ---- Tally serial number: one plan covers every WhatsApp number and every company of one TallyPrime serial.
+ * Settings raw 'tallySerial': { serial, edu, at, companies: { "<serial>": [company names seen with it] } } */
+const loadSerial = () => { try { return JSON.parse(settings.raw('tallySerial') || '{}'); } catch { return {}; } };
+/** Tally answered: remember its serial and the companies open in it */
+function noteSerial({ serial, edu } = {}, open = []) {
+  const s = loadSerial();
+  const companies = { ...(s.companies || {}) };
+  if (serial) companies[serial] = [...new Set([...(companies[serial] || []), ...open.filter(Boolean)])];
+  const changed = s.serial !== (serial || '');
+  settings.setRaw('tallySerial', JSON.stringify({ serial: serial || '', edu: !!edu, at: new Date().toISOString(), companies }));
+  return changed;
+}
+/** { serial: current Tally serial ('' = unknown / Educational), edu, at, companies: names under the current serial } */
+function serialInfo() {
+  const s = loadSerial();
+  return { serial: s.serial || '', edu: !!s.edu, at: s.at || '', companies: (s.companies || {})[s.serial] || [], all: s.companies || {} };
+}
+
+module.exports = { noteSerial, serialInfo, cfg, save, remember, isEnabled, setEnabled, profile, displayName, business, automationFor, setProfile };

@@ -66,6 +66,22 @@ function remove(id) {
   changed();
 }
 
+/**
+ * WhatsApp number a Tally company sends from: the Company number chosen for it (Settings > Companies), else the main
+ * number. A team member's own number is never used for a Tally company.
+ */
+function forCompany(name) {
+  const id = Number(name ? require('./companies').profile(name).accountId : 0) || 0;
+  if (id) { const a = get(id); if (a && a.kind === 'company') return a.id; }
+  return defaultId();
+}
+/** Tally companies sending from each number: { accountId: [names] } */
+function companiesByAccount() {
+  const c = require('./companies').cfg(); const out = {};
+  for (const name of c.known || []) { const id = forCompany(name); (out[id] = out[id] || []).push(name); }
+  return out;
+}
+
 /** Team members and their access to one number */
 function access(id) {
   const a = get(id);
@@ -117,4 +133,4 @@ function canConv(user, convId) {
   return !!db.prepare(`SELECT 1 FROM conversations cv WHERE cv.id=? AND ${w.sql}`).get(Number(convId), ...w.args);
 }
 
-module.exports = { list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS };
+module.exports = { forCompany, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS };

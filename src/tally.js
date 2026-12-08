@@ -383,9 +383,29 @@ async function ping() {
 }
 
 /** Companies currently open (loaded) in Tally */
+/**
+ * Serial number of the TallyPrime licence ($$LicenseInfo:SerialNumber). Educational mode has none (0), and with no
+ * company open Tally returns no row: both give serial ''. Read without naming a company, so Tally never opens one.
+ */
+let serialCache = { at: 0, v: null };
+async function getSerial(maxAge = 5 * 60000) {
+  if (config.tally.mock) return { serial: String(process.env.TALLY_MOCK_SERIAL ?? '700000001').replace(/[^0-9]/g, ''), edu: false };
+  if (serialCache.v && Date.now() - serialCache.at < maxAge) return serialCache.v;
+  const xml = `<ENVELOPE><HEADER><VERSION>1</VERSION><TALLYREQUEST>Export</TALLYREQUEST><TYPE>Collection</TYPE><ID>WASerial</ID></HEADER>
+<BODY><DESC><STATICVARIABLES><SVEXPORTFORMAT>$$SysName:XML</SVEXPORTFORMAT></STATICVARIABLES><TDL><TDLMESSAGE>
+<COLLECTION NAME="WASerial" ISMODIFY="No"><TYPE>Company</TYPE><FETCH>Name</FETCH><COMPUTE>WASN : $$LicenseInfo:SerialNumber</COMPUTE><COMPUTE>WAEDU : $$LicenseInfo:IsEducationalMode</COMPUTE></COLLECTION>
+</TDLMESSAGE></TDL></DESC></BODY></ENVELOPE>`;
+  const r = await withoutCompany(async () => post(xml));
+  const c = findList(r, 'COMPANY')[0] || {};
+  const sn = String(c.WASN || '').replace(/[^0-9]/g, '').replace(/^0+/, '');
+  const v = { serial: sn, edu: /^yes$/i.test(String(c.WAEDU || '')) };
+  serialCache = { at: Date.now(), v };
+  return v;
+}
+
 async function getCompanies() {
   if (config.tally.mock) return ['Demo Company (mock)'];
   return [...await openCompanies(5000)];
 }
 
-module.exports = { kindOf, withCompany, withoutCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+module.exports = { kindOf, withCompany, withoutCompany, currentCompany, getCompanies, getSerial, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };

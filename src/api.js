@@ -65,10 +65,11 @@ r.get('/wa/accounts', (req, res) => {
   const st = new Map(wa.states(req.user).map((x) => [x.accountId, x]));
   const unread = new Map(db.prepare('SELECT account_id, COALESCE(SUM(unread),0) n, COUNT(*) chats FROM conversations GROUP BY account_id').all().map((x) => [x.account_id, x]));
   const lic = licence.status();
+  const byAcc = accounts.companiesByAccount();
   res.json({
-    seats: lic.seats, safeMode: lic.safeMode,
+    safeMode: lic.safeMode, serial: require('./companies').serialInfo(), boundSerial: lic.boundSerial,
     accounts: accounts.list().filter((a) => vis.has(a.id)).map((a) => ({ ...a, level: vis.get(a.id).level, manage: vis.get(a.id).manage,
-      state: st.get(a.id) || null, paused: wa.pausedReason(a.id), chats: unread.get(a.id)?.chats || 0 })),
+      state: st.get(a.id) || null, paused: wa.pausedReason(a.id), chats: unread.get(a.id)?.chats || 0, companies: byAcc[a.id] || [] })),
   });
 });
 r.post('/wa/accounts', auth.requireAdmin, wrap(async (req, res) => res.json(accounts.create(req.body))));
@@ -450,16 +451,25 @@ r.get('/companies', wrap(async (req, res) => {
   let open = [];
   try { open = await tally.getCompanies(); open.forEach(companies.remember); } catch { /* Tally offline: list the known ones */ }
   const c = companies.cfg();
-  res.json({ mode: c.mode, list: [...new Set([...c.known, ...open])].map((name) => ({
-    name, open: open.includes(name), enabled: companies.isEnabled(name), profile: companies.profile(name),
-  })) });
+  const sn = companies.serialInfo();
+  const serialOf = (name) => Object.entries(sn.all).find(([, list]) => list.includes(name))?.[0] || '';
+  res.json({ mode: c.mode, serial: sn, numbers: accounts.list().filter((a) => a.kind === 'company').map((a) => ({ id: a.id, name: a.name, is_default: a.is_default })),
+    list: [...new Set([...c.known, ...open])].map((name) => ({
+      name, open: open.includes(name), enabled: companies.isEnabled(name), profile: companies.profile(name), serial: serialOf(name), accountId: accounts.forCompany(name),
+    })) });
 }));
 r.put('/companies', auth.requireAdmin, wrap(async (req, res) => {
   const companies = require('./companies');
   const c = companies.cfg();
   const list = Array.isArray(req.body.list) ? req.body.list : [];
   const profiles = { ...c.profiles };
-  for (const x of list) if (x.name) profiles[x.name] = { ...(profiles[x.name] || {}), ...(x.profile || {}) };
+  for (const x of list) {
+    if (!x.name) continue;
+    const p = { ...(x.profile || {}) };
+    // the WhatsApp number this company sends from: a Company number, or none (= the main number)
+    if ('accountId' in p) { const a = accounts.get(p.accountId); p.accountId = a && a.kind === 'company' && !a.is_default ? a.id : null; }
+    profiles[x.name] = { ...(profiles[x.name] || {}), ...p };
+  }
   const known = [...new Set([...c.known, ...list.map((x) => x.name).filter(Boolean)])];
   const mode = req.body.mode === 'selected' ? 'selected' : 'all';
   companies.save({ ...c, mode, known, enabled: list.filter((x) => x.enabled).map((x) => x.name), profiles });
