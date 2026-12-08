@@ -108,5 +108,6 @@ server.listen(config.port, () => {
   wa.start().catch((e) => console.error('WhatsApp start failed:', e.message));
   automation.start();
   require('./campaigns').start(); // broadcast campaigns continue after a restart
+  require('./limits').start(); // Meta-style tiers: raise / lower each number's daily limit from its record
   require('./backup').start(); // daily copy of the database in data/backups
 });

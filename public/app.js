@@ -907,7 +907,8 @@ function campBar(n) {
 async function pageCampaigns(params) {
   const tab = params.get('id') ? 'view' : params.get('tab') || 'list';
   const T = [['list', 'send', 'Campaigns'], ['new', 'plus', 'New campaign'], ['templates', 'file', 'Message templates']];
-  $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#campaigns?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="cpane">${loading()}</div>`;
+  $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#campaigns?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="campOff"></div><div id="cpane">${loading()}</div>`;
+  api('/limits').then((l) => { if (!l.campaigns && $('#campOff')) $('#campOff').innerHTML = `<div class="card" style="margin-bottom:12px;background:var(--amber-l);border:0">Campaigns are switched off, so nothing is broadcast. ${isAdmin() ? 'Turn them on in <a href="#automation">Automation › Sending limits</a>.' : 'Ask an administrator to turn them on.'}</div>`; }).catch(() => {});
   if (tab === 'view') return campView(Number(params.get('id')));
   if (tab === 'new') return campNew(params);
   if (tab === 'templates') return campTemplates();
@@ -1106,11 +1107,19 @@ async function pageAutomation() {
       <div class="f1" style="max-width:220px"><label class="f">Only if balance at least (₹)</label><input type="number" min="0" id="aMonMin" value="${Number(a.monthlyMinAmount ?? 1)}"></div></div>
     <div class="hint">Sent from 10 AM on that day, one by one within the sending limits. Last run: ${st.lastMonthly ? ago(st.lastMonthly) + ' · ' + esc(st.lastMonthlyResult) : 'not yet'}</div></div></div></div>
   <div class="card"><div class="auto-card"><div class="ic">${ic('alert')}</div><div class="grow"><h3 style="margin:0">Sending limits</h3>
-    <p class="mut" style="margin:4px 0 0">Protects your WhatsApp number from being blocked for bulk sending. Messages go out one by one with a pause; when a limit is reached, Tally shows a message and the rest are sent automatically later. Sent in the last hour: <b>${lim.hour}</b> · last 24 hours: <b>${lim.day}</b>.</p>
-    <div class="row"><div class="f1" style="max-width:200px"><label class="f">Pause between messages (sec)</label><input type="number" min="0" id="lGap" value="${lim.gapSeconds}"></div>
-      <div class="f1" style="max-width:200px"><label class="f">Max per hour (0 = no limit)</label><input type="number" min="0" id="lHour" value="${lim.perHour}"></div>
-      <div class="f1" style="max-width:200px"><label class="f">Max per day (0 = no limit)</label><input type="number" min="0" id="lDay" value="${lim.perDay}"></div></div>
-    <div class="hint">Recommended for a normal WhatsApp number: 3-5 sec pause, up to 60 per hour and 250 per day. New numbers should start lower.</div></div></div></div>
+    <p class="mut" style="margin:4px 0 0">Each number follows WhatsApp's own business messaging limits (the rules Meta sets for the WhatsApp Business Platform). A number may message a limited number of <b>new people</b> in 24 hours: 250 at first, then 2,000, 10,000 and 100,000 as it builds a good record. Replies to customers who wrote in the last 24 hours do not count. When the limit is reached, Tally shows a message and the rest go out automatically later.</p>
+    <div class="tbl-wrap" style="margin-top:10px;max-height:none"><table class="tbl"><thead><tr><th>Number</th><th>WhatsApp limit</th><th>New people, last 24 h</th><th>Quality (7 days)</th><th>Next level</th></tr></thead><tbody>
+    ${(lim.numbers || []).map((n) => { const qa = n.quality || {}; const col = { high: 'var(--green, #16a34a)', medium: '#d97706', low: '#dc2626' }[qa.level] || '#888';
+      return `<tr><td>${esc(n.name || 'Number ' + n.accountId)}</td><td><b>${Number(n.tier).toLocaleString('en-IN')}</b> / day${n.perDay < n.tier ? ` <span class="mut">(your cap ${Number(n.perDay).toLocaleString('en-IN')})</span>` : ''}</td>
+        <td>${n.day} of ${Number(n.perDay).toLocaleString('en-IN')}<div style="height:5px;background:var(--bd);border-radius:3px;margin-top:4px;max-width:140px"><div style="height:5px;border-radius:3px;background:${n.day >= n.perDay ? '#dc2626' : 'var(--green, #16a34a)'};width:${Math.min(100, Math.round((n.day / Math.max(1, n.perDay)) * 100))}%"></div></div></td>
+        <td><b style="color:${col}">${esc((qa.level || '').replace(/^./, (c) => c.toUpperCase()))}</b><div class="mut" style="font-size:12px">${qa.note ? esc(qa.note) : `${qa.undelivered}% not delivered · ${qa.stop}% replied STOP`}</div></td>
+        <td>${n.nextTier ? `${Number(n.nextTier).toLocaleString('en-IN')} / day<div class="mut" style="font-size:12px">${n.nextNeeds.have.toLocaleString('en-IN')} of ${n.nextNeeds.need.toLocaleString('en-IN')} ${esc(n.nextNeeds.what)}${qa.level !== 'high' ? ' · needs high quality' : ''}</div>` : '<span class="mut">Highest level</span>'}</td></tr>`; }).join('')}
+    </tbody></table></div>
+    <div class="row"><div class="f1" style="max-width:200px"><label class="f">Pause between messages (sec)</label><input type="number" min="1" id="lGap" value="${lim.gapSeconds}"></div>
+      <div class="f1" style="max-width:200px"><label class="f">Max messages per hour (0 = no cap)</label><input type="number" min="0" id="lHour" value="${lim.perHour}"></div>
+      <div class="f1" style="max-width:240px"><label class="f">Your own cap: new people per day</label><input type="number" min="0" id="lNew" value="${lim.newPerDay || ''}" placeholder="Follow WhatsApp's limit"></div></div>
+    <label style="display:flex;gap:8px;align-items:center;margin:4px 0 8px"><input type="checkbox" id="lCamp" ${lim.campaigns ? 'checked' : ''} ${isAdmin() ? '' : 'disabled'}> Allow campaigns (broadcast messages to many parties)</label>
+    <div class="hint">Your own cap can only be lower than WhatsApp's limit, never higher. Quality is <b>Low</b> when more than 20% of first messages are not delivered (blocked numbers stay undelivered) or more than 5% of people reply STOP: campaigns from that number then wait, and after 7 days of low quality the limit goes down one level. Even within these limits, a number that many people block or report can be banned by WhatsApp: send campaigns only to customers who know you.</div></div></div></div>
   ${isAdmin() ? `<div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button id="aSave">${ic('check')} Save automation</button><button class="sec" id="aPollNow">${ic('refresh')} Check Tally now</button><button class="sec" id="aRemNow">${ic('send')} Run reminders now</button><button class="sec" id="aDayNow">${ic('send')} Send today's vouchers now</button><button class="sec" id="aOwnNow">${ic('chart')} Send summary now</button><button class="sec" id="aMonNow">${ic('book')} Send monthly statements now</button>
     <a class="btn sec" href="#settings?tab=templates">${ic('file')} Edit message templates</a></div>` : ''}`;
   $$('[data-jump]').forEach((x) => (x.onclick = () => $('#' + x.dataset.jump)?.closest('.card')?.scrollIntoView({ behavior: 'smooth', block: 'center' })));
@@ -1125,7 +1134,7 @@ async function pageAutomation() {
       ownerSummary: $('#aOwn').checked, ownerSummaryTime: $('#aOwnTime').value || '20:00', ownerPhones: $('#aOwnPh').value.trim(),
       monthlyStatements: $('#aMon').checked, monthlyDay: Number($('#aMonDay').value), monthlyMinAmount: Math.max(0, Number($('#aMonMin').value) || 0) };
     if (body.ownerSummary && !body.ownerPhones) return toast('Add your WhatsApp number for the daily summary', 'err');
-    const limits = { gapSeconds: Math.max(0, Number($('#lGap').value) || 0), perHour: Math.max(0, Number($('#lHour').value) || 0), perDay: Math.max(0, Number($('#lDay').value) || 0) };
+    const limits = { gapSeconds: Math.max(1, Number($('#lGap').value) || 4), perHour: Math.max(0, Number($('#lHour').value) || 0), newPerDay: Math.max(0, Number($('#lNew').value) || 0), campaigns: $('#lCamp').checked };
     try { appSettings.automation = await api('/settings/automation', { method: 'PUT', body }); await api('/settings/limits', { method: 'PUT', body: limits }); toast('Automation saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
   };
   $('#aPollNow').onclick = async (e) => { e.currentTarget.disabled = true; try { const r = await api('/automation/poll', { method: 'POST' }); toast(r.skipped || `${r.sent} new document(s) sent`, r.errors?.length ? 'err' : 'ok'); } catch (err) { toast(err.message, 'err'); } pageAutomation(); };

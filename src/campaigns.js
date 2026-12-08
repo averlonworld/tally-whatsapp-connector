@@ -159,6 +159,7 @@ const recipients = (id) => db.prepare(`SELECT r.id, r.party, r.phone, COALESCE(m
 
 function launch(id) {
   const c = get(id); if (!c) throw new Error('Campaign not found');
+  if (!require('./limits').own().campaigns) throw new Error('Campaigns are switched off. An admin can turn them on in Automation > Sending limits.');
   if (!['draft', 'paused'].includes(c.status)) throw new Error(`This campaign is ${c.status}.`);
   db.prepare("UPDATE campaigns SET status='running', started_at=COALESCE(started_at, datetime('now')), error=NULL WHERE id=?").run(id);
   kick();
@@ -202,6 +203,9 @@ async function run() {
       }
       const accountId = c.account_id && require('./accounts').exists(c.account_id) ? c.account_id : undefined; // removed number: main number
       if (!wa.isConnected(accountId)) { later(60000); return; } // try again in a minute
+      // campaigns switched off, or this number's message quality is low: wait (checked again every 15 minutes)
+      const block = require('./limits').campaignBlock(wa.limitStatus(accountId).accountId);
+      if (block) { db.prepare('UPDATE campaigns SET error=? WHERE id=?').run(block, c.id); later(15 * 60000); return; }
       db.prepare("UPDATE campaign_recipients SET status='sending', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(r.id);
       try {
         const msg = await tally.withCompany(c.company, () => {

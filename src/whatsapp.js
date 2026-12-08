@@ -342,23 +342,9 @@ async function checkNumber(s, jid) {
   try { const [r] = await s.sock.onWhatsApp(jid); return !!r?.exists; } catch { return true; }
 }
 
-/* ---- Sending limits: protect each linked number from being flagged for bulk sending ----
- * gapSeconds: minimum pause between two messages; perHour / perDay: caps (0 = no cap), per number. */
-function limitStatus(accountId) {
-  const id = session(accountId).id;
-  const l = require('./settings').get('limits');
-  const count = (since) => db.prepare(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
-    WHERE m.direction='out' AND m.status!='failed' AND cv.account_id=? AND m.created_at >= datetime('now', ?) AND ${realOnly('m.wa_id')}
-    AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone')`).get(id, since).n;
-  return { ...l, hour: count('-1 hour'), day: count('-1 day') };
-}
-function checkLimit(accountId) {
-  const s = limitStatus(accountId);
-  const err = (msg) => Object.assign(new Error(msg), { code: 'LIMIT' });
-  if (Number(s.perDay) > 0 && s.day >= Number(s.perDay)) throw err(`Daily WhatsApp limit reached: ${s.day} of ${s.perDay} messages in the last 24 hours. Sending continues automatically once the limit resets (change it in dashboard > Automation > Sending limits).`);
-  if (Number(s.perHour) > 0 && s.hour >= Number(s.perHour)) throw err(`Hourly WhatsApp limit reached: ${s.hour} of ${s.perHour} messages in the last hour. The rest are sent automatically after a short wait.`);
-  return s;
-}
+/* ---- Sending limits per number, following Meta's WhatsApp messaging limits (see limits.js) */
+const limitStatus = (accountId) => require('./limits').status(session(accountId).id);
+const checkLimit = (accountId, jid) => require('./limits').check(session(accountId).id, jid);
 
 /**
  * Send a message and record it in the inbox. One message at a time per number, with a pause between messages.
@@ -381,9 +367,9 @@ async function sendNow(s, opts) {
   const why = pausedReason(s.id);
   if (why) throw Object.assign(new Error(`WhatsApp is paused: ${why}`), { code: 'LICENSE' });
   if (s.state.status !== 'connected' || !s.sock) throw Object.assign(new Error(`WhatsApp${sessions.size > 1 ? ` (${accounts.get(s.id)?.name || 'number ' + s.id})` : ''} is not connected. Link it (dashboard or Tally > WhatsApp > Alt+L), or check the phone and internet.`), { code: 'OFFLINE' });
-  checkLimit(s.id);
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
+  checkLimit(s.id, jid);
   const kind = opts.document ? 'document' : opts.photo ? 'image' : 'text';
   if (!(await checkNumber(s, jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
 

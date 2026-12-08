@@ -53,8 +53,9 @@ const DEFAULTS = {
     showQR: true, showSignature: true, signatory: 'Authorised Signatory', signatureImage: '',
     titleSales: 'TAX INVOICE', copyLabel: 'Original for Recipient', terms: '',
   },
-  // protect the linked WhatsApp number: pause between messages and cap per hour / day (0 = no cap)
-  limits: { gapSeconds: 4, perHour: 60, perDay: 250 },
+  // protect each linked WhatsApp number (limits.js): pause between messages, cap per hour (0 = no cap), the admin's own
+  // daily cap of new people (0 = WhatsApp's tier for the number: 250, 2,000, 10,000, 100,000), campaigns on/off
+  limits: { gapSeconds: 4, perHour: 60, campaigns: true },
   // several Tally companies with one WhatsApp number (see companies.js)
   companies: { mode: 'all', enabled: [], known: [], profiles: {} },
 };

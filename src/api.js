@@ -448,7 +448,12 @@ r.put('/settings/:key', auth.requireAdmin, wrap(async (req, res) => {
   if (key === 'quickReplies' && req.user.role !== 'admin') throw new Error('Admin only');
   const before = settings.get('automation');
   if (key === 'automation' && req.body.ageingSlabs !== undefined) req.body.ageingSlabs = require('./ageing').parseSlabs(Array.isArray(req.body.ageingSlabs) ? req.body.ageingSlabs.join(',') : req.body.ageingSlabs);
+  if (key === 'limits') {
+    const n = (v, d) => Math.max(0, Math.floor(Number(v ?? d)) || 0);
+    req.body = { gapSeconds: Math.max(1, n(req.body.gapSeconds, 4)), perHour: n(req.body.perHour, 60), newPerDay: n(req.body.newPerDay, 0), campaigns: req.body.campaigns !== false };
+  }
   const saved = settings.set(key, req.body);
+  if (key === 'limits') require('./campaigns').kick();
   if (key === 'automation' && ((!before.autoSend && saved.autoSend) || (!before.receiptThanks && saved.receiptThanks))) await automation.baseline();
   res.json(saved);
 }));
@@ -472,7 +477,11 @@ r.post('/automation/send-day', wrap(async (req, res) => {
   const out = await bulk.queueDay({ date: req.body.date || undefined, types: req.body.types || settings.get('automation').dailySendTypes, pay: settings.get('automation').includePayment });
   res.json({ ...out, message: bulk.summary(out) });
 }));
-r.get('/limits', (req, res) => res.json(wa.limitStatus()));
+r.get('/limits', (req, res) => {
+  const limits = require('./limits');
+  const numbers = require('./accounts').forUser(req.user).map((a) => ({ name: require('./accounts').get(a.id)?.name, ...limits.status(a.id) }));
+  res.json({ ...wa.limitStatus(), numbers, tiers: limits.TIERS });
+});
 
 // ---- Companies: which Tally companies use WhatsApp, their names on messages and their own automation ----
 r.get('/companies', wrap(async (req, res) => {
