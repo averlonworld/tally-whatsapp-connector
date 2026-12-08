@@ -71,4 +71,5 @@ server.listen(config.port, () => {
   require('./licence').start(); // subscription (Licentic): pauses WhatsApp when the plan has ended
   wa.start().catch((e) => console.error('WhatsApp start failed:', e.message));
   automation.start();
+  require('./campaigns').start(); // broadcast campaigns continue after a restart
 });

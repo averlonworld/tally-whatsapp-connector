@@ -79,6 +79,8 @@ CREATE TABLE IF NOT EXISTS reminders_log (id INTEGER PRIMARY KEY AUTOINCREMENT, 
 // migrations
 const cols = db.prepare('PRAGMA table_info(messages)').all().map((c) => c.name);
 if (!cols.includes('meta')) db.exec('ALTER TABLE messages ADD COLUMN meta TEXT');
+const cvcols = db.prepare('PRAGMA table_info(conversations)').all().map((c) => c.name);
+if (!cvcols.includes('labels')) db.exec("ALTER TABLE conversations ADD COLUMN labels TEXT NOT NULL DEFAULT ''"); // comma separated
 if (!cols.includes('party')) db.exec('ALTER TABLE messages ADD COLUMN party TEXT');
 if (!cols.includes('company')) db.exec('ALTER TABLE messages ADD COLUMN company TEXT');
 // voucher type of a sent voucher: numbers repeat across types (Receipt 2, Sales Order 2...)

@@ -168,11 +168,25 @@ function footer(doc, d = design()) {
 }
 
 /* ---------------------------------------------------------------- invoice / voucher */
-const TITLES = { 'Purchase Order': 'PURCHASE ORDER', 'Sales Order': 'SALES ORDER', 'Purchase': 'PURCHASE VOUCHER', 'Credit Note': 'CREDIT NOTE', 'Debit Note': 'DEBIT NOTE', 'Receipt': 'RECEIPT', 'Payment': 'PAYMENT VOUCHER', 'Delivery Note': 'DELIVERY NOTE', 'Quotation': 'QUOTATION' };
+const TITLES = { 'Purchase Order': 'PURCHASE ORDER', 'Sales Order': 'SALES ORDER', 'Purchase': 'PURCHASE VOUCHER', 'Credit Note': 'CREDIT NOTE', 'Debit Note': 'DEBIT NOTE', 'Receipt': 'RECEIPT', 'Payment': 'PAYMENT VOUCHER', 'Delivery Note': 'DELIVERY NOTE', 'Quotation': 'QUOTATION', 'Proforma Invoice': 'PROFORMA INVOICE' };
+// the number's label by kind of voucher
+const NO_LABEL = { Sales: 'Invoice No.', 'Proforma Invoice': 'Proforma No.', Quotation: 'Quotation No.', 'Sales Order': 'Order No.', 'Purchase Order': 'PO No.', 'Delivery Note': 'Delivery Note No.', 'Credit Note': 'Credit Note No.', 'Debit Note': 'Debit Note No.', Receipt: 'Receipt No.', Purchase: 'Bill No.' };
+
+/** E-Way Bill and dispatch details as [label, value] pairs (only those filled in Tally) */
+function dispatchRows(x) {
+  if (!x) return [];
+  return [
+    ['E-Way Bill No.', x.ewayNo], ['E-Way Bill Date', td(x.ewayDate)], ['Valid Upto', td(x.ewayValidUpto)],
+    ['Vehicle No.', x.vehicle], ['Transporter', x.transporter], ['Transporter ID', x.transporterId], ['Mode', x.mode],
+    ['LR / Doc No.', [x.lrNo, td(x.lrDate)].filter(Boolean).join('  dt. ')], ['Distance', x.distance ? `${x.distance} km` : ''], ['Destination', x.destination],
+  ].filter(([, val]) => val);
+}
 
 function voucherPdf(v, party, payment, over) {
   const d = design(over); const acc = okHex(d.accent); const b = biz();
-  const title = v.type === 'Sales' ? (d.titleSales || 'TAX INVOICE') : (TITLES[v.type] || String(v.type || 'Voucher').toUpperCase());
+  const kind = v.kind || v.type;
+  const title = TITLES[v.type] || (/quot/i.test(v.type) ? TITLES.Quotation : kind === 'Proforma Invoice' ? TITLES[kind]
+    : v.type === 'Sales' ? (d.titleSales || 'TAX INVOICE') : String(v.type || 'Voucher').toUpperCase());
   const items = v.items || []; const taxes = v.taxes || [];
   return toBuffer((doc) => {
     header(doc, title, d.style === 'modern' ? `No. ${v.number}` : '', d);
@@ -186,7 +200,7 @@ function voucherPdf(v, party, payment, over) {
       if (party?.gstin) left.push([`GSTIN: ${party.gstin}`]);
       if (party?.phone) left.push([`Mobile: ${party.phone}`]);
     }
-    const right = [['Invoice No.', v.number], ['Date', td(v.date)]];
+    const right = [[NO_LABEL[kind] || 'Voucher No.', v.number], ['Date', td(v.date)]];
     if (v.reference) right.push(['Reference', v.reference]);
     if (v.placeOfSupply) right.push(['Place of Supply', v.placeOfSupply]);
     const top = doc.y; const colW = W / 2 - 6;
@@ -213,6 +227,23 @@ function voucherPdf(v, party, payment, over) {
       doc.rect(L, top, W / 2, bottom - top).stroke('#777777'); doc.rect(L + W / 2, top, W / 2, bottom - top).stroke('#777777');
     }
     doc.fillColor('black'); doc.x = L; doc.y = bottom + 12;
+
+    // ---- E-Way Bill / dispatch details (as entered in Tally), in a band of label: value pairs
+    const disp = dispatchRows(v.dispatch);
+    if (disp.length) {
+      const cw = W / 3; const dTop = doc.y;
+      doc.font('Helvetica-Bold').fontSize(8).fillColor(acc).text(v.dispatch.ewayNo ? 'E-WAY BILL & DISPATCH DETAILS' : 'DISPATCH DETAILS', L + 8, dTop + 6, { width: W - 16 });
+      let rowY = doc.y + 3;
+      disp.forEach(([k, val], i) => {
+        const cx = L + 8 + (i % 3) * cw;
+        if (i && i % 3 === 0) rowY += 22;
+        doc.font('Helvetica').fontSize(7.5).fillColor('#666').text(k, cx, rowY, { width: cw - 14 });
+        doc.font('Helvetica-Bold').fontSize(9).fillColor('#111').text(String(val), cx, rowY + 9, { width: cw - 14, lineBreak: false, ellipsis: true });
+      });
+      const dEnd = rowY + 26;
+      doc.save(); doc.roundedRect(L, dTop, W, dEnd - dTop, d.style === 'modern' ? 6 : 0).lineWidth(0.8).stroke(d.style === 'modern' ? tint(acc, 0.6) : '#999999'); doc.restore();
+      doc.fillColor('black'); doc.x = L; doc.y = dEnd + 12;
+    }
 
     // ---- items
     const hasHsn = d.showHsn !== false && items.some((i) => i.hsn);

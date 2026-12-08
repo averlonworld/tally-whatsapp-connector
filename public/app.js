@@ -47,7 +47,7 @@ const ICONS = {
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   eyeOff: '<path d="M10.6 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9M6.6 6.6A17 17 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/><path d="m2 2 20 20"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
-  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', store: '<path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', megaphone: '<path d="m3 11 15-6v14L3 13z"/><path d="M11.6 16.8a3 3 0 1 1-5.8-1.6"/>', tag: '<path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0L3 13V3h10l7.6 7.6a2 2 0 0 1 0 2.8z"/><circle cx="7.5" cy="7.5" r="1.5"/>', store: '<path d="M3 9l1.5-5h15L21 9M3 9h18v2a3 3 0 0 1-6 0 3 3 0 0 1-6 0 3 3 0 0 1-6 0zM5 13v8h14v-8"/>',
 };
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
 
@@ -298,11 +298,11 @@ async function renderReset(tok) {
 /* ---------- Shell ---------- */
 const NAV = () => [
   ['home', 'Home', 'home'], ['send', 'Send from Tally', 'send'], ['inbox', 'Inbox', 'inbox'], ['history', 'Sent History', 'history'],
-  ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['subscription', 'Subscription', 'wallet'], ['team', 'Team', 'users'],
+  ['campaigns', 'Campaigns', 'megaphone'], ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['subscription', 'Subscription', 'wallet'], ['team', 'Team', 'users'],
   ['support', 'Support', 'info'], ['settings', 'Settings', 'settings'],
 ];
 const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], send: ['Send from Tally', 'Share invoices, statements, reminders & reports'], inbox: ['Inbox', 'Customer & supplier conversations'],
-  history: ['Sent History', 'Every message and document sent, with delivery status'], automation: ['Automation', 'Let the connector work for you'],
+  history: ['Sent History', 'Every message and document sent, with delivery status'], campaigns: ['Campaigns', 'Broadcast a message to many customers, with delivery & read report'], automation: ['Automation', 'Let the connector work for you'],
   team: ['Team', 'Users, roles & workload'], settings: ['Settings', 'Business profile, templates & Tally connection'],
   subscription: ['Subscription', 'Your plan, renewal and billing (Licentic)'], support: ['Support', 'Raise a ticket with our support team'] };
 
@@ -391,7 +391,7 @@ function route() {
   $('#side')?.classList.remove('open');
   $('#pgTitle').textContent = TITLES[page][0]; $('#pgSub').textContent = TITLES[page][1];
   const params = new URLSearchParams(qs || '');
-  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, automation: pageAutomation, team: pageTeam, settings: pageSettings, subscription: pageSubscription, support: pageSupport }[page])(params);
+  ({ home: pageHome, send: pageSend, inbox: pageInbox, history: pageHistory, campaigns: pageCampaigns, automation: pageAutomation, team: pageTeam, settings: pageSettings, subscription: pageSubscription, support: pageSupport }[page])(params);
   paintLic();
 }
 
@@ -702,20 +702,22 @@ async function bulkSend(items, onDone) {
 }
 
 /* ---------- Inbox ---------- */
-const ib = { filter: 'all', status: 'open', q: '', current: null, convs: [] };
+const ib = { filter: 'all', status: 'open', q: '', label: '', current: null, convs: [] };
 async function pageInbox(params) {
   $('#main').innerHTML = `<div class="inbox" id="ibx"><div class="clist">
       <div style="padding:12px;display:grid;gap:8px;border-bottom:1px solid var(--bd)">
         <div style="display:flex;gap:8px"><div style="position:relative;flex:1"><input id="cq" placeholder="Search name, number, ledger" style="padding-left:32px"><span style="position:absolute;left:9px;top:9px;color:var(--mut)">${ic('search')}</span></div>
           <button class="sec" id="newchat" title="New chat">${ic('plus')}</button></div>
         <div style="display:flex;gap:8px"><div class="seg grow" id="cf">${[['all', 'All'], ['mine', 'Mine'], ['unassigned', 'Unassigned']].map(([k, l]) => `<button data-k="${k}" class="${k === ib.filter ? 'on' : ''}" style="flex:1">${l}</button>`).join('')}</div>
-          <select id="cs" style="width:96px;padding:5px 8px"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></div></div>
+          <select id="cs" style="width:96px;padding:5px 8px"><option value="open">Open</option><option value="closed">Closed</option><option value="all">All</option></select></div>
+        ${(appSettings.labels || []).length ? `<select id="clb" style="padding:5px 8px"><option value="">All labels</option>${appSettings.labels.map((l) => `<option ${l === ib.label ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>` : ''}</div>
       <div class="items" id="convs">${loading(6)}</div></div>
     <div class="chat" id="chat"><div class="msgs" style="display:grid;place-items:center">${empty('inbox', 'Select a conversation', 'Customer replies to your invoices and reminders appear here.')}</div></div>
     <div class="profile hidden" id="prof"></div></div>`;
   $('#cs').value = ib.status;
   $$('#cf button').forEach((b) => (b.onclick = () => { $$('#cf button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); ib.filter = b.dataset.k; loadConvs(); }));
   $('#cs').onchange = () => { ib.status = $('#cs').value; loadConvs(); };
+  $('#clb')?.addEventListener('change', () => { ib.label = $('#clb').value; loadConvs(); });
   let t; $('#cq').oninput = () => { clearTimeout(t); t = setTimeout(() => { ib.q = $('#cq').value; loadConvs(); }, 250); };
   $('#newchat').onclick = newChat;
   window.onMessage = (msg) => { loadConvs(); if (ib.current === msg.conversation_id) { appendMsg(msg); if (msg.direction === 'in') api(`/conversations/${msg.conversation_id}/messages`).catch(() => {}); } };
@@ -737,11 +739,11 @@ async function newChat() {
 }
 async function loadConvs() {
   const el = $('#convs'); if (!el) return;
-  ib.convs = await api(`/conversations?filter=${ib.filter}&status=${ib.status}&q=${encodeURIComponent(ib.q)}`);
+  ib.convs = await api(`/conversations?filter=${ib.filter}&status=${ib.status}&q=${encodeURIComponent(ib.q)}&label=${encodeURIComponent(ib.label || '')}`);
   el.innerHTML = ib.convs.map((c) => { const name = c.name || c.ledger || '+' + c.phone; return `<div class="citem ${c.id === ib.current ? 'on' : ''}" data-id="${c.id}">${avatar(name, 42)}<div class="b">
     <div class="t"><b>${esc(name)}</b><span class="mut" style="font-size:11.5px;${c.unread ? 'color:var(--brand-d);font-weight:700' : ''}">${ago(c.last_at)}</span></div>
     <div class="t"><small style="flex:1">${esc(c.last_message || '')}</small>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
-    <small>${c.assignee ? '👤 ' + esc(c.assignee) : '<span style="color:var(--amber)">Unassigned</span>'}${c.ledger ? ' · 📒 ' + esc(c.ledger) : ''}</small></div></div>`; }).join('')
+    <small>${c.assignee ? '👤 ' + esc(c.assignee) : '<span style="color:var(--amber)">Unassigned</span>'}${c.ledger ? ' · 📒 ' + esc(c.ledger) : ''}${c.opted_out ? ' · <span style="color:var(--red)">opted out</span>' : ''}</small>${c.labels ? `<div style="margin-top:3px">${labelChips(c.labels)}</div>` : ''}</div></div>`; }).join('')
     || empty('inbox', 'No conversations', ib.filter === 'mine' ? 'Nothing assigned to you.' : 'Send a document or start a new chat.');
   $$('.citem', el).forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
 }
@@ -762,20 +764,24 @@ async function openConv(id) {
   const name = c.name || c.ledger || '+' + c.phone;
   $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${avatar(name, 38)}<div class="grow" style="min-width:0"><b>${esc(name)}</b><div class="mut" style="font-size:12px">+${esc(c.phone)}</div></div>
       <select id="asg" style="width:150px;padding:6px 8px" title="Assign to"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>👤 ${esc(u.name)}</option>`).join('')}</select>
-      <button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button><button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button></div>
+      <button class="ghost" id="lblBtn" title="Labels">${ic('tag')}</button><button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button><button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button></div>
     <div class="msgs" id="msgs"></div>
     <div class="compose"><button class="ghost" id="qrBtn" title="Quick replies">${ic('zap')}</button><button class="ghost" id="attBtn" title="Send from Tally">${ic('paperclip')}</button>
       <textarea id="txt" rows="1" placeholder="Type a message"></textarea><button id="snd">${ic('send')}</button></div>`;
   $('#back').onclick = () => $('#ibx').classList.remove('open');
   $('#asg').onchange = async () => { await api(`/conversations/${id}/assign`, { method: 'POST', body: { userId: Number($('#asg').value) || null } }); toast('Conversation assigned', 'ok'); loadConvs(); };
   $('#cls').onclick = async () => { await api(`/conversations/${id}/status`, { method: 'POST', body: { status: c.status === 'open' ? 'closed' : 'open' } }); toast(c.status === 'open' ? 'Conversation closed' : 'Reopened', 'ok'); c.status = c.status === 'open' ? 'closed' : 'open'; await loadConvs(); openConv(id); };
+  $('#lblBtn').onclick = () => labelMenu($('#lblBtn'), c, loadConvs);
   $('#profBtn').onclick = () => { $('#prof').classList.toggle('hidden'); $('#prof').classList.toggle('show'); };
   const txt = $('#txt'); txt.oninput = () => { txt.style.height = 'auto'; txt.style.height = Math.min(140, txt.scrollHeight) + 'px'; };
   const sendTxt = async () => { const text = txt.value.trim(); if (!text) return; txt.value = ''; txt.style.height = 'auto';
     try { await api('/messages/send', { method: 'POST', body: { conversationId: id, text } }); } catch (e) { toast(e.message, 'err'); txt.value = text; } };
   $('#snd').onclick = sendTxt; txt.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendTxt(); } };
-  $('#qrBtn').onclick = () => { const p = popover($('#qrBtn'), `<div style="padding:10px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Quick replies</div>` + (appSettings.quickReplies || []).map((q, i) => `<div class="it" data-q="${i}">${esc(q)}</div>`).join('') + `<div class="it mut" data-edit>${ic('settings')} Manage quick replies</div>`);
+  $('#qrBtn').onclick = async () => { const tpls = await api('/msg-templates').catch(() => []); const vars = { party: c.ledger || c.name || '', business: appSettings.business?.name || '', phone: '+' + c.phone };
+    const p = popover($('#qrBtn'), `<div style="padding:10px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Quick replies</div>` + (appSettings.quickReplies || []).map((q, i) => `<div class="it" data-q="${i}">${esc(q)}</div>`).join('')
+      + (tpls.length ? `<div style="padding:8px 14px;font-weight:700;border-top:1px solid var(--bd)">Templates</div>` + tpls.map((t) => `<div class="it" data-t="${t.id}"><b>${esc(t.name)}</b></div>`).join('') : '') + `<div class="it mut" data-edit>${ic('settings')} Manage quick replies</div>`);
     $$('[data-q]', p).forEach((x) => (x.onclick = () => { txt.value = appSettings.quickReplies[x.dataset.q]; txt.focus(); txt.oninput(); p.remove(); }));
+    $$('[data-t]', p).forEach((x) => (x.onclick = () => { txt.value = fillTpl(tpls.find((t) => t.id === Number(x.dataset.t)).body, vars); txt.focus(); txt.oninput(); p.remove(); }));
     $('[data-edit]', p).onclick = () => { p.remove(); location.hash = 'settings?tab=quick'; }; };
   $('#attBtn').onclick = () => tallyMenu(c, id);
   lastDay = '';
@@ -855,6 +861,170 @@ async function pageHistory() {
   let t; $('#hq').oninput = () => { clearTimeout(t); t = setTimeout(load, 250); }; $('#ht').onchange = $('#hs').onchange = load;
   window.onStatus = () => { clearTimeout(t); t = setTimeout(load, 800); };
   load();
+}
+
+/* ---------- Campaigns (broadcasts) & message templates ---------- */
+const CAMP_VARS = ['party', 'balance', 'due', 'group', 'phone', 'business'];
+const campPill = (s) => ({ draft: '<span class="pill">Draft</span>', running: '<span class="pill blue">● Sending</span>', paused: '<span class="pill warn">Paused</span>', done: '<span class="pill ok">✓ Finished</span>', cancelled: '<span class="pill bad">Cancelled</span>' }[s] || `<span class="pill">${esc(s)}</span>`);
+const campDone = (n) => n.sent + n.delivered + n.read;
+function campBar(n) {
+  const t = Math.max(1, n.total); const w = (x) => (100 * x / t).toFixed(1) + '%';
+  return `<div class="progress" style="display:flex" title="${campDone(n)} of ${n.total} sent"><div style="width:${w(n.read)};background:#0b8fd6"></div><div style="width:${w(n.delivered)}"></div><div style="width:${w(n.sent)};background:var(--brand-l)"></div><div style="width:${w(n.failed)};background:var(--red)"></div></div>`;
+}
+async function pageCampaigns(params) {
+  const tab = params.get('id') ? 'view' : params.get('tab') || 'list';
+  const T = [['list', 'send', 'Campaigns'], ['new', 'plus', 'New campaign'], ['templates', 'file', 'Message templates']];
+  $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#campaigns?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="cpane">${loading()}</div>`;
+  if (tab === 'view') return campView(Number(params.get('id')));
+  if (tab === 'new') return campNew(params);
+  if (tab === 'templates') return campTemplates();
+  return campList();
+}
+async function campList() {
+  const P = $('#cpane');
+  const draw = async () => {
+    const list = await api('/campaigns');
+    P.innerHTML = list.length ? `<div class="card p0"><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Campaign</th><th>Status</th><th>Recipients</th><th style="width:28%">Progress</th><th>Read</th><th>Failed</th><th></th></tr></thead><tbody>
+      ${list.map((c) => `<tr><td><b>${esc(c.name)}</b><div class="mut" style="font-size:12px">${ago(c.created_at)}${c.created_by_name ? ' · ' + esc(c.created_by_name) : ''}</div></td><td>${campPill(c.status)}</td>
+        <td>${c.counts.total}${c.counts.skipped ? ` <span class="mut" style="font-size:12px">(+${c.counts.skipped} skipped)</span>` : ''}</td>
+        <td>${campBar(c.counts)}<div class="mut" style="font-size:11.5px;margin-top:3px">${campDone(c.counts)} of ${c.counts.total} sent${c.error && c.status === 'running' ? ' · ' + esc(c.error.slice(0, 60)) : ''}</div></td>
+        <td>${c.counts.read}</td><td>${c.counts.failed ? `<span style="color:var(--red)">${c.counts.failed}</span>` : 0}</td>
+        <td class="right"><a class="btn sec sm" href="#campaigns?id=${c.id}">Open</a></td></tr>`).join('')}</tbody></table></div></div>`
+      : empty('send', 'No campaigns yet', 'Send one message to many customers at once: festival greetings, new price list, payment drive, holiday notice.', `<a class="btn" href="#campaigns?tab=new">${ic('plus')} New campaign</a>`);
+  };
+  await draw();
+  let t; window.onStatus = () => { clearTimeout(t); t = setTimeout(() => page === 'campaigns' && $('#cpane') && draw(), 1500); };
+}
+async function campView(id) {
+  const P = $('#cpane');
+  const draw = async () => {
+    const c = await api('/campaigns/' + id).catch((e) => ({ error: e.message }));
+    if (!document.body.contains(P)) return null; // left the page
+    if (c.error) { P.innerHTML = empty('alert', 'Campaign not found', esc(c.error)); return; }
+    const n = c.counts; const a = c.audience || {};
+    const who = [a.groups?.length ? 'Groups: ' + a.groups.join(', ') : '', a.parties?.length ? `${a.parties.length} chosen part${a.parties.length === 1 ? 'y' : 'ies'}` : '', a.balance === 'receivable' ? 'only parties who owe us' : a.balance === 'payable' ? 'only parties we owe' : '', Number(a.minAmount) ? 'balance at least ' + inr(a.minAmount) : '', a.phones ? 'extra numbers' : ''].filter(Boolean).join(' · ');
+    const tile = (label, v, color = '') => `<div class="card"><div class="mut" style="font-size:12px">${label}</div><div style="font-size:24px;font-weight:700;${color}">${v}</div></div>`;
+    P.innerHTML = `<div class="card"><div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap"><div class="grow"><h3 style="margin:0">${esc(c.name)} ${campPill(c.status)}</h3>
+        <div class="mut" style="font-size:12.5px;margin-top:4px">${esc(who || 'Audience')} · created ${ago(c.created_at)}${c.created_by_name ? ' by ' + esc(c.created_by_name) : ''}</div>
+        ${c.error && ['running', 'paused'].includes(c.status) ? `<div class="pill warn" style="margin-top:8px;white-space:normal">${esc(c.error)}</div>` : ''}</div>
+        ${isAdmin() ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${c.status === 'draft' ? `<button id="cLaunch">${ic('send')} Send now</button>` : ''}${c.status === 'paused' ? `<button id="cLaunch">${ic('send')} Resume</button>` : ''}
+          ${c.status === 'running' ? `<button class="sec" id="cPause">Pause</button>` : ''}${['draft', 'running', 'paused'].includes(c.status) ? `<button class="sec" id="cCancel">Cancel</button>` : ''}
+          <button class="sec" id="cCsv">${ic('download')} Report (CSV)</button>${c.status !== 'running' ? `<button class="ghost" id="cDel" title="Delete">${ic('x')}</button>` : ''}</div>` : `<button class="sec" id="cCsv">${ic('download')} Report (CSV)</button>`}</div>
+      <div style="margin-top:14px">${campBar(n)}</div></div>
+      <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:12px;margin-top:12px">
+        ${tile('Recipients', n.total)}${tile('Waiting', n.queued + n.sending)}${tile('Sent', n.sent)}${tile('Delivered', n.delivered, 'color:var(--brand-d)')}${tile('Read', n.read, 'color:#0b8fd6')}${tile('Failed', n.failed, n.failed ? 'color:var(--red)' : '')}${tile('Skipped', n.skipped, 'color:var(--mut)')}</div>
+      <div class="grid g2" style="align-items:start;margin-top:12px">
+        <div class="card p0"><div class="tbl-wrap" style="max-height:calc(100vh - 380px)"><table class="tbl"><thead><tr><th>Party</th><th>Number</th><th>Status</th><th></th></tr></thead><tbody>
+          ${c.recipients.map((r) => `<tr><td>${esc(r.party || '—')}</td><td class="nowrap">${r.phone ? '+' + esc(r.phone) : '<span class="mut">—</span>'}</td>
+            <td>${r.status === 'queued' ? '<span class="pill">Waiting</span>' : r.status === 'skipped' ? `<span class="pill" title="${esc(r.error || '')}">Skipped</span><div class="mut" style="font-size:11px">${esc(r.error || '')}</div>` : r.status === 'cancelled' ? '<span class="pill">Cancelled</span>' : statusPill(r.status === 'sending' ? 'pending' : r.status) + (r.error ? `<div class="mut" style="font-size:11px;color:var(--red)">${esc(r.error)}</div>` : '')}</td>
+            <td class="right">${r.conversation_id ? `<button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>` : ''}</td></tr>`).join('')}</tbody></table></div></div>
+        <div class="card"><h3>Message</h3><div class="bub out" style="max-width:100%;margin:0;white-space:pre-wrap">${c.media ? `<div class="doc"><div class="pdf">${c.media.mime === 'application/pdf' ? 'PDF' : 'IMG'}</div><div><b style="font-size:13px">${esc(c.media.name)}</b></div></div>` : ''}${waFmt(c.body)}</div>
+          <p class="mut" style="font-size:12px">Words in {braces} are filled in for each party. Messages go one by one within your sending limits (Automation › Sending limits), so a big list takes a while: this protects your number.</p></div></div>`;
+    $('#cLaunch')?.addEventListener('click', async () => { if (!await confirmBox(c.status === 'paused' ? 'Resume this campaign?' : `Send to ${n.queued} recipient${n.queued === 1 ? '' : 's'} now?`, 'Messages go out one by one in the background, within your sending limits. You can pause or cancel any time.', c.status === 'paused' ? 'Resume' : 'Send now')) return; try { await api(`/campaigns/${id}/launch`, { method: 'POST' }); toast('Campaign started', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); } });
+    $('#cPause')?.addEventListener('click', async () => { await api(`/campaigns/${id}/pause`, { method: 'POST' }); toast('Paused', 'ok'); draw(); });
+    $('#cCancel')?.addEventListener('click', async () => { if (!await confirmBox('Cancel this campaign?', 'Messages not sent yet will not be sent. This cannot be resumed.', 'Cancel campaign', true)) return; await api(`/campaigns/${id}/cancel`, { method: 'POST' }); toast('Cancelled', 'ok'); draw(); });
+    $('#cDel')?.addEventListener('click', async () => { if (!await confirmBox('Delete this campaign?', 'The campaign and its report are removed. Messages already sent stay in the inbox.', 'Delete', true)) return; try { await api(`/campaigns/${id}`, { method: 'DELETE' }); location.hash = 'campaigns'; } catch (e) { toast(e.message, 'err'); } });
+    $('#cCsv').onclick = async () => { const b = await api(`/campaigns/${id}/report.csv`); const u = URL.createObjectURL(b); const l = document.createElement('a'); l.href = u; l.download = `campaign-${id}.csv`; l.click(); setTimeout(() => URL.revokeObjectURL(u), 2000); };
+    $$('[data-chat]').forEach((b) => (b.onclick = () => { ib.current = Number(b.dataset.chat); ib.status = 'all'; location.hash = 'inbox'; }));
+    return c;
+  };
+  const c = await draw();
+  let t; window.onStatus = () => { clearTimeout(t); t = setTimeout(() => page === 'campaigns' && $('#cpane') && draw(), 1200); };
+  // a running campaign also changes without status events (waiting, skipped): refresh while it runs
+  const iv = setInterval(() => { if (page !== 'campaigns' || !$('#cpane') || !location.hash.includes('id=' + id)) return clearInterval(iv); if (c && ['running'].includes(c.status)) draw(); }, 8000);
+}
+async function campNew(params) {
+  const P = $('#cpane');
+  if (!isAdmin()) { P.innerHTML = empty('lock', 'Only administrators can send campaigns'); return; }
+  const [groups, parties, tpls] = await Promise.all([api('/tally/groups').catch(() => []), api('/tally/parties').catch(() => []), api('/msg-templates').catch(() => [])]);
+  if (!document.body.contains(P)) return; // left the page while it was loading
+  const st = { groups: new Set(), parties: new Set(), media: null };
+  const pre = params.get('tpl') ? tpls.find((t) => String(t.id) === params.get('tpl')) : null;
+  P.innerHTML = `<div class="grid g2" style="align-items:start">
+    <div class="card"><h3>1. Message</h3>
+      <label class="f">Campaign name (only you see it)</label><input id="cn" maxlength="100" placeholder="e.g. Diwali greetings 2026">
+      <div class="row" style="align-items:end"><div class="f1"><label class="f">Message</label></div>
+        <div style="max-width:240px" class="f1"><select id="ctpl"><option value="">Use a saved template…</option>${tpls.map((t) => `<option value="${t.id}">${esc(t.name)}</option>`).join('')}</select></div></div>
+      <textarea id="cb" rows="9" maxlength="4000" placeholder="Dear {party},&#10;&#10;Wishing you and your family a very happy Diwali! 🪔&#10;&#10;{business}"></textarea>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0">${CAMP_VARS.map((v) => `<button type="button" class="sec sm" data-var="${v}">{${v}}</button>`).join('')}</div>
+      <div class="hint">{party} name · {balance} closing balance (Dr/Cr) · {due} amount they owe · {group} ledger group · {business} your business name. *bold* _italic_ work as on WhatsApp.</div>
+      <label class="f" style="margin-top:12px">Attachment (optional): image or PDF, up to 5 MB</label><input type="file" id="cf" accept="image/png,image/jpeg,image/webp,application/pdf">
+      <label style="display:flex;gap:8px;align-items:center;margin-top:12px"><input type="checkbox" id="cstop" checked> Add “Reply STOP to stop these messages.” (recommended: people who reply STOP are skipped next time)</label></div>
+    <div class="card"><h3>2. Who gets it</h3>
+      <label class="f">Ledger groups</label><div id="cgroups" style="display:flex;gap:6px;flex-wrap:wrap;max-height:120px;overflow:auto">${groups.length ? groups.map((g) => `<button type="button" class="sec sm" data-g="${esc(g.name)}">${esc(g.name)} <span class="mut">${g.count}</span></button>`).join('') : '<span class="mut">Tally is not reachable: groups cannot be listed.</span>'}</div>
+      <div class="row"><div class="f1"><label class="f">Balance</label><select id="cbal"><option value="any">Any balance</option><option value="receivable">Only parties who owe us (Dr)</option><option value="payable">Only parties we owe (Cr)</option></select></div>
+        <div class="f1"><label class="f">Minimum balance (₹)</label><input id="cmin" type="number" min="0" placeholder="0"></div></div>
+      <label class="f">Or pick parties</label><input id="cpq" placeholder="Search party…"><div id="cplist" style="max-height:190px;overflow:auto;border:1px solid var(--bd);border-radius:8px;margin-top:6px"></div>
+      <label class="f">Extra WhatsApp numbers (optional)</label><textarea id="cph" rows="2" placeholder="919876543210, 9812345678"></textarea>
+      <div id="cest" class="auth-note" style="margin-top:12px">${ic('info')}<span>Choose groups, parties or numbers, then check the list.</span></div>
+      <div id="cprev"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap"><button class="sec" id="cchk">${ic('users')} Check recipients</button><button class="sec" id="cdraft">Save as draft</button><button id="cgo">${ic('send')} Send now</button></div></div></div>`;
+  const body = $('#cb');
+  if (pre) body.value = pre.body;
+  $('#ctpl').onchange = () => { const t = tpls.find((x) => String(x.id) === $('#ctpl').value); if (t) { body.value = t.body; if (!$('#cn').value) $('#cn').value = t.name; } };
+  $$('[data-var]').forEach((b) => (b.onclick = () => { const s = body.selectionStart ?? body.value.length; body.value = body.value.slice(0, s) + `{${b.dataset.var}}` + body.value.slice(body.selectionEnd ?? s); body.focus(); }));
+  $$('[data-g]').forEach((b) => (b.onclick = () => { const g = b.dataset.g; st.groups.has(g) ? st.groups.delete(g) : st.groups.add(g); b.classList.toggle('sec', !st.groups.has(g)); }));
+  const drawParties = () => {
+    const q = $('#cpq').value.toLowerCase();
+    const ls = parties.filter((l) => !q || l.name.toLowerCase().includes(q)).slice(0, 150);
+    $('#cplist').innerHTML = ls.map((l) => `<label style="display:flex;gap:8px;align-items:center;padding:6px 10px;border-bottom:1px solid var(--bd);cursor:pointer"><input type="checkbox" data-p="${esc(l.name)}" ${st.parties.has(l.name) ? 'checked' : ''}><span class="grow">${esc(l.name)}</span><span class="mut" style="font-size:12px">${l.phone ? '+' + esc(l.phone) : 'no mobile'}</span></label>`).join('') || '<p class="mut" style="padding:8px 10px;margin:0">No parties</p>';
+    $$('[data-p]').forEach((x) => (x.onchange = () => { x.checked ? st.parties.add(x.dataset.p) : st.parties.delete(x.dataset.p); }));
+  };
+  $('#cpq').oninput = drawParties; drawParties();
+  $('#cf').onchange = () => {
+    const f = $('#cf').files[0]; st.media = null; if (!f) return;
+    if (f.size > 5 * 1024 * 1024) { toast('The file is larger than 5 MB', 'err'); $('#cf').value = ''; return; }
+    const rd = new FileReader(); rd.onload = () => { st.media = { name: f.name, mime: f.type, data: rd.result }; }; rd.readAsDataURL(f);
+  };
+  const audience = () => ({ groups: [...st.groups], parties: [...st.parties], balance: $('#cbal').value, minAmount: Number($('#cmin').value) || 0, phones: $('#cph').value });
+  const check = async () => {
+    const r = await api('/campaigns/estimate', { method: 'POST', body: { audience: audience() } });
+    $('#cest').className = 'auth-note'; $('#cest').innerHTML = `${ic(r.count ? 'check' : 'alert')}<span><b>${r.count}</b> recipient${r.count === 1 ? '' : 's'}${r.skipped ? `, ${r.skipped} skipped (no mobile number or opted out)` : ''}.</span>`;
+    const s = r.sample[0];
+    $('#cprev').innerHTML = s && body.value.trim() ? `<label class="f">Preview for ${esc(s.party || '+' + s.phone)}</label><div class="bub out" style="max-width:100%;margin:0">${waFmt(fillTpl(body.value + ($('#cstop').checked ? '\n\nReply STOP to stop these messages.' : ''), { ...s.vars, phone: '+' + s.phone, business: appSettings.business?.name || 'Your business' }))}</div>` : '';
+    return r;
+  };
+  $('#cchk').onclick = () => check().catch((e) => toast(e.message, 'err'));
+  const save = async (launch) => {
+    try {
+      const r = await check();
+      if (!r.count) return toast('No one to send to: choose groups, parties or numbers', 'err');
+      if (launch && !await confirmBox(`Send to ${r.count} recipient${r.count === 1 ? '' : 's'}?`, 'Each one gets their own personalised message, one by one within your sending limits. You can pause or cancel from the campaign page.', 'Send now')) return;
+      const c = await api('/campaigns', { method: 'POST', body: { name: $('#cn').value, body: body.value, audience: audience(), media: st.media, addStop: $('#cstop').checked, launch } });
+      toast(launch ? 'Campaign started' : 'Draft saved', 'ok'); location.hash = 'campaigns?id=' + c.id;
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#cdraft').onclick = () => save(false); $('#cgo').onclick = () => save(true);
+}
+async function campTemplates() {
+  const P = $('#cpane');
+  const draw = async () => {
+    const list = await api('/msg-templates');
+    P.innerHTML = `<div class="grid g2" style="align-items:start"><div class="card p0">${list.length ? list.map((t) => `<div class="list-item" style="padding:12px 16px;align-items:flex-start"><div class="grow" style="min-width:0"><b>${esc(t.name)}</b><div class="mut" style="font-size:12.5px;white-space:pre-wrap;max-height:60px;overflow:hidden">${esc(t.body)}</div></div>
+        <a class="btn sm" href="#campaigns?tab=new&tpl=${t.id}">Use</a>${isAdmin() ? `<button class="sec sm" data-ed="${t.id}">Edit</button><button class="ghost sm" data-rm="${t.id}" title="Delete">${ic('x')}</button>` : ''}</div>`).join('')
+      : empty('file', 'No templates yet', 'Save messages you send often (festival greetings, price revision, holiday notice) and reuse them in campaigns and the inbox.')}</div>
+      ${isAdmin() ? `<div class="card"><h3 id="tH">New template</h3><label class="f">Name</label><input id="tn" maxlength="80" placeholder="e.g. Price revision">
+        <label class="f">Message</label><textarea id="tb" rows="8" maxlength="4000" placeholder="Dear {party},&#10;&#10;…&#10;&#10;{business}"></textarea>
+        <div class="hint">Use {party}, {balance}, {due}, {group}, {business}: filled in for each party.</div>
+        <div style="display:flex;gap:8px;margin-top:10px"><button id="tSv">${ic('check')} Save template</button><button class="sec hidden" id="tNew">New</button></div></div>` : ''}</div>`;
+    let editing = null;
+    const setForm = (t) => { editing = t?.id || null; $('#tn').value = t?.name || ''; $('#tb').value = t?.body || ''; $('#tH').textContent = t ? 'Edit template' : 'New template'; $('#tNew').classList.toggle('hidden', !t); };
+    $$('[data-ed]').forEach((b) => (b.onclick = () => setForm(list.find((t) => t.id === Number(b.dataset.ed)))));
+    $$('[data-rm]').forEach((b) => (b.onclick = async () => { if (!await confirmBox('Delete this template?', '', 'Delete', true)) return; await api('/msg-templates/' + b.dataset.rm, { method: 'DELETE' }); toast('Deleted', 'ok'); draw(); }));
+    $('#tNew')?.addEventListener('click', () => setForm(null));
+    $('#tSv')?.addEventListener('click', async () => { try { await api('/msg-templates', { method: 'POST', body: { id: editing, name: $('#tn').value, body: $('#tb').value } }); toast('Template saved', 'ok'); draw(); } catch (e) { toast(e.message, 'err'); } });
+  };
+  draw();
+}
+
+/* ---------- Inbox labels ---------- */
+const labelChips = (labels) => String(labels || '').split(',').filter(Boolean).map((l) => `<span class="pill blue" style="font-size:10.5px;padding:1px 7px">${esc(l)}</span>`).join(' ');
+function labelMenu(anchor, conv, done) {
+  const cur = new Set(String(conv.labels || '').split(',').filter(Boolean));
+  const all = [...new Set([...(appSettings.labels || []), ...cur])];
+  const p = popover(anchor, `<div style="padding:10px 14px;font-weight:700;border-bottom:1px solid var(--bd)">Labels</div>${all.map((l) => `<label class="it" style="display:flex;gap:8px;align-items:center"><input type="checkbox" data-lb="${esc(l)}" ${cur.has(l) ? 'checked' : ''}> ${esc(l)}</label>`).join('')}<div class="it mut" data-edit>${ic('settings')} Manage labels</div>`);
+  $$('[data-lb]', p).forEach((x) => (x.onchange = async () => { x.checked ? cur.add(x.dataset.lb) : cur.delete(x.dataset.lb); const r = await api(`/conversations/${conv.id}/labels`, { method: 'POST', body: { labels: [...cur] } }); conv.labels = r.labels.join(','); done && done(); }));
+  $('[data-edit]', p).onclick = () => { p.remove(); location.hash = 'settings?tab=labels'; };
 }
 
 /* ---------- Automation ---------- */
@@ -1075,17 +1245,19 @@ async function pageTeam() {
 
 /* ---------- Settings ---------- */
 const TPL = { invoice: ['Sales invoice', 'Sent with Sales vouchers'], salesOrder: ['Sales order', 'Order confirmation to customers'], purchaseOrder: ['Purchase order', 'Sent to suppliers'],
+  quotation: ['Quotation', 'Voucher types named Quotation'], proforma: ['Proforma invoice', 'Voucher types named Proforma'], deliveryNote: ['Delivery note', 'With E-Way Bill / dispatch details'],
   receipt: ['Payment received', 'Thank-you on Receipt vouchers'], voucher: ['Other vouchers', 'Credit/Debit notes, Purchase, etc.'], ledger: ['Ledger statement', 'Account statement'], reminder: ['Payment reminder', 'Outstanding reminder'], confirmation: ['Confirmation of accounts', 'Balance confirmation letter'], report: ['Reports', 'Balance Sheet / P&L'] };
-const TPL_VARS = { invoice: ['party', 'type', 'number', 'date', 'amount', 'payment', 'business'], salesOrder: ['party', 'number', 'date', 'amount', 'payment', 'business'], purchaseOrder: ['party', 'number', 'date', 'amount', 'business'],
-  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'ageing', 'payment', 'business'], confirmation: ['party', 'balance', 'date', 'period', 'business'], report: ['report', 'period', 'business'] };
-const SAMPLE = { party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr', period: ' for 01 Apr 2026 to 03 Dec 2026', report: 'Balance Sheet',
+const TPL_VARS = { invoice: ['party', 'type', 'number', 'date', 'amount', 'payment', 'dispatch', 'business'], salesOrder: ['party', 'number', 'date', 'amount', 'payment', 'business'], purchaseOrder: ['party', 'number', 'date', 'amount', 'business'],
+  quotation: ['party', 'number', 'date', 'amount', 'business'], proforma: ['party', 'number', 'date', 'amount', 'payment', 'business'], deliveryNote: ['party', 'number', 'date', 'dispatch', 'business'],
+  receipt: ['party', 'number', 'date', 'amount', 'business'], voucher: ['party', 'type', 'number', 'date', 'amount', 'dispatch', 'business'], ledger: ['party', 'balance', 'amount', 'period', 'payment', 'business'], reminder: ['party', 'amount', 'bills', 'ageing', 'payment', 'business'], confirmation: ['party', 'balance', 'date', 'period', 'business'], report: ['report', 'period', 'business'] };
+const SAMPLE = { dispatch: '🚚 E-Way Bill *331001234567* (05 Dec 2026) · Vehicle MH12AB1234 · VRL Logistics · LR/Doc 5521', party: 'Sharma Traders', type: 'Sales', number: 'INV-101', date: '20 Nov 2026', amount: '₹49,560.00', balance: '₹64,560.00 Dr', period: ' for 01 Apr 2026 to 03 Dec 2026', report: 'Balance Sheet',
   bills: 'Pending bills:\n• INV-087 (10 Oct 2026, due 09 Nov 2026) – ₹15,000.00 – *26 days overdue*', ageing: '16-30 days overdue: ₹15,000', payment: '💳 Pay online: https://rzp.io/l/demo\n📱 UPI: *yourname@upi* (or scan the QR code in the PDF)' };
 const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m)).replace(/\n{3,}/g, '\n\n').trim();
 
 async function pageSettings(params) {
   const tab = params.get('tab') || 'business';
   appSettings = await api('/settings');
-  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['tally', 'link', 'Tally connection']];
+  const T = [['business', 'store', 'Business profile'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['labels', 'tag', 'Labels'], ['tally', 'link', 'Tally connection']];
   $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
   const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
   const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
@@ -1207,6 +1379,16 @@ async function pageSettings(params) {
       $$('[data-rm]').forEach((x) => (x.onclick = () => { list.splice(Number(x.dataset.rm), 1); draw(); }));
       $('#qAdd').onclick = () => { list.push(''); draw(); $$('[data-i]').pop().focus(); };
       $('#qSave')?.addEventListener('click', () => save('quickReplies', list.filter((x) => x.trim()), 'Quick replies saved')); };
+    draw();
+  } else if (tab === 'labels') {
+    let list = [...(appSettings.labels || [])];
+    const draw = () => { P.innerHTML = `${ro}<div class="card"><h3>Inbox labels</h3><p class="mut" style="margin-top:0">Tag conversations (the label button in a chat) and filter the inbox by them, e.g. New order, Payment follow-up, Complaint.</p>
+      ${list.map((q, i) => `<div style="display:flex;gap:8px;margin-bottom:8px"><input data-i="${i}" value="${esc(q)}" maxlength="40"><button class="ghost" data-rm="${i}">${ic('x')}</button></div>`).join('')}
+      <button class="sec" id="lAdd">${ic('plus')} Add label</button> ${isAdmin() ? `<button id="lSave">${ic('check')} Save</button>` : ''}</div>`;
+      $$('[data-i]').forEach((x) => (x.oninput = () => (list[x.dataset.i] = x.value)));
+      $$('[data-rm]').forEach((x) => (x.onclick = () => { list.splice(Number(x.dataset.rm), 1); draw(); }));
+      $('#lAdd').onclick = () => { list.push(''); draw(); $$('[data-i]').pop().focus(); };
+      $('#lSave')?.addEventListener('click', () => save('labels', [...new Set(list.map((x) => x.replace(/,/g, ' ').trim()).filter(Boolean))], 'Labels saved')); };
     draw();
   } else if (tab === 'tally') {
     const t = appSettings.tally;

@@ -4,12 +4,14 @@
 ;;  WhatsApp where you need it, without leaving Tally:
 ;;
 ;;   SAVE A SALES INVOICE / RECEIPT .... Tally asks "Send on WhatsApp to <party>?"
+;;                                       (Yes/No per voucher type: Alter > Voucher Type)
 ;;   Any voucher screen ................ Alt+W   send this voucher (PDF + payment link)
 ;;   Day Book (selected voucher) ....... Alt+W   send that voucher
 ;;   Ledger Vouchers (statement) ....... Ctrl+Alt+S  send statement   Ctrl+Alt+W  payment reminder
 ;;                                       Alt+W   send the highlighted voucher
 ;;   Ledger master ..................... Alt+W   send statement   Ctrl+Alt+W  payment reminder
 ;;   Gateway of Tally > W: WhatsApp .... status, link WhatsApp, receivables & reminders,
+;;                                       Alt+T pick many parties (reminder / statement / confirmation),
 ;;                                       parties without mobile no., messages, sent log,
 ;;                                       new message, Balance Sheet / P&L,
 ;;                                       F12 Configure, Alt+H Shortcuts, Alt+D Dashboard
@@ -38,10 +40,15 @@
     WACPrevBS     : @@WACBase + "/preview?doc=balance-sheet" + @@WACPeriod + @@WACKey + @@WACNow
     WACPrevPL     : @@WACBase + "/preview?doc=profit-loss" + @@WACPeriod + @@WACKey + @@WACNow
     WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
-    ;; F12 Configure > "Ask to send after saving": one switch per kind of voucher (custom types follow their base type)
-    WACAskOnSave  : @@WACAskA OR @@WACAskB OR @@WACAskVT
-    ;; ...or the switch on the voucher type itself (Alter > Voucher Type: "WA Connector: send after saving", Extras file)
+    ;; Ask to send after saving. The voucher type decides first (Alter > Voucher Type: "WhatsApp: ask to send after
+    ;; saving" Yes/No). A type never saved with that switch follows F12 Configure (one switch per kind of voucher;
+    ;; custom types follow their base type). No = Tally does not ask; Alt+W still sends the voucher by hand.
+    WACAskOnSave  : if @@WACVTIsSet then ($WACVTAskS:VoucherType:$VoucherTypeName = "Yes") else (@@WACAskA OR @@WACAskB OR @@WACAskVT)
+    WACVTIsSet    : NOT $$IsEmpty:$WACVTAskS:VoucherType:$VoucherTypeName
+    ;; older add-on versions stored only "Yes" on the voucher type
     WACAskVT      : $WACVTAfterSave:VoucherType:$VoucherTypeName
+    ;; on the Voucher Type screen: what F12 Configure would do for this kind of voucher (shown until the type is saved)
+    WACVTKindDef  : (##vWACAskSales AND $$IsSales:$Parent) OR (##vWACAskRcpt AND $$IsReceipt:$Parent) OR (##vWACAskPurc AND $$IsPurchase:$Parent) OR (##vWACAskPymt AND $$IsPayment:$Parent) OR (##vWACAskCN AND $$IsCreditNote:$Parent) OR (##vWACAskDN AND $$IsDebitNote:$Parent) OR (##vWACAskSO AND $$IsSalesOrder:$Parent) OR (##vWACAskPO AND $$IsPurcOrder:$Parent) OR (##vWACAskDel AND $$IsDelNote:$Parent) OR $WACVTAfterSave
     WACAskA       : (##vWACAskSales AND $$IsSales:$VoucherTypeName) OR (##vWACAskRcpt AND $$IsReceipt:$VoucherTypeName) OR (##vWACAskPurc AND $$IsPurchase:$VoucherTypeName) OR (##vWACAskPymt AND $$IsPayment:$VoucherTypeName) OR (##vWACAskCN AND $$IsCreditNote:$VoucherTypeName)
     WACAskB       : (##vWACAskDN AND $$IsDebitNote:$VoucherTypeName) OR (##vWACAskSO AND $$IsSalesOrder:$VoucherTypeName) OR (##vWACAskPO AND $$IsPurcOrder:$VoucherTypeName) OR (##vWACAskDel AND $$IsDelNote:$VoucherTypeName)
     WACOpts       : "&pay=" + (if ##vWACPay then "Yes" else "No") + "&att=" + (if ##vWACAttach then "Yes" else "No")
@@ -57,6 +64,41 @@
 ;; Stored on each voucher type (Alter > Voucher Type), like Tally's own "WhatsApp voucher after saving"
 [System: UDF]
     WACVTAfterSave : Logical : 20651
+    ;; "Yes" / "No" set on the voucher type; empty = never set there (follow F12 Configure). A String, because a
+    ;; Logical UDF cannot tell "never set" from "No".
+    WACVTAskS      : String  : 20654
+
+;; Voucher Type master (Create / Alter > Voucher Type): "WhatsApp: ask to send after saving" Yes/No.
+;; Yes = right after saving a voucher of this type Tally asks "Send on WhatsApp?". No = it does not ask; the voucher
+;; can still be sent any time with Alt+W (voucher screen, Day Book, Ledger Vouchers).
+[#Form: Voucher Type]
+    Add : Part : WAC VT Part
+
+[Part: WAC VT Part]
+    Line : WAC VT Line
+
+[Line: WAC VT Line]
+    Fields    : WAC VT Prompt, WAC VT Field
+    Space Top : 0.5
+
+[Field: WAC VT Prompt]
+    Use   : Medium Prompt
+    Info  : "WhatsApp: ask to send after saving"
+    Style : Normal
+    Width : 26% Page
+
+;; shows the F12 Configure default for this kind of voucher until the type is saved with its own Yes / No
+[Field: WAC VT Field]
+    Use        : Short Name Field
+    Storage    : WACVTAskS
+    Set As     : if NOT $$IsEmpty:$WACVTAskS then $WACVTAskS else if @@WACVTKindDef then "Yes" else "No"
+    Table      : WAC VT YesNo
+    Show Table : Always
+    Width      : 6
+
+[Collection: WAC VT YesNo]
+    Title     : "Ask after saving?"
+    List Name : "Yes", "No"
 
 ;; ---------------------------------------------------------------- variables
 [Variable: vWACURL]
@@ -672,7 +714,8 @@
 
 [#Form: Voucher]
     Add : Button : WAC VchForm Btn, WAC Open Dash
-    ;; Ask to send right after saving, for the kinds of voucher switched on in F12 Configure (Sales and Receipt by default)
+    ;; Ask to send right after saving: as set on the voucher type, else the F12 Configure switch for its kind
+    ;; (Sales and Receipt by default)
     On  : Form Accept : @@WACAskOnSave : Call : WACCapture
     On  : Form Accept : @@WACAskOnSave : Form Accept
     On  : Form Accept : @@WACAskOnSave : Call : WACAfterSave
@@ -813,7 +856,7 @@
 [Form: WAC Home]
     Part    : WAC Home Part
     Width   : 85% Page
-    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Confirm, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
+    Buttons : WAC B Receivables, WAC B NoMobile, WAC B Messages, WAC B Sent, WAC B NewMsg, WAC B RemindAll, WAC B Pick, WAC B Today, WAC B SendBS, WAC B SendPL, WAC B Confirm, WAC B Pair, WAC B Settings, WAC B Help, WAC B Dash
 
 [Part: WAC Home Part]
     Lines : WAC HL Title, WAC HL WA, WAC HL Number, WAC HL Plan, WAC HL Tally, WAC HL Today, WAC HL Unread, WAC HL Queue, WAC HL Failed, WAC HL Last, WAC HL Auto, WAC HL Rem, WAC HL Blank, WAC HL Help1, WAC HL Help2, WAC HL Help3, WAC HL Help4
@@ -1062,7 +1105,7 @@
     Local : Field : WAC Info Field : Width  : 46% Page
 [Line: WAC SH2]
     Use   : WAC Cfg Head
-    Local : Field : WAC Info Field : Set As : "Ask to send after saving (like Tally's 'WhatsApp voucher after saving')"
+    Local : Field : WAC Info Field : Set As : "Ask to send after saving (default; Alter > Voucher Type sets Yes / No per type)"
 [Line: WAC S5]
     Fields : WAC Prompt, WAC SF AskSales
     Local  : Field : WAC Prompt : Info : "   Sales"
@@ -1383,7 +1426,7 @@
     Width : 90% Page
 
 [Part: WAC Help Part]
-    Lines : WAC HH1, WAC H01, WAC H02, WAC H03, WAC H04, WAC H18, WAC H05, WAC HH2, WAC H06, WAC H19, WAC H20, WAC H07, WAC H08, WAC H09, WAC H10, WAC H11, WAC H12, WAC H13, WAC HH3, WAC H14, WAC H15, WAC H16, WAC H17
+    Lines : WAC HH1, WAC H01, WAC H02, WAC H03, WAC H04, WAC H18, WAC H05, WAC HH2, WAC H06, WAC H19, WAC H20, WAC H21, WAC H07, WAC H08, WAC H09, WAC H10, WAC H11, WAC H12, WAC H13, WAC HH3, WAC H14, WAC H15, WAC H16, WAC H17
 
 [Line: WAC HH1]
     Field : WAC Info Field
@@ -1392,7 +1435,7 @@
 [Line: WAC H01]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Save Sales / Receipt"
-    Local  : Field : WAC HText : Set As : "Tally offers to send it to the party on WhatsApp (choose which kinds of voucher in F12 Configure)"
+    Local  : Field : WAC HText : Set As : "Tally offers to send it on WhatsApp. Per voucher type: Alter > Voucher Type > WhatsApp: ask to send after saving"
 [Line: WAC H02]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+W  (voucher)"
@@ -1431,6 +1474,10 @@
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+C"
     Local  : Field : WAC HText : Set As : "Confirm balances: send Confirmation of Accounts to many parties at once"
+[Line: WAC H21]
+    Fields : WAC HKey, WAC HText
+    Local  : Field : WAC HKey  : Set As : "Alt+T"
+    Local  : Field : WAC HText : Set As : "Pick parties (Spacebar ticks): reminder, statement or confirmation to all ticked"
 [Line: WAC H07]
     Fields : WAC HKey, WAC HText
     Local  : Field : WAC HKey  : Set As : "Alt+U"
@@ -2028,3 +2075,174 @@
     10 : SET : vR : $$WACCall:("bulk-today?date=" + ($$WACEnc:($$String:##SVCurrentDate)) + @@WACOpts)
     20 : MSG BOX : "WhatsApp - today's vouchers" : ##vR
 
+
+;; ---------------------------------------------------------------- Alt+T: pick many parties, send to all of them
+;; Gateway > WhatsApp > Alt+T lists customers and suppliers. Spacebar (or Enter) ticks / unticks a party, Alt+A ticks
+;; every party with a mobile number, Alt+U clears the ticks. Then Alt+W sends each ticked party a payment reminder,
+;; Alt+S a ledger statement, Alt+C a confirmation of accounts: one question for all of them, and the connector sends
+;; them one by one in the background.
+;; Not Tally's own line selection: a key acting on "Selected Lines" runs without each line's ledger (and an Action List
+;; built on it crashed Tally), so the ticks are kept here, keyed by the ledger's MasterId.
+[Variable: vWACPickL]
+    Type : String
+
+[System: Variable]
+    List Variable : vWACPickL
+
+[Collection: WAC Pick Parties]
+    Type   : Ledger
+    Filter : WACPKIsParty
+    Fetch  : Name, Parent, ClosingBalance, LedgerMobile, MasterId
+
+[System: Formula]
+    WACPKIsParty : ($$IsLedOfGrp:$Name:$$GroupSundryDebtors) OR $$IsLedOfGrp:$Name:$$GroupSundryCreditors
+    WACPKKey     : $$String:$MasterId
+    WACPKTicked  : $$ListFind:vWACPickL:@@WACPKKey
+
+[Button: WAC B Pick]
+    ;; not Alt+P: that is TallyPrime's Print menu, and Tally hides a button whose key clashes with it
+    Key    : Alt + T
+    Title  : "Pick Parties"
+    Action : Display : WAC Pick Rpt
+
+[Report: WAC Pick Rpt]
+    Form  : WAC Pick Rpt
+    Title : "WhatsApp - Pick parties"
+
+[Form: WAC Pick Rpt]
+    Parts   : WAC PK Head, WAC PK Body
+    Width   : 100% Page
+    Height  : 100% Page
+    Buttons : WAC PK Remind, WAC PK Stmt, WAC PK Confirm, WAC PK All, WAC PK None
+
+[Part: WAC PK Head]
+    Lines : WAC PK Hint, WAC PK Title
+
+[Line: WAC PK Hint]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Spacebar (or Enter) ticks a party, Alt+A ticks all with a mobile no., Alt+U clears. Then Alt+W reminder, Alt+S statement or Alt+C confirmation to every ticked party."
+    Local : Field : WAC Info Field : Width  : 98% Page
+
+[Line: WAC PK Title]
+    Fields : WAC PK Tick, WAC PK Party, WAC PK Group, WAC PK Mobile, WAC PK Bal
+    Border : Thin Top Bottom
+    Local  : Field : WAC PK Tick   : Set As : "Send"
+    Local  : Field : WAC PK Party  : Set As : "Party"
+    Local  : Field : WAC PK Group  : Set As : "Group"
+    Local  : Field : WAC PK Mobile : Set As : "Mobile No. (WhatsApp)"
+    Local  : Field : WAC PK Bal    : Set As : "Closing Balance"
+    Local  : Field : Default       : Style  : Normal Bold
+
+[Part: WAC PK Body]
+    Line   : WAC PK Row
+    Repeat : WAC PK Row : WAC Pick Parties
+    Scroll : Vertical
+
+;; the keys sit on the row, so they act on that row's ledger (like Alt+W on a Day Book row)
+[Line: WAC PK Row]
+    Fields : WAC PK Tick, WAC PK Party, WAC PK Group, WAC PK Mobile, WAC PK Bal
+    Key    : WAC PK Tick Space, WAC PK Tick Enter
+
+[Field: WAC PK Tick]
+    Use    : Name Field
+    Set As : if @@WACPKTicked then "Yes" else ""
+    Style  : Normal Bold
+    Width  : 6
+[Field: WAC PK Party]
+    Use    : Name Field
+    Set As : $Name
+    Width  : 32% Page
+[Field: WAC PK Group]
+    Use    : Name Field
+    Set As : $Parent
+    Width  : 20% Page
+[Field: WAC PK Mobile]
+    Use    : Name Field
+    Set As : (if $$IsEmpty:$LedgerMobile then "(no mobile no.)" else $LedgerMobile)
+    Width  : 18% Page
+[Field: WAC PK Bal]
+    Use    : Name Field
+    Set As : ($$String:$ClosingBalance:"Indian") + (if $$IsDr:$ClosingBalance then " Dr" else " Cr")
+    Align  : Right
+    Width  : 18% Page
+
+;; (no "Action List" anywhere in this add-on: TallyPrime 7.1 crashed on every Action List tried)
+[Key: WAC PK Tick Space]
+    Key    : Space
+    Action : Call : WACPKTick
+[Key: WAC PK Tick Enter]
+    Key    : Enter
+    Action : Call : WACPKTick
+
+[Button: WAC PK Remind]
+    Key    : Alt + W
+    Title  : "Remind Ticked"
+    Action : Call : WACSelGo : "reminder"
+[Button: WAC PK Stmt]
+    Key    : Alt + S
+    Title  : "Statement to Ticked"
+    Action : Call : WACSelGo : "ledger"
+[Button: WAC PK Confirm]
+    Key    : Alt + C
+    Title  : "Confirm Ticked"
+    Action : Call : WACSelGo : "confirmation"
+[Button: WAC PK All]
+    Key    : Alt + A
+    Title  : "Tick All"
+    Action : Call : WACPKAll
+[Button: WAC PK None]
+    Key    : Alt + U
+    Title  : "Clear Ticks"
+    Action : Call : WACPKNone
+
+;; row context: tick or untick this party
+[Function: WACPKTick]
+    00 : IF : @@WACPKTicked
+    10 :   LIST DELETE : vWACPickL : @@WACPKKey
+    20 : ELSE
+    30 :   LIST ADD : vWACPickL : @@WACPKKey : $Name
+    40 : END IF
+    ;; redraw so the "Yes" in the Send column shows at once
+    50 : REFRESH DATA
+
+[Function: WACPKAll]
+    00 : WALK COLLECTION : WAC Pick Parties
+    10 :   IF : NOT $$IsEmpty:$LedgerMobile
+    20 :     LIST ADD : vWACPickL : @@WACPKKey : $Name
+    30 :   END IF
+    40 : END WALK
+    50 : REFRESH DATA
+
+[Function: WACPKNone]
+    00 : WALK COLLECTION : WAC Pick Parties
+    10 :   IF : @@WACPKTicked
+    20 :     LIST DELETE : vWACPickL : @@WACPKKey
+    30 :   END IF
+    40 : END WALK
+    50 : REFRESH DATA
+
+[Function: WACSelGo]
+    Parameter : pDoc : String
+    Variable  : vIds : String
+    Variable  : vN   : Number
+    Variable  : vR   : String
+
+    00 : WALK COLLECTION : WAC Pick Parties
+    10 :   IF : @@WACPKTicked
+    20 :     SET : vIds : ##vIds + (if $$IsEmpty:##vIds then "" else ",") + @@WACPKKey
+    30 :     SET : vN   : ##vN + 1
+    40 :   END IF
+    50 : END WALK
+    60 : IF : ##vN = 0
+    70 :   MSG BOX : "WhatsApp" : "Tick the parties first: Spacebar (or Enter) on each party, or Alt+A for all with a mobile no."
+    80 :   RETURN
+    90 : END IF
+   100 : QUERY BOX : ("Send a " + (if ##pDoc = "reminder" then "payment reminder" else if ##pDoc = "confirmation" then "confirmation of accounts" else "ledger statement") + " on WhatsApp to " + ($$String:##vN) + " ticked part" + (if ##vN = 1 then "y?" else "ies?")) : Yes : No
+   110 : IF : NOT $$LastResult
+   120 :   RETURN
+   130 : END IF
+   140 : SET : vR : $$WACCall:("send-many?doc=" + ##pDoc + "&lids=" + ##vIds + "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + ($$WACEnc:($$String:##SVToDate)))
+   150 : MSG BOX : "WhatsApp" : ##vR
+   160 : IF : ##vWACStatus = "OK"
+   170 :   CALL : WACPKNone
+   180 : END IF

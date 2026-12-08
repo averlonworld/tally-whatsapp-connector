@@ -239,6 +239,39 @@ r.get('/confirm-all', (req, res) => {
   } catch (e) { fail(res, e); }
 });
 
+/**
+ * Alt+T in Tally (Pick Parties): the same document to many chosen parties. lids = ledger MasterIds (short, no URL-encoding issues).
+ * Replies first (Tally waits for the answer and cannot be asked meanwhile), then reads the ledgers and queues one job each.
+ */
+r.get('/send-many', (req, res) => {
+  try {
+    checkReady();
+    const doc = String(req.query.doc || '').toLowerCase();
+    if (!['reminder', 'ledger', 'confirmation'].includes(doc)) throw new Error('Unknown document type');
+    const lids = [...new Set(String(req.query.lids || '').split(',').map((x) => parseInt(x, 10)).filter((x) => x > 0))].slice(0, 500);
+    if (!lids.length) throw new Error('No party selected.');
+    const from = String(req.query.from || ''); const to = String(req.query.tdate || '');
+    const co = tally.currentCompany() || '';
+    ok(res, `${LABEL[doc]} is being sent to ${lids.length} part${lids.length === 1 ? 'y' : 'ies'}, one by one in the background (within your sending limits). Parties without a mobile number are skipped. You can continue working. Check Gateway > WhatsApp > Sent Log.`);
+    setTimeout(() => tally.withCompany(co, async () => {
+      const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
+      const ins = db.prepare('INSERT INTO jobs (req, label, party) VALUES (?,?,?)');
+      const out = { queued: 0, noPhone: [] };
+      for (const id of lids) {
+        try {
+          const l = await tally.getLedgerById(id);
+          if (!l) continue;
+          if (!l.phone && !saved[l.name]) { out.noPhone.push(l.name); continue; }
+          ins.run(JSON.stringify({ doc, lid: id, ledger: l.name, party: l.name, from, tdate: to, pay: doc === 'confirmation' ? 'No' : 'Yes', bulk: 'Yes', co }), LABEL[doc], l.name);
+          out.queued++;
+        } catch (e) { console.error('[send-many]', id, e.message); }
+      }
+      if (out.queued) setImmediate(worker);
+      inbox.notify(null, `${LABEL[doc]} to chosen parties`, `${out.queued} queued${out.noPhone.length ? `, ${out.noPhone.length} skipped - no mobile number: ${out.noPhone.slice(0, 5).join(', ')}${out.noPhone.length > 5 ? '...' : ''}` : ''}`);
+    }).catch((e) => inbox.notify(null, `${LABEL[doc]} not sent`, e.message)), 2000);
+  } catch (e) { fail(res, e); }
+});
+
 /** Queues a confirmation for each party with a non-zero balance and a WhatsApp number (also used by the dashboard) */
 async function queueConfirmations({ who = 'all', from = '', to = '', co = tally.currentCompany() || '' } = {}) {
   const re = who === 'debtors' ? /sundry debtors/i : who === 'creditors' ? /sundry creditors/i : /sundry (debtors|creditors)/i;

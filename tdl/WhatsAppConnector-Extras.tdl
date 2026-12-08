@@ -61,26 +61,3 @@
     Key    : Alt + W
     Title  : "WhatsApp"
     Action : Modify Variables : WAC PL Form
-
-;; Voucher Type master (Alter > Voucher Type): "WA Connector: send after saving" Yes/No, saved on the voucher type,
-;; next to Tally's own "WhatsApp voucher after saving". Yes = Tally offers to send every voucher of this type
-;; on WhatsApp right after saving (besides the kinds switched on in Gateway > WhatsApp > F12 Configure).
-[#Form: Voucher Type]
-    Add : Part : WAC VT Part
-
-[Part: WAC VT Part]
-    Line : WAC VT Line
-
-[Line: WAC VT Line]
-    Fields    : WAC VT Prompt, WAC VT Field
-    Space Top : 0.5
-
-[Field: WAC VT Prompt]
-    Use   : Medium Prompt
-    Info  : "WA Connector: ask to send after saving"
-    Style : Normal
-    Width : 21.5% Page
-
-[Field: WAC VT Field]
-    Use     : Logical Field
-    Storage : WACVTAfterSave

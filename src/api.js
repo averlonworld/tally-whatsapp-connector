@@ -117,14 +117,15 @@ r.post('/share/bulk', wrap(async (req, res) => {
 
 // ---- Inbox ----
 r.get('/conversations', (req, res) => {
-  const { filter = 'all', status = 'open', q = '' } = req.query;
+  const { filter = 'all', status = 'open', q = '', label = '' } = req.query;
   const where = ['1=1']; const args = [];
   if (status !== 'all') { where.push('cv.status=?'); args.push(status); }
   if (filter === 'mine') { where.push('cv.assigned_to=?'); args.push(req.user.id); }
   if (filter === 'unassigned') where.push('cv.assigned_to IS NULL');
   if (req.user.role !== 'admin' && filter === 'all') { where.push('(cv.assigned_to IS NULL OR cv.assigned_to=?)'); args.push(req.user.id); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.ledger LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
-  res.json(db.prepare(`SELECT cv.*, c.name, c.phone, c.ledger, c.type, u.name assignee
+  if (label) { where.push("(',' || cv.labels || ',') LIKE ?"); args.push(`%,${label},%`); }
+  res.json(db.prepare(`SELECT cv.*, c.name, c.phone, c.ledger, c.type, c.opted_out, u.name assignee
     FROM conversations cv JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=cv.assigned_to
     WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT 200`).all(...args));
 });
@@ -140,6 +141,49 @@ r.post('/conversations/:id/assign', (req, res) => {
   inbox.emit('conversation', { id: Number(req.params.id) });
   res.json({ ok: true });
 });
+r.post('/conversations/:id/labels', (req, res) => {
+  const list = [...new Set((Array.isArray(req.body.labels) ? req.body.labels : []).map((x) => String(x).replace(/,/g, ' ').trim().slice(0, 40)).filter(Boolean))].slice(0, 10);
+  db.prepare('UPDATE conversations SET labels=? WHERE id=?').run(list.join(','), req.params.id);
+  inbox.emit('conversation', { id: Number(req.params.id) });
+  res.json({ ok: true, labels: list });
+});
+r.post('/contacts/opt-out', wrap(async (req, res) => { require('./campaigns').setOptOut(req.body.phone, !!req.body.out); res.json({ ok: true }); }));
+
+// ---- Campaigns (broadcasts), saved message templates ----
+const campaigns = require('./campaigns');
+r.get('/msg-templates', (req, res) => res.json(campaigns.listTemplates()));
+r.post('/msg-templates', auth.requireAdmin, wrap(async (req, res) => res.json(campaigns.saveTemplate(req.body))));
+r.delete('/msg-templates/:id', auth.requireAdmin, (req, res) => { campaigns.deleteTemplate(Number(req.params.id)); res.json({ ok: true }); });
+r.get('/tally/groups', wrap(async (req, res) => {
+  const ls = await tally.getLedgers();
+  const n = {}; for (const l of ls) for (const g of new Set([l.group, l.primaryGroup].filter(Boolean))) n[g] = (n[g] || 0) + 1;
+  res.json(Object.entries(n).map(([name, count]) => ({ name, count })).sort((a, b) => (/sundry/i.test(b.name) - /sundry/i.test(a.name)) || a.name.localeCompare(b.name)));
+}));
+r.post('/campaigns/estimate', wrap(async (req, res) => {
+  const { list, skipped } = await campaigns.resolveAudience(req.body.audience || {});
+  res.json({ count: list.length, skipped: skipped.length, skippedList: skipped.slice(0, 50), sample: list.slice(0, 3) });
+}));
+r.get('/campaigns', (req, res) => res.json(campaigns.list()));
+r.post('/campaigns', auth.requireAdmin, wrap(async (req, res) => {
+  const c = await campaigns.create({ ...req.body, userId: req.user.id });
+  res.json(req.body.launch ? campaigns.launch(c.id) : c);
+}));
+r.get('/campaigns/:id', (req, res) => { const c = campaigns.get(Number(req.params.id)); if (!c) return res.status(404).json({ error: 'Not found' }); res.json({ ...c, recipients: campaigns.recipients(c.id) }); });
+r.get('/campaigns/:id/report.csv', (req, res) => {
+  const c = campaigns.get(Number(req.params.id)); if (!c) return res.status(404).json({ error: 'Not found' });
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', `attachment; filename="campaign-${c.id}.csv"`);
+  res.send('﻿' + campaigns.csv(c.id)); // BOM: Excel opens the names correctly
+});
+r.post('/campaigns/:id/:act', auth.requireAdmin, wrap(async (req, res) => {
+  const id = Number(req.params.id); const act = req.params.act;
+  if (act === 'launch') return res.json(campaigns.launch(id));
+  if (act === 'pause') return res.json(campaigns.pause(id));
+  if (act === 'cancel') return res.json(campaigns.cancel(id));
+  throw new Error('Unknown action');
+}));
+r.delete('/campaigns/:id', auth.requireAdmin, wrap(async (req, res) => { campaigns.remove(Number(req.params.id)); res.json({ ok: true }); }));
+
 r.post('/conversations/:id/status', (req, res) => {
   db.prepare('UPDATE conversations SET status=? WHERE id=?').run(req.body.status === 'closed' ? 'closed' : 'open', req.params.id);
   inbox.emit('conversation', { id: Number(req.params.id) });

@@ -104,6 +104,7 @@ async function start() {
       if (!text && kind === 'text') continue;
       const { conversation } = inbox.upsertContact(jid, { name: m.pushName });
       inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'in', kind, body: text || `[${kind}]`, fileName });
+      try { require('./campaigns').handleIncoming(jid, text); } catch (e) { console.error('[opt-out]', e.message); } // STOP / START
       inbox.notify(conversation.assigned_to, `New message from ${m.pushName || jid.split('@')[0]}`, text || `[${kind}]`);
     }
   });
@@ -179,7 +180,7 @@ async function sendNow(opts) {
   checkLimit();
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
-  const kind = opts.document ? 'document' : 'text';
+  const kind = opts.document ? 'document' : opts.photo ? 'image' : 'text';
   if (!(await checkNumber(jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
 
   const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
@@ -195,6 +196,8 @@ async function sendNow(opts) {
         document: opts.document.buffer, mimetype: 'application/pdf',
         fileName: opts.document.fileName, caption: opts.text || '',
       });
+    } else if (opts.photo) {
+      res = await sock.sendMessage(jid, { image: opts.photo.buffer, mimetype: opts.photo.mime, caption: opts.text || '' });
     } else {
       res = await sock.sendMessage(jid, { text: opts.text });
     }

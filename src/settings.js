@@ -13,6 +13,9 @@ const DEFAULTS = {
     invoice: 'Dear {party},\n\nThank you for your business! 🙏\nPlease find attached *{type} {number}* dated {date} for *{amount}*.\n{payment}\n\nRegards,\n{business}',
     salesOrder: 'Dear {party},\n\nWe confirm your order *{number}* dated {date} for *{amount}*. The order confirmation is attached.\n\nRegards,\n{business}',
     purchaseOrder: 'Dear {party},\n\nPlease find attached our Purchase Order *{number}* dated {date} for *{amount}*.\nKindly confirm and share the expected delivery date.\n\nRegards,\n{business}',
+    quotation: 'Dear {party},\n\nThank you for your enquiry. 🙏\nPlease find attached our Quotation *{number}* dated {date} for *{amount}*.\nWe look forward to your order.\n\nRegards,\n{business}',
+    proforma: 'Dear {party},\n\nPlease find attached Proforma Invoice *{number}* dated {date} for *{amount}*.\n{payment}\n\nRegards,\n{business}',
+    deliveryNote: 'Dear {party},\n\nYour goods have been dispatched. 🚚\nPlease find attached Delivery Note *{number}* dated {date}.\n{dispatch}\n\nRegards,\n{business}',
     receipt: 'Dear {party},\n\nWe have received your payment of *{amount}* (Receipt {number}, {date}). Thank you! 🙏\n\nRegards,\n{business}',
     voucher: 'Dear {party},\n\nPlease find attached {type} *{number}* dated {date} for *{amount}*.\n\nRegards,\n{business}',
     ledger: 'Dear {party},\n\nPlease find attached your account statement{period}.\nClosing balance: *{balance}*\n{payment}\n\nRegards,\n{business}',
@@ -27,6 +30,8 @@ const DEFAULTS = {
     'Please share your GSTIN and billing address.',
     'Our office hours are 10 AM – 7 PM, Monday to Saturday.',
   ],
+  // inbox labels (WhatsApp Business style): tag conversations and filter by them
+  labels: ['New order', 'Payment follow-up', 'Complaint', 'Important'],
   automation: {
     autoSend: false, autoSendTypes: ['Sales'], pollMinutes: 5, includePayment: true,
     receiptThanks: true,

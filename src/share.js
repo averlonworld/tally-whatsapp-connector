@@ -22,13 +22,26 @@ function paymentText(payment) {
   return [payment.url && `💳 Pay online: ${payment.url}`, payment.upi && `📱 UPI: *${b.upiId}* (or scan the QR code in the PDF)`].filter(Boolean).join('\n');
 }
 
-function templateFor(type) {
+/** Message template by kind of voucher (custom types such as "Tax Invoice" follow their Tally base type) */
+function templateFor(kind) {
   const t = settings.get('templates');
-  if (type === 'Sales') return t.invoice;
-  if (type === 'Sales Order') return t.salesOrder;
-  if (type === 'Purchase Order') return t.purchaseOrder;
-  if (type === 'Receipt') return t.receipt;
-  return t.voucher;
+  const by = { Sales: t.invoice, 'Sales Order': t.salesOrder, 'Purchase Order': t.purchaseOrder, Receipt: t.receipt,
+    Quotation: t.quotation, 'Proforma Invoice': t.proforma, 'Delivery Note': t.deliveryNote };
+  return by[kind] || t.voucher;
+}
+
+/** "🚚 E-Way Bill *331001234567* (05 Dec 2026) · Vehicle MH12AB1234 · VRL Logistics · LR 5521" */
+function dispatchText(x) {
+  if (!x) return '';
+  const parts = [x.ewayNo && `E-Way Bill *${x.ewayNo}*${x.ewayDate ? ` (${fmtDate(x.ewayDate)})` : ''}`, x.vehicle && `Vehicle ${x.vehicle}`,
+    x.transporter, x.lrNo && `LR/Doc ${x.lrNo}`].filter(Boolean);
+  return parts.length ? `🚚 ${parts.join(' · ')}` : '';
+}
+/** Puts the dispatch line in a message whose template has no {dispatch}: before the sign-off */
+function withDispatch(text, tpl, line) {
+  if (!line || /\{dispatch\}/.test(tpl || '')) return text;
+  const i = text.search(/\n\n(regards|thanks|thank you|warm regards)/i);
+  return i > 0 ? `${text.slice(0, i)}\n${line}${text.slice(i)}` : `${text}\n${line}`;
 }
 
 const savedPhone = (ledger) => ledger && db.prepare('SELECT phone FROM ledger_phones WHERE ledger=?').get(ledger)?.phone;
@@ -63,15 +76,18 @@ async function build(req) {
     const v = (await tally.getVoucher(req.number, req.voucherType)) || (req.voucherType ? await tally.getVoucher(req.number) : null);
     if (!v) throw new Error(`Voucher ${req.number} not found in Tally`);
     const party = await tally.getLedger(v.party) || { name: v.party };
-    const wantsPay = req.includePayment !== false && ['Sales', 'Sales Order'].includes(v.type);
+    const kind = v.kind || tally.kindOf(v.type, ['Sales', 'Sales Order', 'Purchase Order', 'Receipt', 'Delivery Note'].includes(v.type) ? v.type : '');
+    // payment link / QR: invoices, orders and proforma invoices (advance); never on a quotation
+    const wantsPay = req.includePayment !== false && ['Sales', 'Sales Order', 'Proforma Invoice'].includes(kind);
     const payment = wantsPay ? await payments.createPayment({ amount: v.total, voucherNo: v.number, party: v.party, phone: phoneFor(party) }) : null;
     // Tally's own print (exported by the add-on), else the connector's invoice design
     let buffer = null;
     if (req.tallyPdf) { try { buffer = require('fs').readFileSync(req.tallyPdf); } catch { buffer = null; } }
     if (!buffer) buffer = await pdf.voucherPdf(v, party, payment);
-    const text = req.message || fill(templateFor(v.type), { ...base, party: v.party, type: v.type, number: v.number, date: fmtDate(v.date), amount: inr(v.total), payment: paymentText(payment) });
+    const tpl = templateFor(kind); const disp = dispatchText(v.dispatch);
+    const text = req.message || withDispatch(fill(tpl, { ...base, party: v.party, type: v.type, number: v.number, date: fmtDate(v.date), amount: inr(v.total), payment: paymentText(payment), dispatch: disp }), tpl, disp);
     return { buffer, fileName: `${safe(v.type)}_${safe(v.number)}.pdf`, docRef: v.number, docVtype: v.type, party, partyName: v.party, text,
-      title: `${v.type} ${v.number}`, amount: v.total, contactType: v.type.includes('Purchase') ? 'supplier' : 'customer' };
+      title: `${v.type} ${v.number}`, amount: v.total, contactType: /Purchase/.test(kind) ? 'supplier' : 'customer' };
   }
 
   if (docType === 'ledger' || docType === 'reminder' || docType === 'confirmation') {

@@ -140,11 +140,37 @@ function mapVoucher(v) {
   const isTax = (n) => /gst|tax|cess|vat/i.test(n || '') && !/^(sales|purchase)\b/i.test(n || '');
   const taxes = ledgers.filter((l) => l.name !== party && !itemLedgers.has(l.name) && (items.length ? true : isTax(l.name)))
     .map((l) => ({ name: l.name, amount: sign ? l.amount * sign : Math.abs(l.amount) }));
+  const type = v.VOUCHERTYPENAME || '';
   return {
-    id: v.MASTERID || '', date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type: v.VOUCHERTYPENAME, party,
+    id: v.MASTERID || '', date: isoDate(v.DATE), number: v.VOUCHERNUMBER, type, kind: kindOf(type, v.VCHKIND), party,
     narration: v.NARRATION || '', reference: v.REFERENCE || '', placeOfSupply: String(v.PLACEOFSUPPLY || '').trim(),
-    items, taxes, total: Math.abs(partyEntry ? partyEntry.amount : num(v.AMOUNT)),
+    items, taxes, total: Math.abs(partyEntry ? partyEntry.amount : num(v.AMOUNT)), dispatch: dispatchOf(v),
   };
+}
+
+/** What a voucher is, whatever the type is called: the Tally base type ("Tax Invoice" under Sales -> Sales),
+    and Quotation / Proforma Invoice told apart by the name of their voucher type. */
+function kindOf(type, base) {
+  if (/quot/i.test(type)) return 'Quotation';
+  if (/pro-?\s?forma|performa/i.test(type)) return 'Proforma Invoice';
+  return String(base || '').trim() || type;
+}
+const VCH_KIND = 'VchKind : if $$IsSales:$VoucherTypeName then "Sales" else if $$IsPurchase:$VoucherTypeName then "Purchase" else if $$IsReceipt:$VoucherTypeName then "Receipt" else if $$IsPayment:$VoucherTypeName then "Payment" else if $$IsCreditNote:$VoucherTypeName then "Credit Note" else if $$IsDebitNote:$VoucherTypeName then "Debit Note" else if $$IsSalesOrder:$VoucherTypeName then "Sales Order" else if $$IsPurcOrder:$VoucherTypeName then "Purchase Order" else if $$IsDelNote:$VoucherTypeName then "Delivery Note" else if $$IsRcptNote:$VoucherTypeName then "Receipt Note" else ""';
+const DISPATCH_FETCH = 'EWayBillDetails.*,BasicShippedBy,BasicFinalDestination,BasicShipDocumentNo,BasicShipVesselNo,BillOfLadingNo,BillOfLadingDate,BasicOrderRef';
+
+/** E-Way Bill and dispatch details (Delivery Note / Sales): Tally's e-Way Bill screen, else the Dispatch Details */
+function dispatchOf(v) {
+  const s = (x) => String(x ?? '').trim();
+  const ew = arr(v['EWAYBILLDETAILS.LIST'])[0] || {};
+  const tr = arr(ew['TRANSPORTDETAILS.LIST'])[0] || {};
+  const d = {
+    ewayNo: s(ew.BILLNUMBER), ewayDate: isoDate(s(ew.BILLDATE)), ewayValidUpto: isoDate(s(ew.VALIDUPTO || ew.BILLVALIDUPTO)),
+    transporter: s(tr.TRANSPORTERNAME) || s(v.BASICSHIPPEDBY), transporterId: s(tr.TRANSPORTERID),
+    vehicle: s(tr.VEHICLENUMBER) || s(v.BASICSHIPVESSELNO), mode: s(tr.TRANSPORTMODE).replace(/^\d+\s*-\s*/, ''),
+    distance: s(tr.DISTANCE), lrNo: s(tr.DOCUMENTNUMBER) || s(v.BILLOFLADINGNO) || s(v.BASICSHIPDOCUMENTNO),
+    lrDate: isoDate(s(tr.DOCUMENTDATE) || s(v.BILLOFLADINGDATE)), destination: s(v.BASICFINALDESTINATION),
+  };
+  return Object.values(d).some(Boolean) ? d : null;
 }
 
 async function getLedgers() {
@@ -187,8 +213,8 @@ async function getVoucher(number, type) {
   if (config.tally.mock) return mock.vouchers.find((v) => v.number === number && (!type || v.type === type)) || null;
   const filter = `$VoucherNumber = "${tdlStr(number)}"` + (type ? ` AND $VoucherTypeName = "${tdlStr(type)}"` : '');
   const r = await post(collectionRequest('WAVoucher', 'Voucher',
-    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
-    filter));
+    'Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*,' + DISPATCH_FETCH,
+    filter, {}, VCH_KIND));
   // "TS/001" and "TS-001" are equal to TDL's "=": prefer the exact number
   return addHsn(pickExact(findList(r, 'VOUCHER').map(mapVoucher), (v) => v.number, number));
 }
@@ -197,8 +223,8 @@ async function getVoucher(number, type) {
 async function getVoucherById(id) {
   if (config.tally.mock) return mock.vouchers.find((v) => String(v.id) === String(id)) || null;
   const r = await post(collectionRequest('WAVoucherId', 'Voucher',
-    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*',
-    `$MasterID = ${Number(id)}`));
+    'MasterID,Date,VoucherNumber,VoucherTypeName,PartyLedgerName,PartyName,Amount,Narration,Reference,PlaceOfSupply,AllInventoryEntries.*,AllLedgerEntries.*,InventoryEntries.*,LedgerEntries.*,' + DISPATCH_FETCH,
+    `$MasterID = ${Number(id)}`, {}, VCH_KIND));
   const v = findList(r, 'VOUCHER')[0];
   return v ? addHsn(mapVoucher(v)) : null;
 }
@@ -362,4 +388,4 @@ async function getCompanies() {
   return [...await openCompanies(5000)];
 }
 
-module.exports = { withCompany, withoutCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
+module.exports = { kindOf, withCompany, withoutCompany, currentCompany, getCompanies, rawPost, collectionRequest, ping, getLedgers, getLedger, getVoucher, getVouchers, getVoucherById, getLedgerById, getLedgerStatement, getBalanceSheet, getProfitLoss, getBills, getOutstanding };
