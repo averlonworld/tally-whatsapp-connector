@@ -29,6 +29,23 @@ app.use(express.json({ limit: '8mb' }));
 app.use('/api', require('./api'));
 app.use('/tdl', require('./tdl')); // called from inside Tally by the TDL add-on
 
+// Tally Bridge (Tally on the client's PC, connector online): pairing with a one-time code from the dashboard
+const bridge = require('./bridge');
+app.post('/bridge/pair', (req, res) => {
+  try { res.json(bridge.pair(req.body || {}, req.ip)); } catch (e) { res.status(400).json({ error: e.message }); }
+});
+app.post('/bridge/unpair', (req, res) => {
+  const d = bridge.deviceByToken(req.get('x-bridge-token'));
+  if (d) bridge.remove(d.id);
+  res.json({ ok: true });
+});
+// the Windows app (built by scripts/build-bridge.js; the Docker image builds it into bridge-dist/)
+const bridgeExe = path.join(__dirname, '..', 'bridge-dist', 'TallyWhatsAppBridge.exe');
+app.get('/download/bridge', (req, res) => {
+  if (!fs.existsSync(bridgeExe)) return res.status(404).type('text/plain').send('The Tally Bridge app is not built on this server yet (see INSTALL.md: npm run build:bridge).');
+  res.download(bridgeExe, 'TallyWhatsAppBridge.exe');
+});
+
 // Entry points used by the Tally TDL add-on buttons (Alt+W)
 app.get('/tally/send', page('send.html'));
 app.get('/tally/chat', (req, res) => res.redirect('/#inbox?ledger=' + encodeURIComponent(req.query.ledger || '')));
@@ -55,7 +72,9 @@ app.get('/send.html', page('send.html'));
 app.use(express.static(pub, { index: false, setHeaders: (res, file, stat) => res.setHeader('Cache-Control', /\.(js|css)$/.test(file) && res.req.query.v ? 'public, max-age=31536000, immutable' : 'no-cache') }));
 
 const server = http.createServer(app);
-const io = new Server(server);
+// destroyUpgrade off: /bridge/ws upgrades are handled by bridge.attach, not socket.io
+const io = new Server(server, { destroyUpgrade: false });
+bridge.attach(server);
 io.use((socket, next) => {
   const u = auth.verify(socket.handshake.auth?.token);
   if (!u) return next(new Error('Unauthorized'));

@@ -1,20 +1,85 @@
 # Installing at a client site
 
-Step-by-step guide for installing the Tally WhatsApp Connector on a client's computer.
+There are two ways to set up a client:
 
-## Before you start: where the connector runs
+- **A. Online (recommended):** the connector runs on your server (for example `https://tallywhatsapp.averlonworld.org`). On the client's PC you install only the small **Tally WhatsApp Bridge** app and the Tally add-on. No Node.js, no router or firewall changes.
+- **B. Local:** the whole connector runs on the client's PC with Node.js.
 
-The connector must run **on the client's own computer, next to Tally** (or on a PC in the same office network). It reads vouchers from Tally's port 9000, and the add-on inside Tally talks to it at `http://localhost:3500`.
+Each connector serves **one business** (one database, one set of WhatsApp numbers). With option A every client gets their own copy on the server (see *Adding a client on the server* below).
 
-Do **not** point a client's Tally at an online server (for example `https://tallywhatsapp.example.com`). It cannot work:
+---
 
-- The server cannot reach the client's Tally. On the server, `TALLY_URL` points at the server itself, not at the client's PC.
-- The Tally add-on speaks plain `http`. A website that redirects http to https is "not reachable" for Tally, because Tally does not follow the redirect.
-- Requests from another computer are refused unless both sides share the same `TDL_KEY`.
+## A. Online with the Tally Bridge
 
-Each connector serves **one business** (one database, one set of WhatsApp numbers), so every client gets their own install.
+### How it works
 
-## Step-by-step on the client's PC
+- The Bridge runs quietly on the Tally PC and keeps one outgoing secure connection to your server.
+- The server reads Tally through it (Tally's XML port on that PC). Only reading is allowed: nothing can change data in Tally.
+- The Tally add-on keeps talking to `http://localhost:3500`. The Bridge answers there and forwards everything to the server. So the add-on and F12 stay exactly as they are.
+- After the one-time setup the Bridge **starts with Windows by itself, with no window**. The client just opens Tally: WhatsApp is connected.
+
+### On the client's PC (about 5 minutes)
+
+1. **Turn on Tally's port:** in Tally open **F1 Help → Settings → Connectivity → Client/Server configuration**.
+   - *TallyPrime acts as*: **Both**. *Port*: **9000**. Save and restart Tally.
+2. **Make a connection code:** in the dashboard (`https://<client>.your-domain` or your main address) sign in as admin and open **Settings → Tally connection → Add a Tally PC**. A code like `tallywhatsapp.averlonworld.org/K7M4-Q2XP` appears. It works once, for 30 minutes.
+3. **Install the Bridge:** on the Tally PC, open the dashboard, click **Download the Bridge app** on that same page, and run `TallyWhatsAppBridge.exe`.
+   - Windows may show *"Windows protected your PC"* (the app is not code-signed yet): **More info → Run anyway**.
+   - A page opens in the browser (`http://localhost:3500/bridge`). Paste the connection code and click **Connect**.
+   - The page shows *Connected* and *Tally is running*. The Bridge copies itself to `%LOCALAPPDATA%\TallyWhatsAppBridge` and starts with Windows from now on. The downloaded file can be deleted.
+4. **Load the add-on:** download it from the dashboard (**Settings → Tally connection → Download & install add-on**) and save it, for example to `C:\TallyWhatsApp\WhatsAppConnector.tdl`. In Tally: **F1 Help → TDLs & AddOns → F4 Manage Local TDLs** → *Load selected TDL files on startup*: **Yes** → enter that path → Accept. It should show **Loaded**.
+5. **Check F12:** **Gateway of Tally → W: WhatsApp → F12 Configure**: host `localhost`, port `3500`, key empty → Accept. Expected: *"Configuration saved – Connected to the WhatsApp Connector at localhost:3500"*.
+6. **Set up the dashboard** (business profile, subscription, WhatsApp link, Settings → Companies) as in steps 8 to 11 of option B below.
+
+In the dashboard, **Settings → Tally connection** lists the connected PCs: online or offline, whether Tally is running, and **Rename / Remove**. While a PC is listed there, Tally is read only through the Bridge.
+
+**Several Tally PCs in one office:** install the Bridge on each PC with its own connection code. A WhatsApp action from Tally reads the Tally of the PC it came from.
+
+### On the Tally PC: the Bridge page
+
+Open `http://localhost:3500/bridge` on the Tally PC at any time to see the status, change the connection (new code), or **Remove from this PC** (stops it, removes it from Windows start-up and from the dashboard).
+
+### If it doesn't connect (option A)
+
+| What you see | Cause | Fix |
+|---|---|---|
+| F12: *"Settings saved – connector not reachable"* | The Bridge is not running on this PC | Run `TallyWhatsAppBridge.exe` again (or restart the PC). Open `http://localhost:3500/bridge` to check. |
+| Bridge page: *Cannot reach …* | No internet, or a firewall blocks the server address | Check the internet. The Bridge needs outgoing HTTPS (port 443) to your server. |
+| Bridge page: *Tally is not running, or its XML port is off* | Tally closed, or step 1 not done | Open Tally; set Client/Server to **Both**, port **9000**. Another port? Bridge page → Change connection → *Advanced: Tally address*. |
+| Bridge page: *This PC was removed in the dashboard* | Someone clicked Remove | Make a new code and connect again |
+| Error box: *Port 3500 on this PC is used by another program* | An old local connector (option B) still runs | Close it (and remove it from Windows start-up), then start the Bridge again |
+| Dashboard: *Tally Bridge is offline* | The Tally PC is off or the Bridge stopped | Start the PC / the Bridge |
+
+### Updating the Bridge
+
+Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it replaces the running version and keeps its connection.
+
+---
+
+## Adding a client on the server (for your devops)
+
+Each client is its own container with its own data volume and address. In the repository folder on the server:
+
+1. Make the client's settings file `clients/<client>.env` (copy `.env.example`; at least `APP_URL=https://<client>.tallywhatsapp.averlonworld.org`). The `clients/` folder is not in git.
+2. Start the client's container:
+
+   ```bash
+   CONTAINER_NAME=twc-<client> ENV_FILE=clients/<client>.env docker compose -p twc-<client> up -d --build
+   ```
+
+   `-p twc-<client>` gives the client its own data volume (`twc-<client>_tally_whatsapp_data`). The first client can simply use the existing `tally-whatsapp-connector` container.
+3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
+4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` and choose a new password at once.
+
+To update every client: `git pull`, then run the command of step 2 again for each client (the image is shared; `--build` is needed only once).
+
+The Docker image builds `TallyWhatsAppBridge.exe` itself (it downloads Windows `node.exe` from nodejs.org and checks its SHA-256), so **Download the Bridge app** works on every client's dashboard. To build it on a Windows PC instead: `npm run build:bridge` (output: `bridge-dist\TallyWhatsAppBridge.exe`).
+
+---
+
+## B. Local install (whole connector on the client's PC)
+
+The connector runs on the client's computer next to Tally. Do **not** point the add-on (F12) at a website address: the add-on speaks plain `http` and does not follow a redirect to https, and the server cannot reach the client's Tally. For an online server use option A.
 
 Use the PC where Tally runs. With multi-user Tally, use the main PC (the one that keeps the Tally data).
 
@@ -46,7 +111,7 @@ Use the PC where Tally runs. With multi-user Tally, use the main PC (the one tha
 11. **Test:** put a Mobile No. with country code (e.g. `919876543210`) in a party ledger. Open one of that party's sales invoices and press **Alt+W**.
 12. **Start automatically with Windows:** press Win+R, type `shell:startup`, and put a shortcut to `start-windows.bat` in the folder that opens.
 
-## Tally on other PCs in the same office (optional)
+### Tally on other PCs in the same office (optional)
 
 On the connector PC:
 
@@ -65,7 +130,7 @@ On each other PC: load the same add-on file (copy the `tdl` folder or use a shar
 
 Give the connector PC a fixed IP address on the router so this keeps working.
 
-## If it doesn't connect
+### If it doesn't connect (option B)
 
 | What you see | Cause | Fix |
 |---|---|---|
@@ -76,7 +141,7 @@ Give the connector PC a fixed IP address on the router so this keeps working.
 | Alt+W says WhatsApp is off for this company | The company isn't ticked | Step 10 |
 | Messages don't go out | WhatsApp isn't linked, or the plan isn't active | Steps 8 and 9; the dashboard header shows both |
 
-## Updating a client
+### Updating a client (option B)
 
 1. Close `start-windows.bat`.
 2. Download the new `production` ZIP and extract it over `C:\TallyWhatsApp`. The `data` folder and `.env` stay as they are.

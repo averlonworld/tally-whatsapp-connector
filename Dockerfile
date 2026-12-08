@@ -16,7 +16,17 @@ RUN apk add --no-cache git python3 make g++ && \
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-# --- Stage 2: Production Runtime ---
+# --- Stage 2: Tally Bridge for Windows (TallyWhatsAppBridge.exe, served at /download/bridge) ---
+# Windows node.exe of the same Node version, checked against nodejs.org's published SHA-256, with bridge/bridge.js
+# put inside (scripts/build-bridge.js). Client PCs need no Node.js.
+FROM node:22-alpine AS bridge
+WORKDIR /b
+RUN wget -q -O node.exe "https://nodejs.org/dist/v${NODE_VERSION}/win-x64/node.exe" &&     wget -q -O SHASUMS256.txt "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" &&     grep " win-x64/node.exe$" SHASUMS256.txt | awk '{print $1 "  node.exe"}' | sha256sum -c - &&     npm install --no-save --prefix /b/tools postject@1.0.0-alpha.6
+COPY bridge ./bridge
+COPY scripts/build-bridge.js ./scripts/build-bridge.js
+RUN NODE_PATH=/b/tools/node_modules node scripts/build-bridge.js --node node.exe --out /b/dist/TallyWhatsAppBridge.exe
+
+# --- Stage 3: Production Runtime ---
 FROM node:22-alpine AS runner
 
 RUN apk add --no-cache tini
@@ -31,6 +41,7 @@ COPY package.json ./
 COPY src ./src
 COPY public ./public
 COPY tdl ./tdl
+COPY --from=bridge /b/dist ./bridge-dist
 # dashboard password reset: docker exec -it tally-whatsapp-connector node scripts/reset-password.js [email]
 COPY scripts ./scripts
 

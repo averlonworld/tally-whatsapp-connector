@@ -24,13 +24,14 @@ services:
       context: .
       dockerfile: Dockerfile
     image: tally-whatsapp-connector:latest
-    container_name: tally-whatsapp-connector
+    # one container per client: CONTAINER_NAME=twc-<client> ENV_FILE=clients/<client>.env docker compose -p twc-<client> up -d --build (see INSTALL.md)
+    container_name: ${CONTAINER_NAME:-tally-whatsapp-connector}
     restart: unless-stopped
     logging: *default-logging
     expose:
       - "3500"
     env_file:
-      - path: .env
+      - path: ${ENV_FILE:-.env}
         required: false
     environment:
       NODE_ENV: production

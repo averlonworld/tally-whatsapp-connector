@@ -8,7 +8,8 @@
     "dev": "node --watch src/server.js",
     "mock": "node -e \"process.env.TALLY_MOCK='true';process.env.WA_MOCK='true';require('./src/server.js')\"",
     "selftest": "node scripts/selftest.js",
-    "safe-test": "node -e \"process.env.WA_MOCK='true';require('./src/server.js')\""
+    "safe-test": "node -e \"process.env.WA_MOCK='true';require('./src/server.js')\"",
+    "build:bridge": "node scripts/build-bridge.js"
   },
   "engines": {
     "node": ">=18"
@@ -26,6 +27,10 @@
     "pdfkit": "^0.15.2",
     "pino": "^9.6.0",
     "qrcode": "^1.5.4",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "postject": "^1.0.0-alpha.6"
   }
 }

@@ -1520,7 +1520,7 @@ async function pageSettings(params) {
     draw();
   } else if (tab === 'tally') {
     const t = appSettings.tally;
-    P.innerHTML = `${ro}<div class="grid g2" style="align-items:start"><div class="card"><h3>Tally connection</h3><p class="mut" style="margin-top:0">The connector reads data from TallyPrime's built-in XML server.</p>
+    P.innerHTML = `${ro}${isAdmin() ? '<div id="brCard" class="card" style="margin-bottom:16px"></div>' : ''}<div class="grid g2" style="align-items:start"><div class="card"><h3>Tally connection</h3><p class="mut" style="margin-top:0">The connector reads data from TallyPrime's built-in XML server.</p>
       <label class="f">Tally address</label><input id="tUrl" value="${esc(t.url)}" placeholder="http://localhost:9000"><div class="hint">Use the PC's IP (e.g. http://192.168.1.10:9000) if Tally runs on another computer.</div>
       <label class="f">Company name</label><input id="tCo" value="${esc(t.company)}" placeholder="Leave empty to use the company open in Tally">
       <div id="tRes" style="margin-top:12px"></div>
@@ -1530,8 +1530,51 @@ async function pageSettings(params) {
     const test = async () => { $('#tRes').innerHTML = '<span class="spin" style="color:var(--brand)"></span> Testing…'; const r = await checkTally();
       $('#tRes').innerHTML = r.connected ? `<span class="pill ok">✓ Connected to ${esc(r.company)}</span>` : `<span class="pill bad">✗ ${esc(r.error || 'Not reachable')}</span>`; };
     $('#tTest').onclick = test; $('#tdlHelp').onclick = showTdlHelp;
+    if (isAdmin()) paneBridge();
     $('#tSave')?.addEventListener('click', async () => { await save('tally', { url: $('#tUrl').value.trim() || 'http://localhost:9000', company: $('#tCo').value.trim() }, 'Tally settings saved'); test(); });
   }
+}
+
+/* Tally Bridge: Tally on the client's PC, connector online. The PCs that are connected, and codes to add one. */
+let brCode = null;
+async function paneBridge() {
+  const box = $('#brCard'); if (!box) return;
+  clearTimeout(paneBridge.t);
+  let d;
+  try { d = await api('/bridge'); } catch (e) { box.innerHTML = `<span class="pill bad">${esc(e.message)}</span>`; return; }
+  if (!document.body.contains(box)) return;
+  const host = location.host;
+  const codeLeft = brCode && new Date(brCode.expiresAt) > new Date() ? brCode : null;
+  // redraw only when something changed (keeps a selection of the code, and buttons, in place)
+  const sig = JSON.stringify([d, codeLeft, d.devices.map((x) => x.last_seen && ago(x.last_seen))]);
+  const again = () => { paneBridge.t = setTimeout(() => { if (document.body.contains(box)) paneBridge(); }, document.hidden ? 15000 : 5000); };
+  if (box.dataset.sig === sig) return again();
+  box.dataset.sig = sig;
+  const dev = (x) => `<div style="display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--bd);flex-wrap:wrap">
+      <span class="pill ${x.online ? 'ok' : 'bad'}">${x.online ? '● Online' : '○ Offline'}</span>
+      <div class="grow" style="min-width:180px"><b>${esc(x.name)}</b><div class="hint" style="margin:0">${x.online
+        ? (x.tally ? (x.tally.ok ? 'Tally is running on this PC' : `Tally: ${esc(x.tally.msg || 'not reachable')}`) : 'Checking Tally…')
+        : `Last seen ${x.last_seen ? esc(ago(x.last_seen)) : 'never'}`}${x.version ? ` · Bridge ${esc(x.version)}` : ''}</div></div>
+      <button class="ghost sm" data-ren="${x.id}">Rename</button><button class="ghost sm" data-del="${x.id}">Remove</button></div>`;
+  box.innerHTML = `<div style="display:flex;align-items:start;gap:12px;flex-wrap:wrap"><div class="grow" style="min-width:260px"><h3 style="margin-top:0">Tally Bridge</h3>
+      <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. Install the small <b>Tally WhatsApp Bridge</b> app on the Tally PC: no Node.js, no router or firewall changes. The Tally add-on stays as it is (F12: host <b>localhost</b>, port <b>3500</b>).</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${d.download ? `<a class="btn sec" href="/download/bridge" download>${ic('download')} Download the Bridge app</a>` : '<span class="pill warn" title="See INSTALL.md">Bridge app not built on this server</span>'}<button id="brAdd">${ic('plus')} Add a Tally PC</button></div></div>
+    ${codeLeft ? `<div style="background:var(--brand-l);border-radius:10px;padding:14px;margin:6px 0 10px">
+      <div class="hint" style="margin:0 0 6px">On the Tally PC, open the Bridge app and paste this connection code (works once, for ${d.minutes} minutes):</div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><code id="brCodeTxt" style="font-size:18px;font-weight:700;letter-spacing:.5px">${esc(host)}/${esc(codeLeft.code)}</code><button class="sec sm" id="brCopy">Copy</button></div></div>` : ''}
+    ${d.devices.length ? d.devices.map(dev).join('') : '<div class="hint" style="border-top:1px solid var(--bd);padding-top:10px;margin:0">No Tally PC is connected through the Bridge. Tally is read from the Tally address below.</div>'}
+    ${d.devices.length ? '<div class="hint" style="margin-top:8px">While a PC is listed here, Tally is read only through the Bridge (the Tally address below is not used).</div>' : ''}`;
+  $('#brAdd').onclick = async () => { try { brCode = await api('/bridge/code', { method: 'POST' }); paneBridge(); } catch (e) { toast(e.message, 'err'); } };
+  $('#brCopy')?.addEventListener('click', () => { navigator.clipboard?.writeText($('#brCodeTxt').textContent).then(() => toast('Connection code copied', 'ok'), () => toast('Select the code and copy it', 'err')); });
+  $$('#brCard [data-del]').forEach((b) => (b.onclick = async () => {
+    if (!confirm('Remove this PC? Its Bridge app disconnects at once. To connect it again, make a new code.')) return;
+    try { await api('/bridge/' + b.dataset.del, { method: 'DELETE' }); toast('PC removed', 'ok'); paneBridge(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  $$('#brCard [data-ren]').forEach((b) => (b.onclick = async () => {
+    const x = d.devices.find((y) => String(y.id) === b.dataset.ren); const name = prompt('Name of this PC', x?.name || ''); if (!name) return;
+    try { await api('/bridge/' + b.dataset.ren, { method: 'PUT', body: { name } }); paneBridge(); } catch (e) { toast(e.message, 'err'); }
+  }));
+  again(); // live status while the pane is open
 }
 
 /* ---------- Start ---------- */

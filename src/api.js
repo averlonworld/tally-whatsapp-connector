@@ -90,6 +90,14 @@ r.post('/wa/demo-incoming', auth.requireAdmin, wrap(async (req, res) => { wa.dem
 
 // ---- Tally ----
 r.get('/tally/status', wrap(async (req, res) => res.json(await tally.ping())));
+// Tally Bridge: the PCs that connect Tally to this (online) connector, and one-time codes to add one
+r.get('/bridge', auth.requireAdmin, (req, res) => {
+  const bridge = require('./bridge');
+  res.json({ devices: bridge.list(), download: require('fs').existsSync(require('path').join(__dirname, '..', 'bridge-dist', 'TallyWhatsAppBridge.exe')), minutes: bridge.CODE_MINUTES });
+});
+r.post('/bridge/code', auth.requireAdmin, (req, res) => res.json(require('./bridge').newCode()));
+r.put('/bridge/:id', auth.requireAdmin, wrap(async (req, res) => { require('./bridge').rename(req.params.id, req.body.name); res.json({ ok: true }); }));
+r.delete('/bridge/:id', auth.requireAdmin, (req, res) => { require('./bridge').remove(req.params.id); res.json({ ok: true }); });
 r.get('/tally/ledgers', wrap(async (req, res) => res.json(await tally.getLedgers())));
 // attach last WhatsApp send status to each Tally record
 function sentInfo(docType, refs) {

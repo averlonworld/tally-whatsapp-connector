@@ -23,6 +23,7 @@ const automation = require('./automation');
 const inbox = require('./inbox');
 const companies = require('./companies');
 const accounts = require('./accounts');
+const bridge = require('./bridge');
 const licence = require('./licence');
 const fs = require('fs');
 const path = require('path');
@@ -72,13 +73,21 @@ r.use((req, res, next) => {
   const ip = req.socket.remoteAddress || '';
   const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
   const key = process.env.TDL_KEY || '';
-  if (local || (key && req.query.key === key)) {
+  // the Tally Bridge app on the client's PC forwards the add-on's calls with its device token (see bridge.js)
+  const dev = bridge.deviceByToken(req.get('x-bridge-token'));
+  if (dev) {
+    req.bridge = dev;
+    // files from a bridge are uploaded first (/upload) and named without a folder: never a path on this server
+    if (/[\\/]/.test(String(req.query.file || ''))) delete req.query.file;
+  }
+  if (local || (key && req.query.key === key) || dev) {
     // Tally is calling us, so the add-on is installed: tick "Install the Tally add-on" on the dashboard
     if (settings.raw('tdlDownloaded') !== 'true') settings.setRaw('tdlDownloaded', 'true');
     // the company the user is working in (sent by the add-on): every Tally request of this call goes to it
     const co = String(req.query.co || '').trim();
     companies.remember(co);
-    return tally.withCompany(co, next);
+    // Tally reads of this call go to the PC whose Tally made it (when it came through a Tally Bridge)
+    return bridge.run(dev?.id, () => tally.withCompany(co, next));
   }
   return fail(res, new Error('Access denied: the Tally add-on must run on the same computer as the connector (or set TDL_KEY).'));
 });
@@ -518,11 +527,27 @@ r.get('/preview', async (req, res) => {
 // Tally's Export screen (exporting without that screen crashed TallyPrime 7.1) and sends the file it wrote.
 r.get('/pdfdir', (req, res) => {
   if (settings.get('invoice').source !== 'tally') return send(res, { STATUS: 'OFF', MESSAGE: '' });
+  // through the Tally Bridge Tally exports into the bridge's folder on its own PC; the bridge uploads the file
+  if (req.bridge && req.get('x-bridge-pdfdir')) {
+    let dir = '';
+    try { dir = decodeURIComponent(req.get('x-bridge-pdfdir')); } catch { /* */ }
+    if (dir) return send(res, { STATUS: 'OK', MESSAGE: dir.replace(/[\\/]+$/, '') + '\\' });
+  }
   const dir = tallyPdfDir();
   try { // tidy up: exported PDFs older than 2 days
     for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); }
   } catch { /* ignore */ }
   send(res, { STATUS: 'OK', MESSAGE: dir + path.sep });
+});
+
+// The Tally Bridge uploads a PDF Tally exported on its PC; the send that follows names the returned file
+r.post('/upload', express.raw({ type: 'application/pdf', limit: '25mb' }), (req, res) => {
+  if (!req.bridge) return res.status(403).json({ error: 'Only the Tally Bridge uploads files.' });
+  if (!Buffer.isBuffer(req.body) || req.body.length < 5 || req.body.subarray(0, 5).toString() !== '%PDF-') return res.status(400).json({ error: 'Not a PDF file.' });
+  const name = `br_${Date.now()}_${String(req.query.name || 'tally.pdf').replace(/[^\w.-]/g, '_').slice(-80)}`;
+  const file = name.toLowerCase().endsWith('.pdf') ? name : name + '.pdf';
+  fs.writeFileSync(path.join(tallyPdfDir(), file), req.body);
+  res.json({ file });
 });
 
 /** Tally F12: invoice PDF format (STATUS TALLY / CONNECTOR); with set=Tally/Connector changes it (same as dashboard > Settings > Invoice design) */

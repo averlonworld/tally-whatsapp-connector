@@ -95,7 +95,7 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 
 > Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. That's where the add-on finds the WhatsApp number.
 
-**Installing at a client site?** Follow [INSTALL.md](INSTALL.md): step-by-step setup, Tally on other PCs, and what to check when Tally says it is not connected. The connector runs on the client's own PC next to Tally, not on an online server.
+**Installing at a client site?** Follow [INSTALL.md](INSTALL.md). With the connector online (your server), the client's PC needs only the small **Tally WhatsApp Bridge** app (one .exe, no Node.js; it starts with Windows by itself) and the Tally add-on: dashboard → Settings → Tally connection → *Add a Tally PC*. The guide also covers a fully local install, adding a client on the server, and what to check when Tally says it is not connected.
 
 **Tally on a different PC from the connector?** Set `TDL_KEY=<secret>` in `.env` and allow port 3500 in Windows Firewall on the connector PC. On the Tally PC: **Gateway of Tally → W: WhatsApp → F12 Configure** → host = the connector PC's IP (e.g. `192.168.1.10`), port `3500`, key = the same secret.
 
@@ -167,7 +167,7 @@ start-windows.bat One-click start for Windows
 - `GET /api/documents/draft|preview` · `POST /api/share` · `POST /api/share/bulk`
   - `docType`: `voucher` | `ledger` | `reminder` | `balance-sheet` | `profit-loss`
 - `GET /api/conversations` (`account=<number id>`) · `GET /api/conversations/:id/messages|profile` · `POST /api/conversations/:id/assign|status|link` · `POST /api/messages/send` (`conversationId`, or `phone` + `accountId`)
-- `GET /api/companies` (Tally serial, companies, the number each sends from) · `PUT /api/companies` (`profile.accountId` per company, `tallyNumber`: `company` | `choose`) · `GET /tdl/numbers` (Company numbers for Tally's picker; `&acc=<name>` on a Tally send picks the number)
+- `GET /api/companies` (Tally serial, companies, the number each sends from) · `PUT /api/companies` (`profile.accountId` per company, `tallyNumber`: `company` | `choose`) · `GET /tdl/numbers` (Company numbers for Tally's picker; `&acc=<name>` on a Tally send picks the number) · `GET/POST/PUT/DELETE /api/bridge…` (Tally Bridge PCs and connection codes, admin) · `POST /bridge/pair` · `WS /bridge/ws` (the Bridge app) · `GET /download/bridge`
 - `GET/POST /api/wa/accounts` · `PATCH/DELETE /api/wa/accounts/:id` · `POST /api/wa/accounts/:id/link|default` · `GET/PUT /api/wa/accounts/:id/access` · `POST /api/wa/pair|logout` (`accountId`)
 - `GET /api/history` · `POST /api/history/:id/resend`
 - `GET /api/settings` · `PUT /api/settings/:key` (business, tally, templates, quickReplies, automation)

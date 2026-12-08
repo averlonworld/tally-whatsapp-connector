@@ -7,6 +7,7 @@ const config = require('./config');
 const mock = require('./tally-mock');
 const settings = require('./settings');
 const tcfg = () => settings.get('tally');
+const bridge = require('./bridge');
 const { AsyncLocalStorage } = require('async_hooks');
 
 // Which Tally company a request is about. Several companies can be open in Tally; the add-on sends its company
@@ -38,12 +39,15 @@ const tDate = (d) => String(d || '').replace(/-/g, ''); // 2024-04-01 -> 2024040
 const isoDate = (t) => { t = String(t || ''); return t.length === 8 ? `${t.slice(0, 4)}-${t.slice(4, 6)}-${t.slice(6)}` : t; };
 
 /** Raw XML exchange with Tally (also used by the self-test to save Tally's replies) */
+const cleanXml = (t) => t.replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
 async function rawPost(xml) {
+  // Tally on the client's PC with the connector online: through the Tally Bridge app on that PC (see bridge.js)
+  if (bridge.paired()) return cleanXml(await bridge.tally(xml));
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), 20000);
   try {
     const res = await fetch(tcfg().url, { signal: ctrl.signal, method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml });
     if (!res.ok) throw new Error(`Tally responded ${res.status}`);
-    return (await res.text()).replace(/&#(?:[0-8]|1[0-9]|2[0-9]|3[01]);/g, '').replace(/[\x00-\x08\x0B\x0C\x0E-\x1F]/g, '');
+    return cleanXml(await res.text());
   } finally { clearTimeout(timer); }
 }
 /* Companies open (loaded) in Tally, cached for a few seconds. A request naming a company that is not open makes
@@ -370,15 +374,17 @@ async function getProfitLoss(from, to) {
   return { from, to, income, expenses, netProfit: sum(income) - sum(expenses) };
 }
 
+// where Tally is read from: the Tally Bridge (names of the PCs online) or the Tally address in Settings
+const where = () => { if (!bridge.paired()) return tcfg().url; const b = bridge.summary(); return `Tally Bridge${b.names.length ? ': ' + b.names.join(', ') : ' (offline)'}`; };
 async function ping() {
   if (config.tally.mock) return { connected: true, mock: true, company: 'Demo Company (mock)' };
   try {
     const open = await openCompanies(0); // names no company, so it never makes Tally open one
     const cur = currentCompany();
     const company = open.find((c) => c.toLowerCase() === cur.toLowerCase()) || open[0] || '';
-    return { connected: true, mock: false, company, open, url: tcfg().url, ...(open.length ? {} : { error: 'No company is open in Tally' }) };
+    return { connected: true, mock: false, company, open, url: where(), ...(open.length ? {} : { error: 'No company is open in Tally' }) };
   } catch (e) {
-    return { connected: false, mock: false, url: tcfg().url, error: e.name === 'AbortError' ? 'Timed out' : (e.cause?.code === 'ECONNREFUSED' ? 'Tally is not running or XML port is closed' : e.message) };
+    return { connected: false, mock: false, url: where(), error: e.name === 'AbortError' ? 'Timed out' : (e.cause?.code === 'ECONNREFUSED' ? 'Tally is not running or XML port is closed' : e.message) };
   }
 }
 
