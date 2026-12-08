@@ -6,7 +6,8 @@
  * needs a wa_access row: level 'all' (every chat of the number, groups included) or 'assigned' (unassigned chats and
  * chats assigned to them). No row = the number is hidden from them.
  * Scope per member and number: 'full' (the whole WhatsApp history) or 'tally' (only messages sent from Tally - documents,
- * reminders, Alt+W messages - plus what they sent themselves; chats with none of those are hidden).
+ * reminders, Alt+W messages - the customer's replies from the first Tally message on, and what they sent themselves;
+ * chats with none of those are hidden). Phone messages and other team members' messages stay hidden.
  */
 const db = require('./db');
 
@@ -14,6 +15,10 @@ const LEVELS = ['all', 'assigned'];
 const SCOPES = ['full', 'tally'];
 /** SQL: message (alias m) that came from Tally: sent from Tally, or a Tally document / reminder sent by the connector */
 const TALLY_MSG = (m = 'm') => `(json_extract(${m}.meta, '$.source')='tally' OR (${m}.direction='out' AND ${m}.doc_type IS NOT NULL AND ${m}.doc_type!='campaign'))`;
+/** SQL: the chat (alias cv) has a message from Tally */
+const HAS_TALLY = (cv = 'cv') => `EXISTS (SELECT 1 FROM messages tx WHERE tx.conversation_id=${cv}.id AND ${TALLY_MSG('tx')})`;
+/** SQL: incoming message (alias m) that came at or after the chat's first Tally message: the customer's reply */
+const REPLY_MSG = (m = 'm') => `(${m}.direction='in' AND ${m}.created_at >= (SELECT MIN(ty.created_at) FROM messages ty WHERE ty.conversation_id=${m}.conversation_id AND ${TALLY_MSG('ty')}))`;
 function isTallyMsg(m) {
   if (!m) return false;
   let src = null; try { src = JSON.parse(m.meta || 'null')?.source; } catch { /* */ }
@@ -139,13 +144,20 @@ function scopeOf(userId, accountId) {
   const u = db.prepare('SELECT id, role FROM users WHERE id=?').get(Number(userId));
   return u ? scopeFor(u, accountId) : 'full';
 }
+/** A Tally-only member may read this message too: an incoming reply in a chat that already has a Tally message */
+function isReply(m) {
+  if (!m || m.direction !== 'in') return false;
+  const first = db.prepare(`SELECT MIN(created_at) t FROM messages m WHERE m.conversation_id=? AND ${TALLY_MSG('m')}`).get(m.conversation_id)?.t;
+  return !!first && String(m.created_at) >= first;
+}
+const hasTally = (convId) => !!db.prepare(`SELECT 1 FROM messages m WHERE m.conversation_id=? AND ${TALLY_MSG('m')} LIMIT 1`).get(Number(convId));
 /** Numbers on which the user sees Tally messages only */
 const tallyOnly = (user) => (user?.role === 'admin' ? [] : forUser(user).filter((a) => a.scope === 'tally').map((a) => a.id));
 /** SQL condition on messages (alias m, chat alias cv) limiting them to what the user may read */
 function msgWhere(user, m = 'm', cv = 'cv') {
   const ids = tallyOnly(user);
   if (!ids.length) return { sql: '1=1', args: [] };
-  return { sql: `(${cv}.account_id NOT IN (${ids.join(',')}) OR ${TALLY_MSG(m)} OR ${m}.sent_by=?)`, args: [user.id] };
+  return { sql: `(${cv}.account_id NOT IN (${ids.join(',')}) OR ${TALLY_MSG(m)} OR ${m}.sent_by=? OR ${REPLY_MSG(m)})`, args: [user.id] };
 }
 /** May link / unlink the number: admins, and the owner of an individual number */
 const canManage = (user, accountId) => !!forUser(user).find((a) => a.id === Number(accountId) && a.manage);
@@ -173,4 +185,4 @@ function canConv(user, convId) {
   return !!db.prepare(`SELECT 1 FROM conversations cv WHERE cv.id=? AND ${w.sql}`).get(Number(convId), ...w.args);
 }
 
-module.exports = { forCompany, companyNumber, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, scopeFor, scopeOf, tallyOnly, msgWhere, isTallyMsg, TALLY_MSG, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS, SCOPES };
+module.exports = { forCompany, companyNumber, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, scopeFor, scopeOf, tallyOnly, msgWhere, isTallyMsg, isReply, hasTally, TALLY_MSG, HAS_TALLY, REPLY_MSG, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS, SCOPES };

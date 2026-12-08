@@ -192,22 +192,23 @@ r.get('/conversations', (req, res) => {
   // Tally messages only: the preview, time and unread count come from what they may read, not from the whole chat
   const tallyIds = new Set(accounts.tallyOnly(req.user));
   if (tallyIds.size) {
-    const lastOf = db.prepare(`SELECT m.body, m.kind, m.file_name, m.created_at FROM messages m WHERE m.conversation_id=?
-      AND (${accounts.TALLY_MSG('m')} OR m.sent_by=?) ORDER BY m.created_at DESC, m.id DESC LIMIT 1`);
+    const lastOf = db.prepare(`SELECT m.body, m.kind, m.file_name, m.created_at, m.direction FROM messages m WHERE m.conversation_id=?
+      AND (${accounts.TALLY_MSG('m')} OR m.sent_by=? OR ${accounts.REPLY_MSG('m')}) ORDER BY m.created_at DESC, m.id DESC LIMIT 1`);
     for (const cv of rows) {
       if (!tallyIds.has(cv.account_id)) continue;
       const m = lastOf.get(cv.id, req.user.id);
       cv.last_message = m ? (m.kind === 'document' ? `📄 ${m.file_name || 'Document'}` : String(m.body || '').slice(0, 120)) : '';
-      cv.last_at = m ? m.created_at : cv.last_at; cv.unread = 0; cv.tally_only = 1;
+      cv.last_at = m ? m.created_at : cv.last_at; cv.tally_only = 1;
+      if (!accounts.hasTally(cv.id)) cv.unread = 0; // only their own messages there: the customer's are not shown
     }
     rows.sort((x, y) => String(y.last_at || '').localeCompare(String(x.last_at || '')));
   }
   res.json(rows);
 });
 r.get('/conversations/:id/messages', (req, res) => {
-  // someone who sees Tally messages only has not read the customer's messages: unread stays for the others
+  // Tally-only members read the customer's replies in chats with a Tally message; elsewhere unread stays for the others
   const accId = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(req.params.id)?.account_id;
-  if (!accounts.tallyOnly(req.user).includes(accId)) db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
+  if (!accounts.tallyOnly(req.user).includes(accId) || accounts.hasTally(req.params.id)) db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
   // newest 500 (big groups and imported history), oldest first
   const mv = accounts.msgWhere(req.user);
   res.json(db.prepare(`SELECT * FROM (SELECT m.*, u.name sender FROM messages m JOIN conversations cv ON cv.id=m.conversation_id LEFT JOIN users u ON u.id=m.sent_by
@@ -518,7 +519,7 @@ r.get('/stats', (req, res) => {
     sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND date(created_at)=date('now')"),
     openChats: v("SELECT COUNT(*) n FROM conversations cv WHERE cv.status='open' AND $VIS"),
-    unread: v(`SELECT COALESCE(SUM(${tIds.length ? `CASE WHEN cv.account_id IN (${tIds.join(',')}) THEN 0 ELSE cv.unread END` : 'cv.unread'}),0) n FROM conversations cv WHERE $VIS`),
+    unread: v(`SELECT COALESCE(SUM(${tIds.length ? `CASE WHEN cv.account_id IN (${tIds.join(',')}) AND NOT ${accounts.HAS_TALLY('cv')} THEN 0 ELSE cv.unread END` : 'cv.unread'}),0) n FROM conversations cv WHERE $VIS`),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
     remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
     recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.doc_vtype, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id

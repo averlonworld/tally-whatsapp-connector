@@ -49,7 +49,7 @@ function convRooms(convId, msg) {
   const cv = db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId);
   if (!cv) return ['admins'];
   const a = cv.account_id;
-  const tallyOk = msg === undefined || (msg !== null && acc().isTallyMsg(msg));
+  const tallyOk = msg === undefined || (msg !== null && (acc().isTallyMsg(msg) || acc().isReply(msg)));
   const rooms = [`acc:${a}`];
   if (tallyOk) rooms.push(`accT:${a}`);
   if (cv.assigned_to) {
@@ -134,10 +134,12 @@ function markWaChange(accountId, waId, change) {
 /**
  * Notification for one user (userId), for whoever sees a chat (convId), or for everyone (neither).
  * Chat notifications are kept with their number so people without access to it never see them.
- * opts.chat: it shows a WhatsApp message (not from Tally) - members who see Tally messages only don't get it.
+ * opts.chat: it shows a WhatsApp message - members who see Tally messages only get it only in chats with a Tally message
+ * (then it is the customer's reply).
  */
 function notify(userId, title, body, convId, opts = {}) {
   const cv = convId ? db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId) : null;
+  if (opts.chat && cv && acc().hasTally(convId)) opts = { ...opts, chat: false };
   if (opts.chat && userId && cv && acc().scopeOf(userId, cv.account_id) === 'tally') return;
   db.prepare('INSERT INTO notifications (user_id,title,body,account_id,chat) VALUES (?,?,?,?,?)').run(userId || null, title, body, cv?.account_id || null, opts.chat ? 1 : 0);
   const data = { userId, title, body };
