@@ -95,7 +95,9 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 
 > Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. That's where the add-on finds the WhatsApp number.
 
-**Tally on a different PC from the connector?** Set `TDL_KEY=<secret>` in `.env`, change `WACBase` in the TDL to the connector PC's address (e.g. `http://192.168.1.10:3500/tdl`), and set `WACKey : "&key=<secret>"`.
+**Installing at a client site?** Follow [INSTALL.md](INSTALL.md): step-by-step setup, Tally on other PCs, and what to check when Tally says it is not connected. The connector runs on the client's own PC next to Tally, not on an online server.
+
+**Tally on a different PC from the connector?** Set `TDL_KEY=<secret>` in `.env` and allow port 3500 in Windows Firewall on the connector PC. On the Tally PC: **Gateway of Tally → W: WhatsApp → F12 Configure** → host = the connector PC's IP (e.g. `192.168.1.10`), port `3500`, key = the same secret.
 
 ### Test with your Tally first (safe)
 Double-click **`test-with-tally.bat`**. It runs a read-only **self-test** against your Tally (`npm run selftest`), then starts **safe mode** (`npm run safe-test`): your real Tally data, simulated WhatsApp, so nothing reaches customers. See **[TESTING.md](TESTING.md)** for the step-by-step checklist inside Tally.
