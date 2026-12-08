@@ -128,6 +128,8 @@ CREATE TABLE IF NOT EXISTS wa_access (
   PRIMARY KEY (account_id, user_id)
 );
 `);
+// what a member sees on a number: 'full' = the whole WhatsApp history, 'tally' = only messages sent from Tally (and their own)
+if (!db.prepare('PRAGMA table_info(wa_access)').all().some((c) => c.name === 'scope')) db.exec("ALTER TABLE wa_access ADD COLUMN scope TEXT NOT NULL DEFAULT 'full'");
 if (!db.prepare('SELECT 1 FROM wa_accounts LIMIT 1').get()) {
   db.prepare("INSERT INTO wa_accounts (id, name, kind, is_default) VALUES (1, 'Company WhatsApp', 'company', 1)").run();
   // team members keep what they had: unassigned chats and chats assigned to them
@@ -159,6 +161,7 @@ db.exec('CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id
 // group chats: who wrote each message
 if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'author')) db.exec('ALTER TABLE messages ADD COLUMN author TEXT');
 if (!db.prepare('PRAGMA table_info(notifications)').all().some((c) => c.name === 'account_id')) db.exec('ALTER TABLE notifications ADD COLUMN account_id INTEGER');
+if (!db.prepare('PRAGMA table_info(notifications)').all().some((c) => c.name === 'chat')) db.exec('ALTER TABLE notifications ADD COLUMN chat INTEGER NOT NULL DEFAULT 0');
 
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   db.prepare('INSERT INTO users (name,email,password,role) VALUES (?,?,?,?)')

@@ -772,13 +772,17 @@ function appendMsg(m) {
   if (!was && day !== lastDay) { lastDay = day; const isToday = day === new Date().toDateString(); box.insertAdjacentHTML('beforeend', `<div class="day"><span>${isToday ? 'Today' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`); }
   const div = document.createElement('div'); div.className = 'bub ' + (m.direction === 'out' ? 'out' : ''); div.dataset.mid = m.id;
   const fromPhone = m.direction === 'out' && m.meta && m.meta.includes('"source":"phone"');
+  let src = ''; try { src = JSON.parse(m.meta || 'null') || {}; } catch { src = {}; }
+  // who sent it: a team member (dashboard), Tally, the phone itself, a campaign, or the connector's automation
+  const who = m.direction !== 'out' ? '' : m.sender ? `👤 ${esc(m.sender)}${src.source === 'tally' ? ' via Tally' : ''}` : fromPhone ? '📱 from phone'
+    : src.source === 'tally' ? '🧾 from Tally' : src.campaign ? '📣 campaign' : m.meta ? '⚡ auto' : '';
   let wa = {}; try { wa = JSON.parse(m.meta || '{}') || {}; } catch {}
   const edits = Array.isArray(wa.editsOnWa) ? wa.editsOnWa : [];
   const waNote = (wa.deletedOnWa ? `<div class="wanote">🚫 Deleted on WhatsApp ${m.direction === 'out' ? (wa.deletedOnWa.by === 'phone' ? 'from the phone' : '') : 'by the sender'} · ${timeOf(wa.deletedOnWa.at)} · kept here</div>` : '')
     + (edits.length ? `<div class="wanote">✏️ Edited on WhatsApp · ${timeOf(edits[edits.length - 1].at)}<div>${waFmt(edits[edits.length - 1].text)}</div></div>` : '');
   if (wa.deletedOnWa || edits.length) div.classList.add('wachg');
   div.innerHTML = `${m.author && m.direction !== 'out' ? `<div class="author" style="color:${authorColor(m.author)}">${esc(m.author)}</div>` : ''}${m.kind === 'document' ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(m.file_name)}</b><div class="mut" style="font-size:11px">${esc(docLabel(m.doc_type))}</div></div></div>` : ''}${m.kind === 'image' ? '📷 ' : ''}${waFmt(m.body)}${waNote}
-    <div class="meta">${m.direction === 'out' && m.sender ? esc(m.sender) + ' · ' : ''}${fromPhone ? '📱 from phone · ' : m.direction === 'out' && !m.sent_by && m.meta ? (m.meta.includes('"source":"tally"') ? 'from Tally · ' : '⚡ auto · ') : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
+    <div class="meta">${who ? who + ' · ' : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
   if (was) { was.replaceWith(div); return; }
   box.appendChild(div); box.scrollTop = box.scrollHeight;
 }
@@ -791,6 +795,7 @@ async function openConv(id) {
   $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${c.is_group ? groupAv(38) : avatar(name, 38)}<div class="grow" style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</b><div class="mut" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</div></div>
       <select id="asg" style="width:150px;padding:6px 8px" title="Assign to"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>👤 ${esc(u.name)}</option>`).join('')}</select>
       <button class="ghost" id="lblBtn" title="Labels">${ic('tag')}</button><button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button>${c.is_group ? '' : `<button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button>`}</div>
+    ${c.tally_only ? `<div class="hint" style="margin:0;border-radius:0;text-align:center">${ic('book')} You see the messages sent from Tally on this number, and your own. The admin chose this.</div>` : ''}
     <div class="msgs" id="msgs"></div>
     <div class="compose"><button class="ghost" id="qrBtn" title="Quick replies">${ic('zap')}</button>${c.is_group ? '' : `<button class="ghost" id="attBtn" title="Send from Tally">${ic('paperclip')}</button>`}
       <textarea id="txt" rows="1" placeholder="Type a message"></textarea><button id="snd">${ic('send')}</button></div>`;
@@ -1286,6 +1291,7 @@ const fillTpl = (t, v) => String(t || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] 
 
 /* ---------- Settings → WhatsApp numbers (several numbers, who can see each) ---------- */
 const LEVEL_TXT = { all: 'All chats', assigned: 'Unassigned + own chats', none: 'No access' };
+const SCOPE_TXT = { full: 'Full WhatsApp history', tally: 'Tally messages only' };
 const waPill = (a) => { const s = a.state?.status;
   return a.paused ? '<span class="pill bad">Paused</span>' : s === 'connected' ? '<span class="pill ok">● Connected</span>' : s === 'qr' ? '<span class="pill warn">Waiting for scan</span>'
     : s === 'connecting' ? '<span class="pill">Connecting…</span>' : '<span class="pill">Not linked</span>'; };
@@ -1296,14 +1302,14 @@ async function paneNumbers(P) {
   const access = admin ? Object.fromEntries(await Promise.all(waAccounts.map(async (a) => [a.id, await api(`/wa/accounts/${a.id}/access`).catch(() => [])]))) : {};
   if (!document.body.contains(P)) return;
   const seen = (a) => { const list = (access[a.id] || []).filter((u) => u.active && u.level !== 'none' && !u.fixed);
-    return `Admins${a.owner_name ? `, ${esc(a.owner_name)} (owner)` : ''}${list.map((u) => `, ${esc(u.name)} <span class="mut">(${LEVEL_TXT[u.level].toLowerCase()})</span>`).join('')}`; };
+    return `Admins${a.owner_name ? `, ${esc(a.owner_name)} (owner)` : ''}${list.map((u) => `, ${esc(u.name)} <span class="mut">(${LEVEL_TXT[u.level].toLowerCase()}${u.scope === 'tally' ? ', Tally messages only' : ''})</span>`).join('')}`; };
   const card = (a) => { const s = a.state || {}; const num = a.phone || (s.me?.id || '').split(/[:@]/)[0];
     return `<div class="card" data-acc="${a.id}"><div class="card-h">${avatar(a.name, 40)}<div class="grow" style="min-width:0;margin-left:10px"><b>${esc(a.name)}</b> ${a.is_default ? '<span class="pill blue">Main</span>' : ''}
         <div class="mut" style="font-size:12.5px">${a.kind === 'personal' ? `${ic('user')} ${esc(a.owner_name || '')}'s own WhatsApp` : `${ic('store')} Company number`}${num ? ` · +${esc(num)}` : ''} · ${a.chats} chat${a.chats === 1 ? '' : 's'}</div></div>${waPill(a)}</div>
       ${a.paused ? `<div class="auth-note" style="margin-bottom:10px">${ic('alert')}<span>${esc(a.paused)}</span></div>` : ''}
       ${a.manage && s.status === 'qr' && s.qr ? `<div class="qr-box" style="margin-bottom:8px"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on ${a.kind === 'personal' ? `${esc(a.owner_name || 'the')}'s` : 'the company'} phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b> → <b>Linked devices</b></li><li>Tap <b>Link a device</b> and point the phone at this code</li></ol></div>` : ''}
       ${a.kind === 'company' ? `<div class="hint" style="margin:0 0 4px">${ic('book')} Tally companies sending from it: ${a.companies?.length ? a.companies.map(esc).join(', ') : '<span class="mut">none</span>'}</div>` : ''}
-      ${admin ? `<div class="hint" style="margin:0 0 10px">Who can see its chats: ${seen(a)}</div>` : `<div class="hint" style="margin:0 0 10px">Your access: ${LEVEL_TXT[a.level] || ''}</div>`}
+      ${admin ? `<div class="hint" style="margin:0 0 10px">Who can see its chats: ${seen(a)}</div>` : `<div class="hint" style="margin:0 0 10px">Your access: ${LEVEL_TXT[a.level] || ''} · ${SCOPE_TXT[a.scope] || SCOPE_TXT.full}</div>`}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         ${a.manage && !a.paused && s.status !== 'connected' && s.status !== 'qr' ? `<button class="sm" data-link="${a.id}">${ic('link')} Link this number</button>` : ''}
         ${a.manage && s.status === 'qr' ? `<button class="sec sm" data-pair="${a.id}">Link with phone number instead</button>` : ''}
@@ -1314,7 +1320,7 @@ async function paneNumbers(P) {
       </div></div>`; };
   P.innerHTML = `<div class="card" style="background:var(--brand-l);border:0"><div style="display:flex;gap:12px;align-items:flex-start"><span style="color:var(--brand-d)">${ic('phone')}</span><div class="grow">
       <b>Link several WhatsApp numbers</b>: a <b>Company number</b> shared by the team, or a team member's <b>own WhatsApp</b>. Every chat on a linked number, groups included, comes into the Inbox.
-      For each number the admin chooses who can see it: <b>All chats</b> or <b>Unassigned + own chats</b> (chats assigned to them). Admins see every number; the owner of an individual number always sees its chats.
+      For each number the admin chooses who can see it: <b>All chats</b> or <b>Unassigned + own chats</b> (chats assigned to them), and what they read: the <b>Full WhatsApp history</b> or <b>Tally messages only</b>. Admins see every number; the owner of an individual number always sees its chats.
       Each Tally company sends its documents, automation and reminders from the Company number chosen for it (default: the <b>Main</b> number); a campaign or a new chat can pick any number.
       ${admin ? `<div class="hint" style="margin-top:6px">${ic('book')} One plan per Tally serial number covers all these WhatsApp numbers and every company of that Tally${r.serial?.serial ? ` (this Tally: serial <b>${esc(r.serial.serial)}</b>${r.serial.companies.length ? `, companies: ${r.serial.companies.map(esc).join(', ')}` : ''})` : r.serial?.edu ? ' (this Tally is in Educational mode: no serial number)' : ''}. Choose which number each company sends from in <a href="#settings?tab=companies">Settings → Companies</a>.</div>` : ''}
       ${r.safeMode ? '<div class="hint" style="margin-top:6px">Safe mode: numbers are simulated, nothing is sent.</div>' : ''}</div>
@@ -1368,12 +1374,15 @@ function numberForm(team, a, done) {
 }
 function accessForm(a, rows, done) {
   const m = modal({ title: `Who can see ${esc(a.name)}`, wide: true, body: `<p class="mut" style="margin-top:0">Choose for each team member. <b>All chats</b>: every chat and group on this number. <b>Unassigned + own chats</b>: chats nobody is assigned to, and chats assigned to them.</p>
-    <table class="tbl"><thead><tr><th>Member</th><th style="width:240px">Access</th></tr></thead><tbody>${rows.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name, 28)}<div><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="pill bad">Disabled</span>'}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
-      <td>${u.fixed ? `<span class="pill ${u.fixed === 'admin' ? 'blue' : 'ok'}">All chats (${u.fixed === 'admin' ? 'admin' : 'owner'})</span>` : `<select data-u="${u.id}">${['none', 'assigned', 'all'].map((l) => `<option value="${l}" ${u.level === l ? 'selected' : ''}>${LEVEL_TXT[l]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table>`,
+    <p class="mut">What they read: <b>Full WhatsApp history</b>: everything on this number, including messages typed on the phone and customers' replies. <b>Tally messages only</b>: only what was sent from Tally (invoices, statements, reminders, Alt+W messages) and what they send themselves; other chats are hidden. Admins always see everything.</p>
+    <table class="tbl"><thead><tr><th>Member</th><th style="width:220px">Access</th><th style="width:210px">Shows</th></tr></thead><tbody>${rows.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name, 28)}<div><b>${esc(u.name)}</b>${u.active ? '' : ' <span class="pill bad">Disabled</span>'}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
+      <td>${u.fixed ? `<span class="pill ${u.fixed === 'admin' ? 'blue' : 'ok'}">All chats (${u.fixed === 'admin' ? 'admin' : 'owner'})</span>` : `<select data-u="${u.id}">${['none', 'assigned', 'all'].map((l) => `<option value="${l}" ${u.level === l ? 'selected' : ''}>${LEVEL_TXT[l]}</option>`).join('')}</select>`}</td>
+      <td>${u.fixed ? `<span class="pill">${SCOPE_TXT.full}</span>` : `<select data-sc="${u.id}" ${u.level === 'none' ? 'disabled' : ''}>${['full', 'tally'].map((sc) => `<option value="${sc}" ${(u.scope || 'full') === sc ? 'selected' : ''}>${SCOPE_TXT[sc]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table>`,
   foot: '<button class="sec" data-c>Cancel</button><button data-ok>Save access</button>' });
   $('[data-c]', m.el).onclick = () => m.close();
+  $$('[data-u]', m.el).forEach((s) => (s.onchange = () => { const sc = $(`[data-sc="${s.dataset.u}"]`, m.el); if (sc) sc.disabled = s.value === 'none'; }));
   $('[data-ok]', m.el).onclick = async () => {
-    try { await api(`/wa/accounts/${a.id}/access`, { method: 'PUT', body: { users: $$('[data-u]', m.el).map((s) => ({ userId: Number(s.dataset.u), level: s.value })) } }); m.close(); toast('Access saved', 'ok'); done(); }
+    try { await api(`/wa/accounts/${a.id}/access`, { method: 'PUT', body: { users: $$('[data-u]', m.el).map((s) => ({ userId: Number(s.dataset.u), level: s.value, scope: $(`[data-sc="${s.dataset.u}"]`, m.el)?.value || 'full' })) } }); m.close(); toast('Access saved', 'ok'); done(); }
     catch (e) { toast(e.message, 'err'); }
   };
 }

@@ -68,7 +68,7 @@ r.get('/wa/accounts', (req, res) => {
   const byAcc = accounts.companiesByAccount();
   res.json({
     safeMode: lic.safeMode, serial: require('./companies').serialInfo(), boundSerial: lic.boundSerial,
-    accounts: accounts.list().filter((a) => vis.has(a.id)).map((a) => ({ ...a, level: vis.get(a.id).level, manage: vis.get(a.id).manage,
+    accounts: accounts.list().filter((a) => vis.has(a.id)).map((a) => ({ ...a, level: vis.get(a.id).level, scope: vis.get(a.id).scope, manage: vis.get(a.id).manage,
       state: st.get(a.id) || null, paused: wa.pausedReason(a.id), chats: unread.get(a.id)?.chats || 0, companies: byAcc[a.id] || [] })),
   });
 });
@@ -185,16 +185,33 @@ r.get('/conversations', (req, res) => {
   if (filter === 'unassigned') where.push('cv.assigned_to IS NULL');
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.ledger LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   if (label) { where.push("(',' || cv.labels || ',') LIKE ?"); args.push(`%,${label},%`); }
-  res.json(db.prepare(`SELECT cv.*, c.name, c.phone, c.jid, c.ledger, c.type, c.opted_out, u.name assignee, a.name account_name, a.kind account_kind,
+  const rows = db.prepare(`SELECT cv.*, c.name, c.phone, c.jid, c.ledger, c.type, c.opted_out, u.name assignee, a.name account_name, a.kind account_kind,
     (c.jid LIKE '%@g.us') is_group
     FROM conversations cv JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=cv.assigned_to LEFT JOIN wa_accounts a ON a.id=cv.account_id
-    WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT 200`).all(...args));
+    WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT 200`).all(...args);
+  // Tally messages only: the preview, time and unread count come from what they may read, not from the whole chat
+  const tallyIds = new Set(accounts.tallyOnly(req.user));
+  if (tallyIds.size) {
+    const lastOf = db.prepare(`SELECT m.body, m.kind, m.file_name, m.created_at FROM messages m WHERE m.conversation_id=?
+      AND (${accounts.TALLY_MSG('m')} OR m.sent_by=?) ORDER BY m.created_at DESC, m.id DESC LIMIT 1`);
+    for (const cv of rows) {
+      if (!tallyIds.has(cv.account_id)) continue;
+      const m = lastOf.get(cv.id, req.user.id);
+      cv.last_message = m ? (m.kind === 'document' ? `📄 ${m.file_name || 'Document'}` : String(m.body || '').slice(0, 120)) : '';
+      cv.last_at = m ? m.created_at : cv.last_at; cv.unread = 0; cv.tally_only = 1;
+    }
+    rows.sort((x, y) => String(y.last_at || '').localeCompare(String(x.last_at || '')));
+  }
+  res.json(rows);
 });
 r.get('/conversations/:id/messages', (req, res) => {
-  db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
+  // someone who sees Tally messages only has not read the customer's messages: unread stays for the others
+  const accId = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(req.params.id)?.account_id;
+  if (!accounts.tallyOnly(req.user).includes(accId)) db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
   // newest 500 (big groups and imported history), oldest first
-  res.json(db.prepare(`SELECT * FROM (SELECT m.*, u.name sender FROM messages m LEFT JOIN users u ON u.id=m.sent_by
-    WHERE conversation_id=? ORDER BY m.created_at DESC, m.id DESC LIMIT 500) ORDER BY created_at, id`).all(req.params.id));
+  const mv = accounts.msgWhere(req.user);
+  res.json(db.prepare(`SELECT * FROM (SELECT m.*, u.name sender FROM messages m JOIN conversations cv ON cv.id=m.conversation_id LEFT JOIN users u ON u.id=m.sent_by
+    WHERE m.conversation_id=? AND ${mv.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT 500) ORDER BY created_at, id`).all(req.params.id, ...mv.args));
 });
 r.post('/conversations/:id/assign', (req, res) => {
   const uid = req.body.userId || null;
@@ -203,7 +220,7 @@ r.post('/conversations/:id/assign', (req, res) => {
   inbox.emitTo(['admins', ...accountRooms(req.params.id), ...(uid ? [`user:${uid}`] : [])], 'conversation', { id: Number(req.params.id) });
   res.json({ ok: true });
 });
-const accountRooms = (convId) => { const a = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(convId)?.account_id; return a ? [`acc:${a}`, `accA:${a}`] : []; };
+const accountRooms = (convId) => { const a = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(convId)?.account_id; return a ? inbox.accRooms(a) : []; };
 r.post('/conversations/:id/labels', (req, res) => {
   const list = [...new Set((Array.isArray(req.body.labels) ? req.body.labels : []).map((x) => String(x).replace(/,/g, ' ').trim().slice(0, 40)).filter(Boolean))].slice(0, 10);
   db.prepare('UPDATE conversations SET labels=? WHERE id=?').run(list.join(','), req.params.id);
@@ -266,7 +283,8 @@ r.get('/history', (req, res) => {
   const { q = '', docType = '', status = '', limit = 200 } = req.query;
   const vis = accounts.convWhere(req.user);
   // sent from the connector (messages typed on the phone itself are in the chats, not in this log)
-  const where = ["m.direction='out'", "(m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone')", vis.sql]; const args = [...vis.args];
+  const mv = accounts.msgWhere(req.user);
+  const where = ["m.direction='out'", "(m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone')", vis.sql, mv.sql]; const args = [...vis.args, ...mv.args];
   if (docType === 'text') where.push('m.doc_type IS NULL');
   else if (docType) { where.push('m.doc_type=?'); args.push(docType); }
   if (status) { where.push('m.status=?'); args.push(status); }
@@ -305,7 +323,9 @@ r.get('/conversations/:id/profile', wrap(async (req, res) => {
       vouchers = vouchers.map((v) => ({ ...v, sent: info[v.number] || null }));
     }
   } catch (e) { tallyError = e.message; }
-  const stats = db.prepare("SELECT COUNT(*) total, SUM(direction='out' AND doc_type IS NOT NULL) docs FROM messages WHERE conversation_id=?").get(req.params.id);
+  const mv = accounts.msgWhere(req.user);
+  const stats = db.prepare(`SELECT COUNT(*) total, SUM(m.direction='out' AND m.doc_type IS NOT NULL) docs FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
+    WHERE m.conversation_id=? AND ${mv.sql}`).get(req.params.id, ...mv.args);
   res.json({ contact: c, ledger, vouchers, outstanding, stats, tallyError });
 }));
 r.post('/conversations/:id/link', (req, res) => {
@@ -493,16 +513,17 @@ r.get('/stats', (req, res) => {
   const s = (sql) => db.prepare(sql).get().n;
   const vis = accounts.convWhere(req.user);
   const v = (sql) => db.prepare(sql.replace('$VIS', vis.sql)).get(...vis.args).n;
+  const mv = accounts.msgWhere(req.user); const tIds = accounts.tallyOnly(req.user);
   res.json({
     sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND date(created_at)=date('now')"),
     openChats: v("SELECT COUNT(*) n FROM conversations cv WHERE cv.status='open' AND $VIS"),
-    unread: v('SELECT COALESCE(SUM(cv.unread),0) n FROM conversations cv WHERE $VIS'),
+    unread: v(`SELECT COALESCE(SUM(${tIds.length ? `CASE WHEN cv.account_id IN (${tIds.join(',')}) THEN 0 ELSE cv.unread END` : 'cv.unread'}),0) n FROM conversations cv WHERE $VIS`),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
     remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
     recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.doc_vtype, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
       FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-      WHERE m.direction='out' AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone') AND ${vis.sql} ORDER BY m.id DESC LIMIT 8`).all(...vis.args),
+      WHERE m.direction='out' AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone') AND ${vis.sql} AND ${mv.sql} ORDER BY m.id DESC LIMIT 8`).all(...vis.args, ...mv.args),
     onboarding: {
       whatsapp: wa.isConnected(),
       business: !!(settings.raw('business')),
@@ -516,8 +537,10 @@ r.get('/stats', (req, res) => {
 // ---- Notifications ----
 // for everyone, for this user, or about a chat on a number this user can see
 const notifWhere = (user) => {
-  const ids = accounts.forUser(user).map((a) => a.id);
-  return `(user_id=? OR (user_id IS NULL AND (account_id IS NULL${ids.length ? ` OR account_id IN (${ids.join(',')})` : ''})))`;
+  const vis = accounts.forUser(user);
+  const full = vis.filter((a) => a.scope !== 'tally').map((a) => a.id);
+  const tally = vis.filter((a) => a.scope === 'tally').map((a) => a.id); // chat-message notifications are not for them
+  return `(user_id=? OR (user_id IS NULL AND (account_id IS NULL${full.length ? ` OR account_id IN (${full.join(',')})` : ''}${tally.length ? ` OR (account_id IN (${tally.join(',')}) AND chat=0)` : ''})))`;
 };
 r.get('/notifications', (req, res) => res.json(db.prepare(
   `SELECT * FROM notifications WHERE ${notifWhere(req.user)} ORDER BY id DESC LIMIT 50`).all(req.user.id)));

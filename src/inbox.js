@@ -7,12 +7,15 @@ const acc = () => (accounts = accounts || require('./accounts'));
  *   user:<id>   that user          admins     every admin
  *   acc:<n>     every chat of number n  (admins, the owner, level 'all')
  *   accA:<n>    unassigned chats of number n (level 'assigned'; their own chats come through user:<id>)
- *   mgr:<n>     may link / unlink number n (sees its QR code)                                              */
+ *   mgr:<n>     may link / unlink number n (sees its QR code)
+ *   accT:<n> / accTA:<n>  the same as acc / accA for members who see Tally messages only: they get chat events,
+ *               but messages only when they came from Tally                                               */
 function roomsFor(user) {
   const rooms = [`user:${user.id}`];
   if (user.role === 'admin') rooms.push('admins');
   for (const a of acc().forUser(user)) {
-    rooms.push(a.level === 'all' ? `acc:${a.id}` : `accA:${a.id}`);
+    const t = a.scope === 'tally' ? 'T' : '';
+    rooms.push(a.level === 'all' ? `acc${t}:${a.id}` : `acc${t}A:${a.id}`);
     if (a.manage) rooms.push(`mgr:${a.id}`);
   }
   return rooms;
@@ -36,13 +39,29 @@ const emitTo = (rooms, ev, data, except) => {
   (except ? b.except(except) : b).emit(ev, data);
 };
 
-/** Rooms that may see a conversation */
-function convRooms(convId) {
+/** Every room of one number (account-wide events: link state, chat list reloads) */
+const accRooms = (a) => [`acc:${a}`, `accA:${a}`, `accT:${a}`, `accTA:${a}`];
+/**
+ * Rooms that may see a conversation event. msg: undefined = not about message content (all who see the chat),
+ * a message row = only those allowed to read it, null = message content that is not from Tally.
+ */
+function convRooms(convId, msg) {
   const cv = db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId);
   if (!cv) return ['admins'];
-  return [`acc:${cv.account_id}`, cv.assigned_to ? `user:${cv.assigned_to}` : `accA:${cv.account_id}`];
+  const a = cv.account_id;
+  const tallyOk = msg === undefined || (msg !== null && acc().isTallyMsg(msg));
+  const rooms = [`acc:${a}`];
+  if (tallyOk) rooms.push(`accT:${a}`);
+  if (cv.assigned_to) {
+    if (tallyOk || (msg && msg.sent_by === cv.assigned_to) || acc().scopeOf(cv.assigned_to, a) !== 'tally') rooms.push(`user:${cv.assigned_to}`);
+  } else {
+    rooms.push(`accA:${a}`);
+    if (tallyOk) rooms.push(`accTA:${a}`);
+  }
+  if (msg && msg.sent_by && !rooms.includes(`user:${msg.sent_by}`)) rooms.push(`user:${msg.sent_by}`); // the sender always sees their own message
+  return rooms;
 }
-const emitConv = (convId, ev, data) => emitTo(convRooms(convId), ev, data);
+const emitConv = (convId, ev, data, msg) => emitTo(convRooms(convId, msg), ev, data);
 
 const jidFromPhone = (phone) => {
   let p = String(phone || '').replace(/[^0-9]/g, '');
@@ -81,7 +100,7 @@ function addMessage({ conversationId, waId, direction, kind = 'text', body, file
       .run(preview, direction === 'in' && !silent ? 1 : 0, direction, conversationId);
   }
   const msg = db.prepare('SELECT * FROM messages WHERE id=?').get(r.lastInsertRowid);
-  if (!silent) emitConv(conversationId, 'message', msg);
+  if (!silent) emitConv(conversationId, 'message', msg, msg);
   return msg;
 }
 
@@ -91,7 +110,7 @@ function updateStatusByWaId(waId, status) {
   const order = ['failed', 'pending', 'sent', 'delivered', 'read'];
   if (status !== 'failed' && order.indexOf(status) <= order.indexOf(m.status)) return;
   db.prepare('UPDATE messages SET status=? WHERE id=?').run(status, m.id);
-  emitConv(m.conversation_id, 'status', { id: m.id, conversation_id: m.conversation_id, status });
+  emitConv(m.conversation_id, 'status', { id: m.id, conversation_id: m.conversation_id, status }, m);
 }
 
 /**
@@ -108,20 +127,22 @@ function markWaChange(accountId, waId, change) {
   else return m;
   db.prepare('UPDATE messages SET meta=? WHERE id=?').run(JSON.stringify(meta), m.id);
   const msg = db.prepare('SELECT * FROM messages WHERE id=?').get(m.id);
-  emitConv(m.conversation_id, 'msgchange', msg);
+  emitConv(m.conversation_id, 'msgchange', msg, msg);
   return msg;
 }
 
 /**
  * Notification for one user (userId), for whoever sees a chat (convId), or for everyone (neither).
  * Chat notifications are kept with their number so people without access to it never see them.
+ * opts.chat: it shows a WhatsApp message (not from Tally) - members who see Tally messages only don't get it.
  */
-function notify(userId, title, body, convId) {
+function notify(userId, title, body, convId, opts = {}) {
   const cv = convId ? db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId) : null;
-  db.prepare('INSERT INTO notifications (user_id,title,body,account_id) VALUES (?,?,?,?)').run(userId || null, title, body, cv?.account_id || null);
+  if (opts.chat && userId && cv && acc().scopeOf(userId, cv.account_id) === 'tally') return;
+  db.prepare('INSERT INTO notifications (user_id,title,body,account_id,chat) VALUES (?,?,?,?,?)').run(userId || null, title, body, cv?.account_id || null, opts.chat ? 1 : 0);
   const data = { userId, title, body };
   if (userId) emitTo([`user:${userId}`], 'notification', data);
-  else if (cv) emitConv(convId, 'notification', data);
+  else if (cv) emitConv(convId, 'notification', data, opts.chat ? null : undefined);
   else emit('notification', data);
 }
 
@@ -146,4 +167,4 @@ function sentDocs(docType, company) {
   return { has: (ref, vtype) => !!find(ref, vtype), last: find };
 }
 
-module.exports = { sentDocs, setIO, emit, emitTo, emitConv, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };
+module.exports = { sentDocs, setIO, emit, emitTo, emitConv, accRooms, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };

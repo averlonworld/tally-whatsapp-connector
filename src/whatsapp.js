@@ -40,7 +40,7 @@ function setState(s, patch) {
   s.state = { ...s.state, ...patch };
   // the QR code links a phone to this number: only those who may link it receive it
   inbox.emitTo([`mgr:${s.id}`], 'wa-state', publicState(s, true));
-  inbox.emitTo([`acc:${s.id}`, `accA:${s.id}`], 'wa-state', publicState(s, false), `mgr:${s.id}`);
+  inbox.emitTo(inbox.accRooms(s.id), 'wa-state', publicState(s, false), `mgr:${s.id}`);
 }
 
 function demoSock(s) {
@@ -249,8 +249,8 @@ function handleMessage(s, m, { live }) {
     inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'in', kind, body, fileName, author });
     if (!group) { try { require('./campaigns').handleIncoming(jid, text); } catch (e) { console.error('[opt-out]', e.message); } } // STOP / START
     const who = group ? `${author || 'Someone'} in ${gname || 'a group'}` : (m.pushName || jid.split('@')[0]);
-    if (conversation.assigned_to) inbox.notify(conversation.assigned_to, `New message from ${who}`, body);
-    else inbox.notify(null, `New message from ${who}`, body, conversation.id);
+    if (conversation.assigned_to) inbox.notify(conversation.assigned_to, `New message from ${who}`, body, conversation.id, { chat: true });
+    else inbox.notify(null, `New message from ${who}`, body, conversation.id, { chat: true });
   };
   if (group) groupName(s, jid).then(finish).catch((e) => console.error('[whatsapp] group', e.message));
   else finish();
@@ -290,7 +290,7 @@ function importHistory(s, chats, messages) {
   })();
   if (n) {
     console.log(`WhatsApp (${s.id}): imported ${n} message(s) from recent chats`);
-    inbox.emitTo([`acc:${s.id}`, `accA:${s.id}`], 'conversation', { accountId: s.id, reload: true });
+    inbox.emitTo(inbox.accRooms(s.id), 'conversation', { accountId: s.id, reload: true });
   }
 }
 
@@ -405,11 +405,11 @@ async function sendNow(s, opts) {
     }
     if (opts.image) await s.sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
     db.prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
-    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
+    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' }, msg);
     return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
     db.prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
-    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' });
+    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' }, msg);
     throw e;
   }
 }
