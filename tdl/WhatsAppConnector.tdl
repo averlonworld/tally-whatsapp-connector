@@ -39,7 +39,9 @@
     WACPeriod     : "&from=" + ($$WACEnc:($$String:##SVFromDate)) + "&tdate=" + ($$WACEnc:($$String:##SVToDate))
     WACPrevBS     : @@WACBase + "/preview?doc=balance-sheet" + @@WACPeriod + @@WACKey + @@WACNow
     WACPrevPL     : @@WACBase + "/preview?doc=profit-loss" + @@WACPeriod + @@WACKey + @@WACNow
-    WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany)
+    ;; tu = the user logged in to Tally (empty without Security Control): the connector limits each Tally user to the
+    ;; WhatsApp numbers the admin gave them (dashboard > Settings > Tally users)
+    WACKey        : (if $$IsEmpty:##vWACKeyVal then "" else "&key=" + ##vWACKeyVal) + "&co=" + ($$WACEnc:##SVCurrentCompany) + "&tu=" + ($$WACEnc:$$CmpUserName)
     ;; Ask to send after saving. The voucher type decides first (Alter > Voucher Type: "WhatsApp: ask to send after
     ;; saving" Yes/No). A type never saved with that switch follows F12 Configure (one switch per kind of voucher;
     ;; custom types follow their base type). No = Tally does not ask; Alt+W still sends the voucher by hand.

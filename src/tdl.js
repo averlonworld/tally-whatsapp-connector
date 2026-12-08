@@ -25,6 +25,7 @@ const companies = require('./companies');
 const accounts = require('./accounts');
 const bridge = require('./bridge');
 const licence = require('./licence');
+const tallyUsers = require('./tallyusers');
 const fs = require('fs');
 const path = require('path');
 const tallyPdfDir = () => { const d = path.join(require('./config').dataDir, 'tally-pdf'); fs.mkdirSync(d, { recursive: true }); return path.resolve(d); };
@@ -86,6 +87,9 @@ r.use((req, res, next) => {
     // the company the user is working in (sent by the add-on): every Tally request of this call goes to it
     const co = String(req.query.co || '').trim();
     companies.remember(co);
+    // the user logged in to Tally (empty when Tally has no user logins): decides which numbers they may send from
+    req.tallyUser = String(req.query.tu || '').trim().slice(0, 80);
+    if (req.tallyUser) tallyUsers.seen(req.tallyUser, co);
     // Tally reads of this call go to the PC whose Tally made it (when it came through a Tally Bridge)
     return bridge.run(dev?.id, () => tally.withCompany(co, next));
   }
@@ -122,9 +126,12 @@ const LABEL = { voucher: 'Voucher', ledger: 'Statement', reminder: 'Payment remi
 async function toRequest(q) {
   const doc = String(q.doc || 'voucher').toLowerCase();
   const req = { docType: doc, includePayment: yes(q.pay), source: 'tally' };
+  if (q.tu) req.tallyUser = String(q.tu).slice(0, 80); // shown in the chat: who sent it from Tally
   if (q.phone) req.phone = digits(q.phone);
   if (q.party) req.recipientName = String(q.party).trim();
-  if (q.acc) { // "Send from" chosen on Tally's Send on WhatsApp screen
+  const own = tallyUsers.resolve({ tu: q.tu, acc: q.acc, co: q.co }); // Tally user limited to their own numbers
+  if (own) req.accountId = own;
+  else if (q.acc) { // "Send from" chosen on Tally's Send on WhatsApp screen
     const a = accounts.companyNumber(q.acc);
     if (!a) throw new Error(`WhatsApp number "${q.acc}" is not set up any more. Choose another number and send again.`);
     req.accountId = a.id;
@@ -233,7 +240,7 @@ r.get('/bulk-today', async (req, res) => {
     ok(res, `Today's vouchers${req.query.date ? ' (' + req.query.date + ')' : ''} are being collected and sent in the background, one by one, to parties with a mobile number. You can continue working. Check Gateway > WhatsApp > Sent Log.`);
     setTimeout(async () => {
       const bulk = require('./bulk');
-      try { inbox.notify(null, "Today's vouchers", bulk.summary(await bulk.queueDay({ date, types, pay: yes(req.query.pay) }))); }
+      try { inbox.notify(null, "Today's vouchers", bulk.summary(await bulk.queueDay({ date, types, pay: yes(req.query.pay), tu: req.tallyUser }))); }
       catch (e) { inbox.notify(null, "Today's vouchers not sent", e.message); }
     }, 2000);
   } catch (e) { fail(res, e); }
@@ -253,7 +260,7 @@ r.get('/confirm-all', (req, res) => {
     ok(res, `Confirmation of accounts is being sent to all ${whom} with a balance, one by one in the background (within your sending limits). You can continue working. Check Gateway > WhatsApp > Sent Log.`);
     setTimeout(async () => {
       try {
-        const r2 = await queueConfirmations({ who, from, to, co });
+        const r2 = await queueConfirmations({ who, from, to, co, tu: req.tallyUser });
         inbox.notify(null, 'Confirmation of accounts', `${r2.queued} queued${r2.noPhone.length ? `, ${r2.noPhone.length} skipped - no mobile number: ${r2.noPhone.slice(0, 5).join(', ')}${r2.noPhone.length > 5 ? '...' : ''}` : ''}${r2.queued ? '' : ' (no party with a balance and a mobile number)'}`);
       } catch (e) { inbox.notify(null, 'Confirmation of accounts not sent', e.message); }
     }, 2000);
@@ -283,7 +290,7 @@ r.get('/send-many', (req, res) => {
           const l = await tally.getLedgerById(id);
           if (!l) continue;
           if (!l.phone && !saved[l.name]) { out.noPhone.push(l.name); continue; }
-          ins.run(JSON.stringify({ doc, lid: id, ledger: l.name, party: l.name, from, tdate: to, pay: doc === 'confirmation' ? 'No' : 'Yes', bulk: 'Yes', co }), LABEL[doc], l.name);
+          ins.run(JSON.stringify({ doc, lid: id, ledger: l.name, party: l.name, from, tdate: to, pay: doc === 'confirmation' ? 'No' : 'Yes', bulk: 'Yes', co, tu: req.tallyUser || undefined }), LABEL[doc], l.name);
           out.queued++;
         } catch (e) { console.error('[send-many]', id, e.message); }
       }
@@ -294,7 +301,7 @@ r.get('/send-many', (req, res) => {
 });
 
 /** Queues a confirmation for each party with a non-zero balance and a WhatsApp number (also used by the dashboard) */
-async function queueConfirmations({ who = 'all', from = '', to = '', co = tally.currentCompany() || '' } = {}) {
+async function queueConfirmations({ who = 'all', from = '', to = '', co = tally.currentCompany() || '', tu } = {}) {
   const re = who === 'debtors' ? /sundry debtors/i : who === 'creditors' ? /sundry creditors/i : /sundry (debtors|creditors)/i;
   const saved = Object.fromEntries(db.prepare('SELECT ledger, phone FROM ledger_phones').all().map((x) => [x.ledger, x.phone]));
   const parties = (await tally.getLedgers()).filter((l) => re.test(l.primaryGroup || l.group) && Math.abs(l.closingBalance) >= 0.005);
@@ -303,7 +310,7 @@ async function queueConfirmations({ who = 'all', from = '', to = '', co = tally.
   for (const l of parties) {
     const phone = l.phone || saved[l.name];
     if (!phone) { out.noPhone.push(l.name); continue; }
-    ins.run(JSON.stringify({ doc: 'confirmation', ledger: l.name, party: l.name, from, tdate: to, pay: 'No', bulk: 'Yes', co }), LABEL.confirmation, l.name);
+    ins.run(JSON.stringify({ doc: 'confirmation', ledger: l.name, party: l.name, from, tdate: to, pay: 'No', bulk: 'Yes', co, tu: tu || undefined }), LABEL.confirmation, l.name);
     out.queued++;
   }
   if (out.queued) setImmediate(worker);
@@ -337,7 +344,8 @@ r.get('/reply', async (req, res) => {
     const to = String(req.query.to || req.query.party || '').trim();
     const phone = digits(req.query.phone) || (to && (db.prepare('SELECT phone FROM contacts WHERE name=? OR ledger=? ORDER BY id DESC').get(to, to)?.phone || share.savedPhone(to))) || '';
     if (!phone) throw new Error('Choose a party with a mobile number, or type a WhatsApp number.');
-    const m = await wa.send({ phone, text, userId: null, contactName: to || null, ledger: to || null, party: to || null, meta: { source: 'tally' } });
+    const accountId = tallyUsers.resolve({ tu: req.tallyUser, acc: req.query.acc, co: req.query.co }) || undefined;
+    const m = await wa.send({ accountId, phone, text, userId: null, contactName: to || null, ledger: to || null, party: to || null, meta: { source: 'tally', ...(req.tallyUser ? { tallyUser: req.tallyUser } : {}) } });
     ok(res, `Message sent to ${to || '+' + phone}.`);
   } catch (e) { fail(res, new Error('Not sent: ' + e.message)); }
 });
@@ -356,22 +364,32 @@ function ago(t) {
 }
 /* ---- Which WhatsApp number Tally sends from. The admin decides (dashboard > Settings > Companies):
  *  'company' : always the number chosen for the company (else the main number), nothing to choose in Tally
- *  'choose'  : the Send on WhatsApp screen shows "Send from WhatsApp number", preset to the company's number   */
+ *  'choose'  : the Send on WhatsApp screen shows "Send from WhatsApp number", preset to the company's number
+ * With "Tally users send from their own numbers" on (Settings > Tally users), the logged-in Tally user gets only
+ * the numbers given to them: a list to choose from when they have several, none when they have one.        */
 const companyNumbers = () => accounts.list().filter((a) => a.kind === 'company');
-function numPick(co) {
+function numPick(co, tu) {
+  if (tallyUsers.applies(tu)) {
+    const ids = tallyUsers.numbersFor(tu);
+    if (ids.length < 2) return { NUMPICK: 'No', NUMDEF: '' };
+    let def = null; try { def = tallyUsers.resolve({ tu, co }); } catch { /* */ }
+    return { NUMPICK: 'Yes', NUMDEF: accounts.get(def)?.name || '' };
+  }
   if (companies.cfg().tallyNumber !== 'choose' || companyNumbers().length < 2) return { NUMPICK: 'No', NUMDEF: '' };
   return { NUMPICK: 'Yes', NUMDEF: accounts.get(accounts.forCompany(co))?.name || '' };
 }
 // the list behind "Send from WhatsApp number" in Tally
 r.get('/numbers', (req, res) => {
   const st = new Map(wa.states().map((x) => [x.accountId, x.status]));
-  sendRows(res, companyNumbers().map((a) => ({ NAME: a.name, STATE: st.get(a.id) === 'connected' ? 'Connected' : st.get(a.id) === 'expired' ? 'Paused' : 'Not linked' })));
+  const list = tallyUsers.applies(req.tallyUser) ? tallyUsers.numbersFor(req.tallyUser).map((id) => accounts.get(id)).filter(Boolean) : companyNumbers();
+  sendRows(res, list.map((a) => ({ NAME: a.name, STATE: st.get(a.id) === 'connected' ? 'Connected' : st.get(a.id) === 'expired' ? 'Paused' : 'Not linked' })));
 });
 
 r.get('/check', (req, res) => {
   try {
     const doc = String(req.query.doc || 'voucher').toLowerCase();
     checkReady();
+    tallyUsers.resolve({ tu: req.tallyUser, co: tally.currentCompany() || '' }); // a Tally user without a number hears it before typing anything
     const ref = String(req.query.ref || '').trim();
     if (!ref) return ok(res, '');
     const vtype = doc === 'voucher' ? String(req.query.vtype || '').trim() : '';
@@ -383,10 +401,10 @@ r.get('/check', (req, res) => {
         AND (?='' OR m.doc_vtype IS NULL OR m.doc_vtype=?) AND (?='' OR m.company IS NULL OR m.company=?) ORDER BY m.id DESC LIMIT 1`).get(doc, ref, vtype, vtype, co, co);
     const queued = db.prepare(`SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)
         AND (?='' OR json_extract(req,'$.vtype') IS NULL OR json_extract(req,'$.vtype')=?) AND (?='' OR json_extract(req,'$.co') IS NULL OR json_extract(req,'$.co')=?)`).get(doc, ref, ref, vtype, vtype, co, co).n;
-    if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.', ...numPick(co) });
-    if (!m) return ok(res, '', numPick(co));
+    if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.', ...numPick(co, req.tallyUser) });
+    if (!m) return ok(res, '', numPick(co, req.tallyUser));
     const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : doc === 'confirmation' ? 'The confirmation of accounts was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
-    send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.`, ...numPick(co) });
+    send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.`, ...numPick(co, req.tallyUser) });
   } catch (e) { if (e.code === 'OFF') return send(res, { STATUS: 'OFF', MESSAGE: e.message }); fail(res, e); }
 });
 

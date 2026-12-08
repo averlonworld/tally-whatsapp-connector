@@ -775,7 +775,7 @@ function appendMsg(m) {
   let src = ''; try { src = JSON.parse(m.meta || 'null') || {}; } catch { src = {}; }
   // who sent it: a team member (dashboard), Tally, the phone itself, a campaign, or the connector's automation
   const who = m.direction !== 'out' ? '' : m.sender ? `👤 ${esc(m.sender)}${src.source === 'tally' ? ' via Tally' : ''}` : fromPhone ? '📱 from phone'
-    : src.source === 'tally' ? '🧾 from Tally' : src.campaign ? '📣 campaign' : m.meta ? '⚡ auto' : '';
+    : src.source === 'tally' ? `🧾 from Tally${src.tallyUser ? ' · ' + esc(src.tallyUser) : ''}` : src.campaign ? '📣 campaign' : m.meta ? '⚡ auto' : '';
   let wa = {}; try { wa = JSON.parse(m.meta || '{}') || {}; } catch {}
   const edits = Array.isArray(wa.editsOnWa) ? wa.editsOnWa : [];
   const waNote = (wa.deletedOnWa ? `<div class="wanote">🚫 Deleted on WhatsApp ${m.direction === 'out' ? (wa.deletedOnWa.by === 'phone' ? 'from the phone' : '') : 'by the sender'} · ${timeOf(wa.deletedOnWa.at)} · kept here</div>` : '')
@@ -1390,7 +1390,7 @@ function accessForm(a, rows, done) {
 async function pageSettings(params) {
   const tab = params.get('tab') || 'business';
   appSettings = await api('/settings');
-  const T = [['business', 'store', 'Business profile'], ['numbers', 'phone', 'WhatsApp numbers'], ['companies', 'book', 'Companies'], ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['labels', 'tag', 'Labels'], ['tally', 'link', 'Tally connection']];
+  const T = [['business', 'store', 'Business profile'], ['numbers', 'phone', 'WhatsApp numbers'], ['companies', 'book', 'Companies'], ...(isAdmin() ? [['tallyusers', 'users', 'Tally users']] : []), ['invoice', 'file', 'Invoice design'], ['templates', 'file', 'Message templates'], ['quick', 'zap', 'Quick replies'], ['labels', 'tag', 'Labels'], ['tally', 'link', 'Tally connection']];
   $('#main').innerHTML = `<div class="tabs">${T.map(([k, i, l]) => `<a href="#settings?tab=${k}" class="${k === tab ? 'on' : ''}">${ic(i)}${l}</a>`).join('')}</div><div id="spane"></div>`;
   const ro = !isAdmin() ? '<div class="card" style="margin-bottom:16px;background:var(--amber-l);border:0">Only administrators can change settings.</div>' : '';
   const save = async (key, body, msg = 'Saved') => { try { appSettings[key] = await api('/settings/' + key, { method: 'PUT', body }); toast(msg, 'ok'); } catch (e) { toast(e.message, 'err'); } };
@@ -1501,6 +1501,36 @@ async function pageSettings(params) {
       if (mode === 'selected' && !list.some((x) => x.enabled)) return toast('Tick at least one company', 'err');
       try { await api('/companies', { method: 'PUT', body: { mode, list, tallyNumber } }); toast('Companies saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
     });
+  } else if (tab === 'tallyusers') {
+    /* Tally users -> WhatsApp numbers they may send from (each user appears after using WhatsApp from Tally) */
+    const draw = async () => {
+      const d = await api('/tally-users');
+      const numLabel = (n) => `${n.kind === 'personal' ? '👤' : '📱'} ${esc(n.name)}${n.is_default ? ' (main)' : ''}${n.kind === 'personal' && n.owner_name ? ` <span class="mut">· ${esc(n.owner_name)}'s own</span>` : ''}`;
+      P.innerHTML = `<div class="card" style="background:var(--brand-l);border:0;margin-bottom:16px"><div style="display:flex;gap:12px;align-items:flex-start"><span style="color:var(--brand-d)">${ic('users')}</span><div class="grow">
+          <b>Each Tally user sends from their own WhatsApp number</b>. Give every Tally user the numbers they may use. When this is on, whatever a user sends from Tally (Alt+W, statements, reminders, bulk sends) goes out only from their numbers:
+          with one number nothing is asked, with several Tally's Send on WhatsApp screen lists only theirs, and a user without a number cannot send.
+          <div class="hint" style="margin-top:6px">${ic('book')} Tally users appear here by themselves the first time they open WhatsApp in Tally (Alt+W or Gateway &gt; WhatsApp) with the updated add-on. You can also add a name now: type it exactly as in Tally (Company &gt; Users and Passwords).
+          It needs user logins in Tally (Security Control on); a Tally without logins sends no user name, and the company's number is used as before.</div></div></div></div>
+        <div class="card"><label style="display:flex;gap:10px;align-items:center;font-weight:600"><input type="checkbox" id="tuOn" ${d.enabled ? 'checked' : ''}> Tally users send only from the numbers given to them</label>
+          ${d.enabled && d.users.some((u) => !u.numbers.length) ? `<div class="auth-note" style="margin-top:10px">${ic('alert')}<span>${d.users.filter((u) => !u.numbers.length).map((u) => esc(u.name)).join(', ')} cannot send from Tally until you give them a number.</span></div>` : ''}
+        </div>
+        <div class="card"><div class="card-h"><h3 style="margin:0" class="grow">Tally users (${d.users.length})</h3>
+            <input id="tuNew" placeholder="Tally user name" style="width:200px"><button class="sec sm" id="tuAdd">Add</button></div>
+          ${d.users.length ? `<table class="tbl"><thead><tr><th>Tally user</th><th>May send from</th><th style="width:150px"></th></tr></thead><tbody>${d.users.map((u) => `<tr data-tu="${esc(u.name)}">
+            <td><b>${esc(u.name)}</b><div class="mut" style="font-size:12px">${u.lastSeen ? `last used ${esc(u.lastSeen)}` : 'added by hand, not seen in Tally yet'}${u.companies.length ? ` · ${u.companies.map(esc).join(', ')}` : ''}</div></td>
+            <td>${d.numbers.map((n) => `<label style="display:flex;gap:8px;align-items:center;font-weight:400;margin:2px 0"><input type="checkbox" class="tuNum" value="${n.id}" ${u.numbers.includes(n.id) ? 'checked' : ''}> ${numLabel(n)}</label>`).join('')}</td>
+            <td style="text-align:right"><button class="sm" data-save>${ic('check')} Save</button> <button class="ghost sm" data-del title="Remove">${ic('x')}</button></td></tr>`).join('')}</tbody></table>`
+            : empty('users', 'No Tally users yet', 'They appear when someone uses WhatsApp from Tally with the updated add-on, or add a name above.')}</div>`;
+      $('#tuOn').onchange = async (e) => { try { await api('/tally-users/rule', { method: 'PUT', body: { on: e.target.checked } }); toast(e.target.checked ? 'Tally users now send only from their numbers' : 'Rule turned off: Tally sends as before', 'ok'); draw(); } catch (er) { toast(er.message, 'err'); } };
+      $('#tuAdd').onclick = async () => { const name = $('#tuNew').value.trim(); if (!name) return toast('Type the Tally user name', 'err');
+        try { await api('/tally-users', { method: 'POST', body: { name } }); toast('Tally user added', 'ok'); draw(); } catch (er) { toast(er.message, 'err'); } };
+      $$('[data-tu]').forEach((tr) => {
+        $('[data-save]', tr).onclick = async () => { try { await api(`/tally-users/${encodeURIComponent(tr.dataset.tu)}`, { method: 'PUT', body: { numbers: $$('.tuNum', tr).filter((x) => x.checked).map((x) => Number(x.value)) } }); toast('Numbers saved', 'ok'); draw(); } catch (er) { toast(er.message, 'err'); } };
+        $('[data-del]', tr).onclick = async () => { if (!confirm(`Take Tally user "${tr.dataset.tu}" off this list? They come back, without numbers, the next time they use WhatsApp from Tally.`)) return;
+          try { await api(`/tally-users/${encodeURIComponent(tr.dataset.tu)}`, { method: 'DELETE' }); draw(); } catch (er) { toast(er.message, 'err'); } };
+      });
+    };
+    await draw();
   } else if (tab === 'templates') {
     let cur = params.get('t') || 'invoice'; const tpls = { ...appSettings.templates };
     P.innerHTML = `${ro}<div class="grid" style="grid-template-columns:240px 1fr;align-items:start"><div class="card tpl-list" style="padding:8px">${Object.entries(TPL).map(([k, [l, d]]) => `<a data-k="${k}"><div>${l}</div><div class="mut" style="font-size:11.5px">${d}</div></a>`).join('')}</div>

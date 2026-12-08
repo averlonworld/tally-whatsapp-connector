@@ -9,7 +9,7 @@ const wa = require('./whatsapp');
 
 const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }; // local date (UTC was the day before until 5:30 AM in India)
 
-async function queueDay({ date = today(), types = [], pay = true } = {}) {
+async function queueDay({ date = today(), types = [], pay = true, tu } = {}) {
   const all = await tally.getVouchers({ from: date, to: date });
   const wanted = all.filter((v) => v.date === date && v.party && (!types.length || types.includes(v.type)));
   const co = tally.currentCompany();
@@ -24,7 +24,7 @@ async function queueDay({ date = today(), types = [], pay = true } = {}) {
   for (const v of wanted) {
     if (sent.has(v.number, v.type) || queuedNow.has(`${v.type}|${v.number}`) || queuedNow.has(`|${v.number}`)) { result.already++; continue; }
     if (!phones.get(v.party)) { result.noPhone.push(`${v.number} (${v.party})`); continue; }
-    ins.run(JSON.stringify({ doc: 'voucher', num: v.number, vtype: v.type, party: v.party, pay: pay ? 'Yes' : 'No', bulk: 'Yes', co: tally.currentCompany() }), `${v.type} ${v.number}`, v.party);
+    ins.run(JSON.stringify({ doc: 'voucher', num: v.number, vtype: v.type, party: v.party, pay: pay ? 'Yes' : 'No', bulk: 'Yes', co: tally.currentCompany(), tu: tu || undefined }), `${v.type} ${v.number}`, v.party);
     result.queued++;
   }
   if (result.queued) require('./tdl').worker();

@@ -506,6 +506,20 @@ r.put('/companies', auth.requireAdmin, wrap(async (req, res) => {
   companies.save({ ...c, mode, tallyNumber, known, enabled: list.filter((x) => x.enabled).map((x) => x.name), profiles });
   res.json({ ok: true });
 }));
+// ---- Tally users and the WhatsApp numbers each may send from (they appear when they use WhatsApp from Tally) ----
+r.get('/tally-users', auth.requireAdmin, (req, res) => {
+  const tu = require('./tallyusers');
+  res.json({ enabled: tu.enabled(), users: tu.list(), numbers: accounts.list().map((a) => ({ id: a.id, name: a.name, kind: a.kind, owner_name: a.owner_name, is_default: a.is_default })) });
+});
+r.put('/tally-users/rule', auth.requireAdmin, (req, res) => {
+  const companies = require('./companies');
+  companies.save({ ...companies.cfg(), tallyUserRule: req.body.on ? 'on' : 'off' });
+  res.json({ ok: true, enabled: !!req.body.on });
+});
+r.post('/tally-users', auth.requireAdmin, wrap(async (req, res) => res.json({ name: require('./tallyusers').add(req.body.name) })));
+r.put('/tally-users/:name', auth.requireAdmin, wrap(async (req, res) => { require('./tallyusers').setNumbers(req.params.name, req.body.numbers); res.json({ ok: true }); }));
+r.delete('/tally-users/:name', auth.requireAdmin, (req, res) => { require('./tallyusers').remove(req.params.name); res.json({ ok: true }); });
+
 // a party's extra WhatsApp numbers (documents go to these as well as the ledger's Mobile No.)
 r.get('/ledger-extra', (req, res) => res.json({ ledger: req.query.ledger, phones: share.savedExtra(req.query.ledger) }));
 r.post('/ledger-extra', wrap(async (req, res) => { share.saveExtra(req.body.ledger, req.body.phones || ''); res.json({ ok: true, phones: share.savedExtra(req.body.ledger) }); }));
