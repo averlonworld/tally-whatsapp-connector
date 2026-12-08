@@ -28,12 +28,29 @@ function watchedTypes() {
   return [...types];
 }
 
-/** Mark all of today's existing vouchers as already seen, so enabling auto-send never blasts old vouchers. */
+/** Mark all of today's existing vouchers as already seen, so enabling auto-send never blasts old vouchers.
+ *  Returns false when Tally could not be read (nothing is marked as done then: the next round tries again). */
 async function baseline() {
   const ins = db.prepare('INSERT OR IGNORE INTO auto_seen (key) VALUES (?)');
+  let ok = true;
   for (const type of watchedTypes()) {
-    try { (await tally.getVouchers({ type, from: today(), to: today() })).forEach((v) => ins.run(keyOf(v))); } catch { /* Tally offline */ }
+    try { (await tally.getVouchers({ type, from: today(), to: today() })).forEach((v) => ins.run(keyOf(v))); } catch { ok = false; /* Tally offline */ }
   }
+  if (ok) settings.setRaw(coKey('autoBaseline'), new Date().toISOString());
+  return ok;
+}
+
+/** Has this company been looked at before? A new install, or a company opened for the first time, has not: the
+ *  vouchers already in it are not "new" and get no automatic message (payment thanks are on by default). */
+function watchedBefore() {
+  if (settings.raw(coKey('autoBaseline'))) return true;
+  const co = tally.currentCompany();
+  // watched before this check existed: it has seen vouchers already
+  const old = co
+    ? db.prepare('SELECT 1 FROM auto_seen WHERE substr(key, 1, ?) = ? LIMIT 1').get(co.length + 1, co + '|')
+    : db.prepare('SELECT 1 FROM auto_seen LIMIT 1').get();
+  if (old) settings.setRaw(coKey('autoBaseline'), new Date().toISOString());
+  return !!old;
 }
 
 async function pollVouchers({ force = false } = {}) {
@@ -44,6 +61,12 @@ async function pollVouchers({ force = false } = {}) {
   const co = tally.currentCompany();
   if (!force && Date.now() - (lastPollAt[co] || 0) < Math.max(1, a.pollMinutes) * 60000) return { sent: 0, skipped: 'Not due' };
   lastPollAt[co] = Date.now();
+  if (!watchedBefore()) {
+    const ok = await baseline();
+    status.lastPoll = new Date().toISOString();
+    status.lastPollResult = `${co ? co + ': ' : ''}${ok ? "first check: today's vouchers already in Tally are not sent" : 'Tally not reachable'}`;
+    return { sent: 0, skipped: ok ? 'First check of this company: vouchers already in Tally are not sent' : 'Tally not reachable' };
+  }
   const share = require('./share');
   const already = inbox.sentDocs('voucher', co); // e.g. sent from Tally's save question
   let sent = 0; const errors = []; let blocked = '';
