@@ -453,7 +453,7 @@ r.get('/companies', wrap(async (req, res) => {
   const c = companies.cfg();
   const sn = companies.serialInfo();
   const serialOf = (name) => Object.entries(sn.all).find(([, list]) => list.includes(name))?.[0] || '';
-  res.json({ mode: c.mode, serial: sn, numbers: accounts.list().filter((a) => a.kind === 'company').map((a) => ({ id: a.id, name: a.name, is_default: a.is_default })),
+  res.json({ mode: c.mode, tallyNumber: c.tallyNumber === 'choose' ? 'choose' : 'company', serial: sn, numbers: accounts.list().filter((a) => a.kind === 'company').map((a) => ({ id: a.id, name: a.name, is_default: a.is_default })),
     list: [...new Set([...c.known, ...open])].map((name) => ({
       name, open: open.includes(name), enabled: companies.isEnabled(name), profile: companies.profile(name), serial: serialOf(name), accountId: accounts.forCompany(name),
     })) });
@@ -472,7 +472,9 @@ r.put('/companies', auth.requireAdmin, wrap(async (req, res) => {
   }
   const known = [...new Set([...c.known, ...list.map((x) => x.name).filter(Boolean)])];
   const mode = req.body.mode === 'selected' ? 'selected' : 'all';
-  companies.save({ ...c, mode, known, enabled: list.filter((x) => x.enabled).map((x) => x.name), profiles });
+  // Tally: always send from the company's number, or choose the number on the Send on WhatsApp screen
+  const tallyNumber = req.body.tallyNumber === undefined ? c.tallyNumber || 'company' : req.body.tallyNumber === 'choose' ? 'choose' : 'company';
+  companies.save({ ...c, mode, tallyNumber, known, enabled: list.filter((x) => x.enabled).map((x) => x.name), profiles });
   res.json({ ok: true });
 }));
 // a party's extra WhatsApp numbers (documents go to these as well as the ledger's Mobile No.)

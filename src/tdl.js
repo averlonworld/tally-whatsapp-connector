@@ -22,6 +22,7 @@ const settings = require('./settings');
 const automation = require('./automation');
 const inbox = require('./inbox');
 const companies = require('./companies');
+const accounts = require('./accounts');
 const licence = require('./licence');
 const fs = require('fs');
 const path = require('path');
@@ -114,6 +115,11 @@ async function toRequest(q) {
   const req = { docType: doc, includePayment: yes(q.pay), source: 'tally' };
   if (q.phone) req.phone = digits(q.phone);
   if (q.party) req.recipientName = String(q.party).trim();
+  if (q.acc) { // "Send from" chosen on Tally's Send on WhatsApp screen
+    const a = accounts.companyNumber(q.acc);
+    if (!a) throw new Error(`WhatsApp number "${q.acc}" is not set up any more. Choose another number and send again.`);
+    req.accountId = a.id;
+  }
   if (q.note && String(q.note).trim()) req.note = String(q.note).trim();
   if (q.more) req.extraPhones = String(q.more);
   if (yes(q.savemore, false)) req.saveExtra = true;
@@ -339,6 +345,20 @@ function ago(t) {
   if (s < 90) return 'just now'; if (s < 3600) return `${Math.round(s / 60)} minutes ago`;
   if (s < 86400) return `${Math.round(s / 3600)} hour(s) ago`; return `${Math.round(s / 86400)} day(s) ago (${when(t)})`;
 }
+/* ---- Which WhatsApp number Tally sends from. The admin decides (dashboard > Settings > Companies):
+ *  'company' : always the number chosen for the company (else the main number), nothing to choose in Tally
+ *  'choose'  : the Send on WhatsApp screen shows "Send from WhatsApp number", preset to the company's number   */
+const companyNumbers = () => accounts.list().filter((a) => a.kind === 'company');
+function numPick(co) {
+  if (companies.cfg().tallyNumber !== 'choose' || companyNumbers().length < 2) return { NUMPICK: 'No', NUMDEF: '' };
+  return { NUMPICK: 'Yes', NUMDEF: accounts.get(accounts.forCompany(co))?.name || '' };
+}
+// the list behind "Send from WhatsApp number" in Tally
+r.get('/numbers', (req, res) => {
+  const st = new Map(wa.states().map((x) => [x.accountId, x.status]));
+  sendRows(res, companyNumbers().map((a) => ({ NAME: a.name, STATE: st.get(a.id) === 'connected' ? 'Connected' : st.get(a.id) === 'expired' ? 'Paused' : 'Not linked' })));
+});
+
 r.get('/check', (req, res) => {
   try {
     const doc = String(req.query.doc || 'voucher').toLowerCase();
@@ -354,10 +374,10 @@ r.get('/check', (req, res) => {
         AND (?='' OR m.doc_vtype IS NULL OR m.doc_vtype=?) AND (?='' OR m.company IS NULL OR m.company=?) ORDER BY m.id DESC LIMIT 1`).get(doc, ref, vtype, vtype, co, co);
     const queued = db.prepare(`SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending') AND json_extract(req,'$.doc')=? AND (json_extract(req,'$.num')=? OR json_extract(req,'$.ledger')=?)
         AND (?='' OR json_extract(req,'$.vtype') IS NULL OR json_extract(req,'$.vtype')=?) AND (?='' OR json_extract(req,'$.co') IS NULL OR json_extract(req,'$.co')=?)`).get(doc, ref, ref, vtype, vtype, co, co).n;
-    if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.' });
-    if (!m) return ok(res, '');
+    if (queued) return send(res, { STATUS: 'SENT', MESSAGE: 'This is already being sent right now.', ...numPick(co) });
+    if (!m) return ok(res, '', numPick(co));
     const what = doc === 'reminder' ? 'A payment reminder was' : doc === 'ledger' ? 'The statement was' : doc === 'confirmation' ? 'The confirmation of accounts was' : `${req.query.vtype || 'This voucher'} ${ref} was`;
-    send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.` });
+    send(res, { STATUS: 'SENT', MESSAGE: `${what} already sent to ${m.who || 'this party'} ${ago(m.created_at)} - ${STATUS[m.status] || m.status}.`, ...numPick(co) });
   } catch (e) { if (e.code === 'OFF') return send(res, { STATUS: 'OFF', MESSAGE: e.message }); fail(res, e); }
 });
 

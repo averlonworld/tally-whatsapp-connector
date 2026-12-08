@@ -1452,7 +1452,9 @@ async function pageSettings(params) {
         ${sn.serial ? `<b>Tally serial number ${esc(sn.serial)}</b>${sn.companies.length ? ` · companies: ${sn.companies.map(esc).join(', ')}` : ''}` : sn.edu ? '<b>This Tally is in Educational mode</b> (no serial number)' : '<b>Tally serial number not read yet</b>: open TallyPrime with a company loaded.'}
         <div class="mut" style="font-size:12.5px;margin-top:4px">One plan per Tally serial number covers all its companies and all linked WhatsApp numbers. Each company can send from its own Company number${multi ? '' : ' (add more under <a href="#settings?tab=numbers">WhatsApp numbers</a>)'}.</div></div></div></div>
       <div class="card"><h3>Companies in Tally</h3><p class="mut" style="margin-top:0">Several Tally companies can share one WhatsApp number, or each can have its own. Choose where WhatsApp works; in other companies the Tally add-on stays quiet. The company's name goes on its messages and PDFs automatically. Each company can switch automation on or off for itself (<i>As main</i> = use the Automation page).</p>
-      <div class="seg" id="coMode" style="margin-bottom:14px"><button data-k="all" class="${d.mode !== 'selected' ? 'on' : ''}">All companies</button><button data-k="selected" class="${d.mode === 'selected' ? 'on' : ''}">Only ticked companies</button></div>
+      ${multi ? `<label class="f" style="margin-top:0">Which number Tally sends from</label><div class="seg" id="coTn" style="margin-bottom:6px"><button data-k="company" class="${d.tallyNumber !== 'choose' ? 'on' : ''}">Always the company's number</button><button data-k="choose" class="${d.tallyNumber === 'choose' ? 'on' : ''}">Choose in Tally when sending</button></div>
+        <div class="hint" style="margin-bottom:14px"><i>Always the company's number</i>: everything from Tally goes out from the number set for the company below. <i>Choose in Tally</i>: Tally's Send on WhatsApp screen shows <b>Send from WhatsApp number</b> (preset to the company's number), so each invoice, statement or reminder can go from any Company number.</div>` : ''}
+      <label class="f" style="margin-top:0">Where WhatsApp works</label><div class="seg" id="coMode" style="margin-bottom:14px"><button data-k="all" class="${d.mode !== 'selected' ? 'on' : ''}">All companies</button><button data-k="selected" class="${d.mode === 'selected' ? 'on' : ''}">Only ticked companies</button></div>
       ${d.list.length ? `<div id="coTbl">${d.list.map((c) => { const a = c.profile.automation || {}; return `<div class="coRow" data-co="${esc(c.name)}" style="border:1px solid var(--bd);border-radius:10px;padding:12px 14px;margin-bottom:10px">
         <label style="display:flex;align-items:center;gap:10px;font-weight:600;margin-bottom:10px"><input type="checkbox" class="coOn" ${c.enabled ? 'checked' : ''}> ${esc(c.name)}
           <span class="mut" style="font-weight:400;font-size:12px">${c.open ? '● open in Tally' : 'not open now'}${c.serial && c.serial !== sn.serial ? ` · Tally serial ${esc(c.serial)}` : ''}</span></label>
@@ -1469,6 +1471,8 @@ async function pageSettings(params) {
       <div class="hint" style="margin-top:10px">Inside Tally you can also switch WhatsApp for the open company: Gateway &gt; WhatsApp &gt; F12 Settings &gt; <i>Use WhatsApp in this company</i>.</div></div>
       ${isAdmin() && d.list.length ? `<div style="margin-top:16px"><button id="coSave">${ic('check')} Save companies</button></div>` : ''}`;
     let mode = d.mode === 'selected' ? 'selected' : 'all';
+    let tallyNumber = d.tallyNumber === 'choose' ? 'choose' : 'company';
+    $$('#coTn button').forEach((b) => (b.onclick = () => { $$('#coTn button').forEach((x) => x.classList.toggle('on', x === b)); tallyNumber = b.dataset.k; }));
     const paintMode = () => $$('#coTbl .coOn').forEach((x) => { x.disabled = mode === 'all'; if (mode === 'all') x.checked = true; });
     $$('#coMode button').forEach((b) => (b.onclick = () => { $$('#coMode button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); mode = b.dataset.k; paintMode(); }));
     paintMode();
@@ -1478,7 +1482,7 @@ async function pageSettings(params) {
         profile: { ...($('.coNum', tr) ? { accountId: Number($('.coNum', tr).value) || null } : {}), displayName: $('.coName', tr).value.trim(), gstin: $('.coGst', tr).value.trim(), upiId: $('.coUpi', tr).value.trim(),
           automation: Object.fromEntries($$('select[data-k]', tr).map((x) => [x.dataset.k, tv(x.value)])) } }));
       if (mode === 'selected' && !list.some((x) => x.enabled)) return toast('Tick at least one company', 'err');
-      try { await api('/companies', { method: 'PUT', body: { mode, list } }); toast('Companies saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
+      try { await api('/companies', { method: 'PUT', body: { mode, list, tallyNumber } }); toast('Companies saved', 'ok'); } catch (e) { toast(e.message, 'err'); }
     });
   } else if (tab === 'templates') {
     let cur = params.get('t') || 'invoice'; const tpls = { ...appSettings.templates };

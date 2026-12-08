@@ -144,6 +144,7 @@ async function share(req, userId) {
   const meta = { ...req, message: undefined, phone: undefined };
   const party = doc.partyName || req.recipientName;
   const msgFor = (to) => ({
+    accountId: req.accountId, // WhatsApp number chosen in Tally (none: the company's number)
     phone: to, text: req.note ? `${doc.text}\n\n${req.note}` : doc.text, userId, contactName: party, ledger: party, contactType: doc.contactType,
     meta, party,
     document: doc.buffer ? { buffer: doc.buffer, fileName: doc.fileName, docType: req.docType, docRef: doc.docRef } : null,

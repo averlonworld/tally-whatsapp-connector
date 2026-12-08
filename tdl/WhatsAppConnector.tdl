@@ -57,7 +57,7 @@
     WACNoMobile   : $$IsEmpty:$LedgerMobile
     WACVchIdMatch : ($$String:$MasterId) = ##vWACVchId
     WACLEParty    : ($$IsLedOfGrp:$LedgerName:$$GroupSundryDebtors) OR $$IsLedOfGrp:$LedgerName:$$GroupSundryCreditors
-    WACDOpts      : "&pay=" + (if ##vWACDPay then "Yes" else "No") + "&att=" + (if ##vWACDAtt then "Yes" else "No") + (if $$IsEmpty:##vWACDMore then "" else "&more=" + ($$WACEnc:##vWACDMore) + "&savemore=" + (if ##vWACDSave then "Yes" else "No")) + (if $$IsEmpty:##vWACDNote then "" else "&note=" + $$WACEnc:##vWACDNote)
+    WACDOpts      : "&pay=" + (if ##vWACDPay then "Yes" else "No") + "&att=" + (if ##vWACDAtt then "Yes" else "No") + (if $$IsEmpty:##vWACDMore then "" else "&more=" + ($$WACEnc:##vWACDMore) + "&savemore=" + (if ##vWACDSave then "Yes" else "No")) + (if $$IsEmpty:##vWACDNote then "" else "&note=" + $$WACEnc:##vWACDNote) + (if ##vWACNumPick AND NOT $$IsEmpty:##vWACDAcc then "&acc=" + $$WACEnc:##vWACDAcc else "")
     WACDPrev      : @@WACBase + "/preview?" + ##vWACPendQ + "&pay=" + (if ##vWACDPay then "Yes" else "No") + @@WACKey + @@WACNow
     WACNow        : "&at=" + ($$WACEnc:($$String:$$MachineTime)) + "&s=" + ($$String:##vWACSeq)
 
@@ -219,6 +219,11 @@
     Type : String
 [Variable: vWACDKind]
     Type : String
+;; "Send from WhatsApp number" on the Send screen: shown when the admin lets Tally choose (dashboard > Settings > Companies)
+[Variable: vWACDAcc]
+    Type : String
+[Variable: vWACNumPick]
+    Type : Logical
 ;; Yes = this voucher type gets no payment link (only Sales and Sales Order do), so the screen hides that line
 [Variable: vWACDNoPay]
     Type : Logical
@@ -285,6 +290,8 @@
     vWACDAtt     : Yes
     vWACDNote    : ""
     vWACDKind    : ""
+    vWACDAcc     : ""
+    vWACNumPick  : No
     vWACDNoPay   : No
     vWACDFmt     : ""
     vWACCAuto    : No
@@ -361,6 +368,14 @@
 [Collection: WACAgeingHead]
     Data Source     : HTTP XML : @@WACBase + "/receivables?head=1" + @@WACKey + @@WACNow
     XML Object Path : RESULT : 1 : ENVELOPE
+
+;; Company WhatsApp numbers for "Send from WhatsApp number" (name and whether it is linked)
+[Collection: WAC Num Coll]
+    Title           : "Send from WhatsApp number"
+    Data Source     : HTTP XML : @@WACBase + "/numbers?t=1" + @@WACKey + @@WACNow
+    XML Object Path : ROW : 1 : ENVELOPE
+    Format          : $NAME, 30
+    Format          : $STATE, 12
 
 [Collection: WAC Party Coll]
     Title  : "Parties with Mobile No."
@@ -472,6 +487,13 @@
     50 :   MSG BOX : "WhatsApp - cannot send" : ##vR
     60 :   RETURN
     70 : END IF
+    ;; the same answer says whether this Tally may choose the number to send from, and the company's number
+    72 : SET : vWACNumPick : No
+    74 : SET : vWACDAcc    : ""
+    75 : WALK COLLECTION : WAC Response
+    76 :   SET : vWACNumPick : $NUMPICK = "Yes"
+    77 :   SET : vWACDAcc    : $NUMDEF
+    78 : END WALK
     80 : IF : ##vWACStatus = "SENT"
     90 :   QUERY BOX : ##vR + "  Send again?" : Yes : No
    100 :   IF : NOT $$LastResult
@@ -488,7 +510,7 @@
    210 : SET : vWACDNote  : ""
    220 : SET : vWACDPay   : ##vWACPay AND NOT ##vWACDNoPay
    230 : SET : vWACDAtt   : ##vWACAttach
-   240 : IF : ##vWACConfirm OR ##pAsk
+   240 : IF : ##vWACConfirm OR ##pAsk OR ##vWACNumPick
    250 :   MODIFY VARIABLES : WAC Send Form
    260 :   RETURN
    270 : END IF
@@ -523,7 +545,7 @@
     On     : Form Accept : Yes : Call : WACDoSend
 
 [Part: WAC SD Part]
-    Lines : WAC SD Title, WAC SD Doc, WAC SD Party, WAC SD Phone, WAC SD More, WAC SD Save, WAC SD Pay, WAC SD Att, WAC SD Fmt, WAC SD Note, WAC SD Foot
+    Lines : WAC SD Title, WAC SD Doc, WAC SD Party, WAC SD Phone, WAC SD From, WAC SD More, WAC SD Save, WAC SD Pay, WAC SD Att, WAC SD Fmt, WAC SD Note, WAC SD Foot
 
 [Line: WAC SD Title]
     Field  : WAC Info Field
@@ -543,6 +565,10 @@
     Fields    : WAC SD Prompt, WAC SD FPhone
     Space Top : 0.5
     Local     : Field : WAC SD Prompt : Info : "WhatsApp number"
+[Line: WAC SD From]
+    Fields    : WAC SD Prompt, WAC SD FAcc
+    Invisible : NOT ##vWACNumPick
+    Local     : Field : WAC SD Prompt : Info : "Send from WhatsApp number"
 [Line: WAC SD More]
     Fields    : WAC SD Prompt, WAC SD FMore
     Invisible : NOT ##vWACAskMore
@@ -588,6 +614,13 @@
     Set As   : ##vWACDPhone
     Modifies : vWACDPhone
     Width    : 20% Page
+[Field: WAC SD FAcc]
+    Use        : Name Field
+    Set As     : ##vWACDAcc
+    Modifies   : vWACDAcc
+    Table      : WAC Num Coll
+    Show Table : Always
+    Width      : 32% Page
 [Field: WAC SD FMore]
     Use      : Name Field
     Set As   : ##vWACDMore

@@ -28,6 +28,8 @@ function clean({ name, kind, ownerId }, old = {}) {
     if (!owner || !db.prepare('SELECT 1 FROM users WHERE id=?').get(owner)) throw new Error('Choose whose WhatsApp number this is.');
   } else owner = null;
   if (!n) throw new Error('Give the number a name, e.g. "Sales WhatsApp" or "Rahul (personal)".');
+  // names are how Tally picks a number ("Send from"): keep them unique
+  if (db.prepare('SELECT 1 FROM wa_accounts WHERE lower(name)=lower(?) AND id!=?').get(n, old.id || 0)) throw new Error(`There is already a number named "${n}". Choose another name.`);
   return { name: n, kind: k, owner };
 }
 
@@ -74,6 +76,12 @@ function forCompany(name) {
   const id = Number(name ? require('./companies').profile(name).accountId : 0) || 0;
   if (id) { const a = get(id); if (a && a.kind === 'company') return a.id; }
   return defaultId();
+}
+/** Company number by its name or id (Tally's "Send from" choice), or null */
+function companyNumber(nameOrId) {
+  const v = String(nameOrId ?? '').trim(); if (!v) return null;
+  const a = /^[0-9]+$/.test(v) ? get(v) : db.prepare('SELECT * FROM wa_accounts WHERE lower(name)=lower(?)').get(v);
+  return a && a.kind === 'company' ? a : null;
 }
 /** Tally companies sending from each number: { accountId: [names] } */
 function companiesByAccount() {
@@ -133,4 +141,4 @@ function canConv(user, convId) {
   return !!db.prepare(`SELECT 1 FROM conversations cv WHERE cv.id=? AND ${w.sql}`).get(Number(convId), ...w.args);
 }
 
-module.exports = { forCompany, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS };
+module.exports = { forCompany, companyNumber, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS };
