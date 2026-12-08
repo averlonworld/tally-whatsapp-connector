@@ -7,7 +7,10 @@
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
  *
- * One plan per TallyPrime serial number: it covers every WhatsApp number linked here and every company of that serial.
+ * One plan per TallyPrime serial number, priced per WhatsApp number: the licence says how many numbers it pays for
+ * (Licentic maxLimits "user-limit", the quantity chosen at checkout; 1 when not set). The main number and the numbers
+ * added first use the paid places; numbers beyond them are paused with "add numbers to your plan".
+ * Every company of that serial is covered.
  * The first time the plan is active with Tally running, it is bound to Tally's serial number (kept per licence key, also
  * after signing out); on a Tally with another serial it does not work ("each Tally serial needs its own plan").
  *
@@ -121,9 +124,10 @@ function check({ force = false } = {}) {
         }
         // my-licenses lists only licences bought at checkout; own-licenses also has the ones the seller assigned by hand
         const own = await call('GET', '/api/license/own-licenses', null, s.token).catch(() => ({}));
+        const ownList = own.licenses || own.data?.licenses || [];
         const bought = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])];
         const keys = new Set(bought.map((l) => l.licenseKey).filter(Boolean));
-        const assigned = (own.licenses || []).filter((l) => !l.licenseKey || !keys.has(l.licenseKey)).map((l) => ({
+        const assigned = ownList.filter((l) => !l.licenseKey || !keys.has(l.licenseKey)).map((l) => ({
           product: l.productId?.name || '', licenseType: l.licenseTypeId?.name || '', licenseKey: l.licenseKey || '', status: l.status,
           endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
         const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
@@ -134,7 +138,10 @@ function check({ force = false } = {}) {
         const mine = cur && all.filter(usable).find((l) => l.licenseKey && bound[l.licenseKey] === cur);
         const free = all.filter(usable).find((l) => !l.licenseKey || !bound[l.licenseKey]);
         const best = mine || (cur ? free : null) || all.pop();
+        // WhatsApp numbers this licence pays for (the full licence from own-licenses carries maxLimits)
+        const full = best?.licenseKey ? ownList.find((l) => l.licenseKey === best.licenseKey) : null;
         s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
+          numbers: numbersOf(full),
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
@@ -145,6 +152,24 @@ function check({ force = false } = {}) {
     return status();
   })().finally(() => { checking = null; });
   return checking;
+}
+
+/** Paid WhatsApp numbers of a licence: Licentic's user limit (plan base plus numbers bought), at least 1 */
+function numbersOf(l) {
+  const m = l?.maxLimits || {};
+  for (const k of ['user-limit', 'users', 'user']) { const v = Number(m instanceof Map ? m.get(k) : m[k]); if (v > 0) return Math.floor(v); }
+  return 1;
+}
+/** Numbers set up in the connector, in the order they get the paid places: main number first, then oldest */
+const numberOrder = () => require('./accounts').list().map((a) => a.id);
+/** Paid places on the plan (Infinity in safe mode, where nothing is checked) */
+const paidNumbers = (s = load()) => (SAFE ? Infinity : Math.max(1, Number(s.numbers) || 1));
+/** Why this WhatsApp number cannot be used although the plan is active (beyond the numbers paid for), else null */
+function numberLimit(accountId) {
+  const paid = paidNumbers(); if (!Number.isFinite(paid)) return null;
+  const pos = numberOrder().indexOf(Number(accountId));
+  if (pos < 0 || pos < paid) return null;
+  return `Your plan pays for ${paid} WhatsApp number${paid === 1 ? '' : 's'} and this is number ${pos + 1}. Add numbers to your plan (Subscription > Add WhatsApp numbers), or remove a number you no longer use.`;
 }
 
 /* ---- Tally serial binding: { licenseKey: serial } in settings raw 'licenceSerials' (not cleared by signing out) */
@@ -189,7 +214,7 @@ function status() {
     UNVERIFIED: (s.token || s.refreshToken)
       ? 'The subscription could not be checked for 3 days. Connect to the internet and press "Check again".'
       : 'Set your Licentic password from the email we sent, then sign in here to keep your plan verified.',
-    OTHER_SERIAL: `This plan is for the Tally with serial number ${maskSn(boundSerial(s))}, but this Tally has serial ${maskSn(currentSerial())}. One plan covers one Tally serial number with all its companies and WhatsApp numbers: buy a plan for this Tally, or contact support to move the plan.`,
+    OTHER_SERIAL: `This plan is for the Tally with serial number ${maskSn(boundSerial(s))}, but this Tally has serial ${maskSn(currentSerial())}. One plan covers one Tally serial number with all its companies: buy a plan for this Tally, or contact support to move the plan.`,
     SUSPENDED: 'Your subscription is suspended. Contact support.', REVOKED: 'Your subscription was cancelled. Buy a plan to continue.',
   }[e.reason] || (e.active ? '' : 'Your subscription is not active. Buy a plan to continue.');
   return {
@@ -198,8 +223,9 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
-    // one plan per Tally serial: every WhatsApp number and company of it
+    // one plan per Tally serial, priced per WhatsApp number: paid places and numbers set up
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
+    numbers: Number.isFinite(paidNumbers(s)) ? paidNumbers(s) : null, numbersUsed: numberOrder().length,
   };
 }
 
@@ -308,4 +334,4 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { numberLimit, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };

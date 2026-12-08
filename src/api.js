@@ -72,7 +72,7 @@ r.get('/wa/accounts', (req, res) => {
       state: st.get(a.id) || null, paused: wa.pausedReason(a.id), chats: unread.get(a.id)?.chats || 0, companies: byAcc[a.id] || [] })),
   });
 });
-r.post('/wa/accounts', auth.requireAdmin, wrap(async (req, res) => res.json(accounts.create(req.body))));
+r.post('/wa/accounts', auth.requireAdmin, wrap(async (req, res) => { const a = accounts.create(req.body); wa.syncSeats(); res.json(a); })); // beyond the paid numbers: paused
 r.patch('/wa/accounts/:id', auth.requireAdmin, wrap(async (req, res) => res.json(accounts.update(req.params.id, req.body))));
 r.post('/wa/accounts/:id/default', auth.requireAdmin, wrap(async (req, res) => { accounts.setDefault(req.params.id); wa.syncSeats(); res.json({ ok: true }); }));
 r.delete('/wa/accounts/:id', auth.requireAdmin, wrap(async (req, res) => {

@@ -102,7 +102,7 @@ Use the PC where Tally runs. With multi-user Tally, use the main PC (the one tha
 8. **Set up the dashboard** at http://localhost:3500:
    - Sign in with `admin@local` / `admin123`, then choose a new password.
    - Fill in **Settings → Business profile** (name, GSTIN, UPI ID, logo).
-   - **Subscription**: buy the plan, then sign in. One plan covers one Tally serial number.
+   - **Subscription**: buy the plan for as many WhatsApp numbers as you will link (₹2,400 + GST per number per year), then sign in. One plan covers one Tally serial number; more numbers can be added later (Subscription > Add WhatsApp numbers).
 9. **Link WhatsApp:** in Tally **W: WhatsApp → Alt+L**, or in the dashboard **Settings → WhatsApp numbers**. On the phone: *Linked devices → Link a device → Link with phone number instead*, and type the code.
 10. **Settings → Companies:**
     - Tick the companies that use WhatsApp.
