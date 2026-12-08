@@ -165,8 +165,20 @@ async function startAccount(id) {
     if (!live()) return;
     for (const { key, update } of updates) {
       if (key.fromMe && update.status !== undefined) inbox.updateStatusByWaId(key.id, STATUS[update.status] || 'sent');
+      try {
+        // "Delete for everyone" (REVOKE stub) or an edit: the connector keeps the original and only notes the change
+        if (update.messageStubType === 1 || (update.message === null && 'messageStubType' in update)) {
+          inbox.markWaChange(s.id, key.id, { deleted: true, by: key.fromMe ? 'phone' : 'contact' });
+        } else if (update.message?.editedMessage) {
+          const e = update.message.editedMessage.message || {};
+          const text = e.protocolMessage?.editedMessage ? parse({ message: e.protocolMessage.editedMessage }).text : parse({ message: e }).text;
+          inbox.markWaChange(s.id, key.id, { edited: text });
+        }
+      } catch (e) { console.error('[whatsapp] update', e.message); }
     }
   });
+  // 'messages.delete' and 'chats.delete' (clearing or deleting a chat on the phone) are deliberately not
+  // handled: chats and messages kept by the connector are never removed because of what happens on WhatsApp.
 
   // recent chats WhatsApp shares right after linking
   sock.ev.on('messaging-history.set', ({ chats = [], messages = [] }) => {

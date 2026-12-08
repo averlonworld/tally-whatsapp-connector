@@ -362,6 +362,7 @@ async function boot() {
     const typing = document.activeElement?.matches?.('#main input, #main textarea');
     if (!typing && (page === 'subscription' || was !== s.active)) route();
   });
+  socket.on('msgchange', (m) => { if ($(`#msgs [data-mid="${m.id}"]`)) appendMsg(m); });
   socket.on('notification', () => refreshBadges());
   socket.on('conversation', () => window.onConversation && window.onConversation());
   try { [users, appSettings] = await Promise.all([api('/users'), api('/settings'), loadWaAccounts()]); } catch { /* */ }
@@ -766,12 +767,19 @@ const authorColor = (n) => COLORS[[...String(n)].reduce((a, ch) => a + ch.charCo
 let lastDay = '';
 function appendMsg(m) {
   const box = $('#msgs'); if (!box) return;
+  const was = box.querySelector(`[data-mid="${m.id}"]`); // already shown: redraw it in place (deleted / edited on WhatsApp)
   const d = parseTs(m.created_at) || new Date(); const day = d.toDateString();
-  if (day !== lastDay) { lastDay = day; const isToday = day === new Date().toDateString(); box.insertAdjacentHTML('beforeend', `<div class="day"><span>${isToday ? 'Today' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`); }
+  if (!was && day !== lastDay) { lastDay = day; const isToday = day === new Date().toDateString(); box.insertAdjacentHTML('beforeend', `<div class="day"><span>${isToday ? 'Today' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })}</span></div>`); }
   const div = document.createElement('div'); div.className = 'bub ' + (m.direction === 'out' ? 'out' : ''); div.dataset.mid = m.id;
   const fromPhone = m.direction === 'out' && m.meta && m.meta.includes('"source":"phone"');
-  div.innerHTML = `${m.author && m.direction !== 'out' ? `<div class="author" style="color:${authorColor(m.author)}">${esc(m.author)}</div>` : ''}${m.kind === 'document' ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(m.file_name)}</b><div class="mut" style="font-size:11px">${esc(docLabel(m.doc_type))}</div></div></div>` : ''}${m.kind === 'image' ? '📷 ' : ''}${waFmt(m.body)}
+  let wa = {}; try { wa = JSON.parse(m.meta || '{}') || {}; } catch {}
+  const edits = Array.isArray(wa.editsOnWa) ? wa.editsOnWa : [];
+  const waNote = (wa.deletedOnWa ? `<div class="wanote">🚫 Deleted on WhatsApp ${m.direction === 'out' ? (wa.deletedOnWa.by === 'phone' ? 'from the phone' : '') : 'by the sender'} · ${timeOf(wa.deletedOnWa.at)} · kept here</div>` : '')
+    + (edits.length ? `<div class="wanote">✏️ Edited on WhatsApp · ${timeOf(edits[edits.length - 1].at)}<div>${waFmt(edits[edits.length - 1].text)}</div></div>` : '');
+  if (wa.deletedOnWa || edits.length) div.classList.add('wachg');
+  div.innerHTML = `${m.author && m.direction !== 'out' ? `<div class="author" style="color:${authorColor(m.author)}">${esc(m.author)}</div>` : ''}${m.kind === 'document' ? `<div class="doc"><div class="pdf">PDF</div><div><b style="font-size:13px">${esc(m.file_name)}</b><div class="mut" style="font-size:11px">${esc(docLabel(m.doc_type))}</div></div></div>` : ''}${m.kind === 'image' ? '📷 ' : ''}${waFmt(m.body)}${waNote}
     <div class="meta">${m.direction === 'out' && m.sender ? esc(m.sender) + ' · ' : ''}${fromPhone ? '📱 from phone · ' : m.direction === 'out' && !m.sent_by && m.meta ? (m.meta.includes('"source":"tally"') ? 'from Tally · ' : '⚡ auto · ') : ''}${timeOf(m.created_at)} <span class="st">${m.direction === 'out' ? tick(m.status) : ''}</span></div>`;
+  if (was) { was.replaceWith(div); return; }
   box.appendChild(div); box.scrollTop = box.scrollHeight;
 }
 async function openConv(id) {

@@ -95,6 +95,24 @@ function updateStatusByWaId(waId, status) {
 }
 
 /**
+ * A message was deleted ("delete for everyone") or edited on WhatsApp.
+ * History is never removed or overwritten here: the original text stays and the change is only noted in meta.
+ */
+function markWaChange(accountId, waId, change) {
+  const m = db.prepare('SELECT m.* FROM messages m JOIN conversations c ON c.id=m.conversation_id WHERE m.wa_id=? AND c.account_id=?').get(waId, accountId);
+  if (!m) return null;
+  let meta = {}; try { meta = JSON.parse(m.meta || '{}') || {}; } catch {}
+  const at = new Date().toISOString();
+  if (change.deleted) { if (meta.deletedOnWa) return m; meta.deletedOnWa = { at, by: change.by }; }
+  else if (change.edited !== undefined) { (meta.editsOnWa = meta.editsOnWa || []).push({ text: String(change.edited).slice(0, 4000), at }); }
+  else return m;
+  db.prepare('UPDATE messages SET meta=? WHERE id=?').run(JSON.stringify(meta), m.id);
+  const msg = db.prepare('SELECT * FROM messages WHERE id=?').get(m.id);
+  emitConv(m.conversation_id, 'msgchange', msg);
+  return msg;
+}
+
+/**
  * Notification for one user (userId), for whoever sees a chat (convId), or for everyone (neither).
  * Chat notifications are kept with their number so people without access to it never see them.
  */
@@ -128,4 +146,4 @@ function sentDocs(docType, company) {
   return { has: (ref, vtype) => !!find(ref, vtype), last: find };
 }
 
-module.exports = { sentDocs, setIO, emit, emitTo, emitConv, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, notify };
+module.exports = { sentDocs, setIO, emit, emitTo, emitConv, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };
