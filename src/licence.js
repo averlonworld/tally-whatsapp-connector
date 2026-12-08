@@ -124,8 +124,12 @@ function check({ force = false } = {}) {
           endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
         const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
         all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
+        // one plan per WhatsApp number: every active, unexpired licence of this product is one number
+        // (a licence sold for several numbers says how many: users / quantity / seats)
+        const seats = all.filter((l) => l.status === 'active' && new Date(l.endDate) > new Date())
+          .reduce((n, l) => n + Math.max(1, Math.floor(Number(l.users ?? l.quantity ?? l.seats) || 1)), 0);
         const best = all.pop();
-        s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
+        s = store({ ...load(), seats, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
@@ -171,15 +175,16 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
+    seats: SAFE ? null : e.active ? Math.max(1, Number(s.seats) || 1) : 0, // WhatsApp numbers the plans cover (null = no limit)
   };
 }
 
 /** Pause / resume WhatsApp when the subscription state changes */
 function applyState() {
   const st = status();
-  if (lastActive === st.active) return;
-  const was = lastActive; lastActive = st.active;
   const wa = require('./whatsapp');
+  if (lastActive === st.active) { if (st.active) wa.syncSeats(); return; } // plans bought / numbers added
+  const was = lastActive; lastActive = st.active;
   if (!st.active) { wa.suspend(st.message); if (was === true) inbox.notify(null, 'Subscription ended – WhatsApp paused', st.message); }
   else { wa.resume(); setTimeout(() => require('./tdl').worker(), 8000); if (was === false) inbox.notify(null, 'Subscription active', `WhatsApp is back on. Plan ${st.plan}, valid till ${st.endText}.`); }
   inbox.emit('license', st);

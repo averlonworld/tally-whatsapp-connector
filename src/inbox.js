@@ -1,36 +1,87 @@
 const db = require('./db');
 let io = null;
-const setIO = (s) => { io = s; };
-const emit = (ev, data) => io && io.emit(ev, data);
+let accounts = null; // loaded lazily (accounts needs db only, but keep the require order simple)
+const acc = () => (accounts = accounts || require('./accounts'));
+
+/* ---- Live updates (socket.io). Each browser joins rooms for what its user may see:
+ *   user:<id>   that user          admins     every admin
+ *   acc:<n>     every chat of number n  (admins, the owner, level 'all')
+ *   accA:<n>    unassigned chats of number n (level 'assigned'; their own chats come through user:<id>)
+ *   mgr:<n>     may link / unlink number n (sees its QR code)                                              */
+function roomsFor(user) {
+  const rooms = [`user:${user.id}`];
+  if (user.role === 'admin') rooms.push('admins');
+  for (const a of acc().forUser(user)) {
+    rooms.push(a.level === 'all' ? `acc:${a.id}` : `accA:${a.id}`);
+    if (a.manage) rooms.push(`mgr:${a.id}`);
+  }
+  return rooms;
+}
+function joinRooms(socket) {
+  const u = socket.data.user; if (!u) return;
+  // the role may have changed since sign-in
+  const row = db.prepare('SELECT id, name, role, active FROM users WHERE id=?').get(u.id);
+  const user = row ? { id: row.id, name: row.name, role: row.role } : u;
+  for (const r of socket.rooms) if (r !== socket.id && !String(r).startsWith('user:')) socket.leave(r);
+  if (row && !row.active) return;
+  socket.join(roomsFor(user));
+}
+/** After access, numbers or roles change: every open browser re-joins its rooms */
+function syncRooms() { if (io) for (const s of io.sockets.sockets.values()) joinRooms(s); }
+const setIO = (s) => { io = s; acc().onChange(syncRooms); };
+const emit = (ev, data) => io && io.emit(ev, data); // to everyone (subscription, settings...)
+const emitTo = (rooms, ev, data, except) => {
+  if (!io || !rooms.length) return;
+  const b = io.to(rooms);
+  (except ? b.except(except) : b).emit(ev, data);
+};
+
+/** Rooms that may see a conversation */
+function convRooms(convId) {
+  const cv = db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId);
+  if (!cv) return ['admins'];
+  return [`acc:${cv.account_id}`, cv.assigned_to ? `user:${cv.assigned_to}` : `accA:${cv.account_id}`];
+}
+const emitConv = (convId, ev, data) => emitTo(convRooms(convId), ev, data);
 
 const jidFromPhone = (phone) => {
   let p = String(phone || '').replace(/[^0-9]/g, '');
   if (p.length === 10) p = '91' + p; // default India
   return p ? `${p}@s.whatsapp.net` : null;
 };
+const isGroup = (jid) => /@g\.us$/.test(jid || '');
 
-function upsertContact(jid, { name, ledger, type } = {}) {
+/** Contact (one per WhatsApp id) and its chat on one of the linked numbers */
+function upsertContact(jid, { name, ledger, type } = {}, accountId) {
+  const accountNo = accountId || acc().defaultId();
   const phone = jid.split('@')[0];
   db.prepare(`INSERT INTO contacts (jid,phone,name,ledger,type) VALUES (?,?,?,?,?)
     ON CONFLICT(jid) DO UPDATE SET name=COALESCE(excluded.name, contacts.name),
     ledger=COALESCE(excluded.ledger, contacts.ledger), type=COALESCE(excluded.type, contacts.type)`)
-    .run(jid, phone, name || null, ledger || null, type || null);
+    .run(jid, phone, name || null, ledger || null, type || (isGroup(jid) ? 'group' : null));
   const c = db.prepare('SELECT * FROM contacts WHERE jid=?').get(jid);
-  db.prepare('INSERT OR IGNORE INTO conversations (contact_id) VALUES (?)').run(c.id);
-  const conv = db.prepare('SELECT * FROM conversations WHERE contact_id=?').get(c.id);
+  db.prepare('INSERT OR IGNORE INTO conversations (account_id, contact_id) VALUES (?,?)').run(accountNo, c.id);
+  const conv = db.prepare('SELECT * FROM conversations WHERE account_id=? AND contact_id=?').get(accountNo, c.id);
   return { contact: c, conversation: conv };
 }
 
-function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, docVtype, status, sentBy, meta, party }) {
-  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,doc_vtype,status,sent_by,meta,party)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
-    docType || null, docRef || null, docVtype || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null, meta ? JSON.stringify(meta) : null, party || null);
-  const preview = kind === 'document' ? `📄 ${fileName || 'Document'}` : (body || '').slice(0, 120);
-  db.prepare(`UPDATE conversations SET last_message=?, last_at=CURRENT_TIMESTAMP,
-    unread = unread + ?, status = CASE WHEN ?='in' THEN 'open' ELSE status END WHERE id=?`)
-    .run(preview, direction === 'in' ? 1 : 0, direction, conversationId);
+/** opts.at: original time (history import); opts.silent: no unread count, no live update */
+function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, docVtype, status, sentBy, meta, party, author, at, silent }) {
+  const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,doc_vtype,status,sent_by,meta,party,author,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,COALESCE(?,CURRENT_TIMESTAMP))`).run(conversationId, waId || null, direction, kind, body || '', fileName || null,
+    docType || null, docRef || null, docVtype || null, status || (direction === 'in' ? 'received' : 'pending'), sentBy || null, meta ? JSON.stringify(meta) : null, party || null,
+    author || null, at || null);
+  const preview = (author && direction === 'in' ? `${author}: ` : '') + (kind === 'document' ? `📄 ${fileName || 'Document'}` : (body || '').slice(0, 120));
+  if (at) {
+    // older message from history: only becomes the preview when it is the newest one
+    db.prepare('UPDATE conversations SET last_message=?, last_at=? WHERE id=? AND (last_at IS NULL OR last_at <= ? OR last_message IS NULL)').run(preview, at, conversationId, at);
+  } else {
+    db.prepare(`UPDATE conversations SET last_message=?, last_at=CURRENT_TIMESTAMP,
+      unread = unread + ?, status = CASE WHEN ?='in' THEN 'open' ELSE status END WHERE id=?`)
+      .run(preview, direction === 'in' && !silent ? 1 : 0, direction, conversationId);
+  }
   const msg = db.prepare('SELECT * FROM messages WHERE id=?').get(r.lastInsertRowid);
-  emit('message', msg);
+  if (!silent) emitConv(conversationId, 'message', msg);
   return msg;
 }
 
@@ -40,12 +91,20 @@ function updateStatusByWaId(waId, status) {
   const order = ['failed', 'pending', 'sent', 'delivered', 'read'];
   if (status !== 'failed' && order.indexOf(status) <= order.indexOf(m.status)) return;
   db.prepare('UPDATE messages SET status=? WHERE id=?').run(status, m.id);
-  emit('status', { id: m.id, conversation_id: m.conversation_id, status });
+  emitConv(m.conversation_id, 'status', { id: m.id, conversation_id: m.conversation_id, status });
 }
 
-function notify(userId, title, body) {
-  db.prepare('INSERT INTO notifications (user_id,title,body) VALUES (?,?,?)').run(userId || null, title, body);
-  emit('notification', { userId, title, body });
+/**
+ * Notification for one user (userId), for whoever sees a chat (convId), or for everyone (neither).
+ * Chat notifications are kept with their number so people without access to it never see them.
+ */
+function notify(userId, title, body, convId) {
+  const cv = convId ? db.prepare('SELECT account_id, assigned_to FROM conversations WHERE id=?').get(convId) : null;
+  db.prepare('INSERT INTO notifications (user_id,title,body,account_id) VALUES (?,?,?,?)').run(userId || null, title, body, cv?.account_id || null);
+  const data = { userId, title, body };
+  if (userId) emitTo([`user:${userId}`], 'notification', data);
+  else if (cv) emitConv(convId, 'notification', data);
+  else emit('notification', data);
 }
 
 /**
@@ -69,4 +128,4 @@ function sentDocs(docType, company) {
   return { has: (ref, vtype) => !!find(ref, vtype), last: find };
 }
 
-module.exports = { sentDocs, setIO, emit, jidFromPhone, upsertContact, addMessage, updateStatusByWaId, notify };
+module.exports = { sentDocs, setIO, emit, emitTo, emitConv, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, notify };

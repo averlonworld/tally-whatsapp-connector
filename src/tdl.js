@@ -379,8 +379,8 @@ r.get('/status', (req, res) => {
     WHATSAPP: s.status === 'expired' ? 'PAUSED - no active subscription (Alt+D > Subscription)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
     NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', PLAN: planText(),
     TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
-    SENTTODAY: n("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
-    UNREAD: n('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
+    SENTTODAY: n(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.direction='out' AND date(m.created_at)=date('now') AND ${COMPANY_ONLY}`),
+    UNREAD: n(`SELECT COALESCE(SUM(cv.unread),0) n FROM conversations cv WHERE ${COMPANY_ONLY}`),
     QUEUE: n("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')"),
     FAILED: n("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND created_at >= datetime('now','-1 day')"),
     LASTSEND: lastText, AUTOSEND: a.autoSend ? `On (${a.autoSendTypes.join(', ')})` : 'Off', REMINDERS: a.reminders ? `On (daily ${a.reminderHour}:00, every ${a.reminderEveryDays} days)` : 'Off',
@@ -443,10 +443,13 @@ r.get('/receivables', (req, res) => {
   }));
 });
 
+/* Tally screens are shared by whoever sits at the Tally PC: they show Company numbers only, never a team member's
+   own WhatsApp (those chats are only in the dashboard, for the people allowed to see them) */
+const COMPANY_ONLY = "cv.account_id IN (SELECT id FROM wa_accounts WHERE kind='company')";
 r.get('/messages', (req, res) => {
   const rows = db.prepare(`SELECT m.*, COALESCE(c.name, c.ledger, '+' || c.phone) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-    ORDER BY m.id DESC LIMIT 120`).all();
-  db.prepare('UPDATE conversations SET unread=0').run();
+    WHERE ${COMPANY_ONLY} ORDER BY m.id DESC LIMIT 120`).all();
+  db.prepare(`UPDATE conversations SET unread=0 WHERE id IN (SELECT cv.id FROM conversations cv WHERE ${COMPANY_ONLY})`).run();
   sendRows(res, rows.length ? rows.map((m) => ({
     TIME: when(m.created_at), PARTY: m.who, DIR: m.direction === 'in' ? 'Received' : 'Sent',
     TEXT: cut((m.kind === 'document' ? `[PDF ${m.file_name}] ` : '') + m.body, 90),
@@ -461,7 +464,8 @@ r.get('/sent', (req, res) => {
     STATUS: j.status === 'failed' ? 'FAILED' : 'Sending...', COST: '', NOTE: j.status === 'failed' ? cut(j.error, 80) : cut(j.error || 'In queue', 60),
   }));
   const msgs = db.prepare(`SELECT m.*, COALESCE(m.party, c.name, c.phone) who FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-    WHERE m.direction='out' AND (? = '' OR m.company IS NULL OR m.company = ?) ORDER BY m.id DESC LIMIT 150`).all(tally.currentCompany(), tally.currentCompany()).map((m) => ({
+    WHERE m.direction='out' AND (? = '' OR m.company IS NULL OR m.company = ?) AND ${COMPANY_ONLY}
+      AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone') ORDER BY m.id DESC LIMIT 150`).all(tally.currentCompany(), tally.currentCompany()).map((m) => ({
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
     // vouchers by their type and number ("Sales 4", "Receipt 5"), like Tally shows them
     WHAT: m.doc_type ? (m.doc_type === 'voucher' ? `${m.doc_vtype || LABEL.voucher}${m.doc_ref ? ' ' + m.doc_ref : ''}` : LABEL[m.doc_type] || m.doc_type) : cut(m.body, 40),

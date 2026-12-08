@@ -56,8 +56,18 @@ app.use(express.static(pub, { index: false, setHeaders: (res, file, stat) => res
 
 const server = http.createServer(app);
 const io = new Server(server);
-io.use((socket, next) => (auth.verify(socket.handshake.auth?.token) ? next() : next(new Error('Unauthorized'))));
-io.on('connection', (s) => s.emit('wa-state', wa.getState()));
+io.use((socket, next) => {
+  const u = auth.verify(socket.handshake.auth?.token);
+  if (!u) return next(new Error('Unauthorized'));
+  socket.data.user = { id: u.id, role: u.role, name: u.name };
+  next();
+});
+// each browser receives only the WhatsApp numbers and chats its user may see (rooms: see inbox.js)
+io.on('connection', (s) => {
+  inbox.joinRooms(s);
+  const user = require('./db').prepare('SELECT id, role, name FROM users WHERE id=?').get(s.data.user.id) || s.data.user;
+  for (const st of wa.states(user)) s.emit('wa-state', st);
+});
 inbox.setIO(io);
 
 // A dropped WhatsApp/Tally connection (e.g. a network timeout inside the WhatsApp library) must never stop the

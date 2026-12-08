@@ -8,6 +8,7 @@ const share = require('./share');
 const inbox = require('./inbox');
 const settings = require('./settings');
 const automation = require('./automation');
+const accounts = require('./accounts');
 
 const r = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
@@ -39,9 +40,52 @@ r.post('/auth/change-password', (req, res) => {
 r.get('/me', (req, res) => res.json(db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user.id)));
 
 // ---- WhatsApp session ----
-r.get('/wa/state', (req, res) => res.json(wa.getState()));
-r.post('/wa/pair', auth.requireAdmin, wrap(async (req, res) => res.json({ code: await wa.pair(req.body.phone) })));
-r.post('/wa/logout', auth.requireAdmin, wrap(async (req, res) => { await wa.logout(); setTimeout(() => wa.start(), 1000); res.json({ ok: true }); }));
+// state of one number (default: the main number); the QR code only for those who may link it
+r.get('/wa/state', (req, res) => {
+  const id = accounts.pick(req.query.accountId);
+  const st = wa.getState(id);
+  res.json(accounts.canManage(req.user, id) ? st : { ...st, qr: null });
+});
+const mayManage = (req, res, next) => {
+  const id = Number(req.params.id || req.body.accountId || accounts.defaultId());
+  if (!accounts.exists(id)) return res.status(404).json({ error: 'Number not found' });
+  if (!accounts.canManage(req.user, id)) return res.status(403).json({ error: 'Only an admin (or the owner of this number) can do this' });
+  req.accountId = id; next();
+};
+r.post('/wa/pair', mayManage, wrap(async (req, res) => res.json({ code: await wa.pair(req.body.phone, req.accountId) })));
+r.post('/wa/logout', mayManage, wrap(async (req, res) => {
+  await wa.logout(req.accountId);
+  if (req.accountId === accounts.defaultId()) setTimeout(() => wa.startAccount(req.accountId).catch(() => {}), 1000); // a fresh QR code
+  res.json({ ok: true });
+}));
+
+// ---- WhatsApp numbers (Company or a team member's own) and who can see them ----
+r.get('/wa/accounts', (req, res) => {
+  const vis = new Map(accounts.forUser(req.user).map((a) => [a.id, a]));
+  const st = new Map(wa.states(req.user).map((x) => [x.accountId, x]));
+  const unread = new Map(db.prepare('SELECT account_id, COALESCE(SUM(unread),0) n, COUNT(*) chats FROM conversations GROUP BY account_id').all().map((x) => [x.account_id, x]));
+  const lic = licence.status();
+  res.json({
+    seats: lic.seats, safeMode: lic.safeMode,
+    accounts: accounts.list().filter((a) => vis.has(a.id)).map((a) => ({ ...a, level: vis.get(a.id).level, manage: vis.get(a.id).manage,
+      state: st.get(a.id) || null, paused: wa.pausedReason(a.id), chats: unread.get(a.id)?.chats || 0 })),
+  });
+});
+r.post('/wa/accounts', auth.requireAdmin, wrap(async (req, res) => res.json(accounts.create(req.body))));
+r.patch('/wa/accounts/:id', auth.requireAdmin, wrap(async (req, res) => res.json(accounts.update(req.params.id, req.body))));
+r.post('/wa/accounts/:id/default', auth.requireAdmin, wrap(async (req, res) => { accounts.setDefault(req.params.id); wa.syncSeats(); res.json({ ok: true }); }));
+r.delete('/wa/accounts/:id', auth.requireAdmin, wrap(async (req, res) => {
+  if (accounts.get(req.params.id)?.is_default) throw new Error('This is the main number (used by Tally and automation). Make another number the main one first.');
+  await wa.removeAccount(req.params.id);
+  accounts.remove(req.params.id);
+  wa.syncSeats();
+  res.json({ ok: true });
+}));
+r.post('/wa/accounts/:id/link', mayManage, wrap(async (req, res) => res.json(wa.link(req.accountId))));
+r.get('/wa/accounts/:id/access', auth.requireAdmin, (req, res) => res.json(accounts.access(req.params.id)));
+r.put('/wa/accounts/:id/access', auth.requireAdmin, wrap(async (req, res) => { accounts.setAccess(req.params.id, req.body.users); res.json(accounts.access(req.params.id)); }));
+// safe mode only: simulate an incoming message (tests without a phone)
+r.post('/wa/demo-incoming', auth.requireAdmin, wrap(async (req, res) => { wa.demoIncoming(req.body); res.json({ ok: true }); }));
 
 // ---- Tally ----
 r.get('/tally/status', wrap(async (req, res) => res.json(await tally.ping())));
@@ -116,35 +160,45 @@ r.post('/share/bulk', wrap(async (req, res) => {
 }));
 
 // ---- Inbox ----
+// a chat is only open to those who may see its number (and, for 'assigned' access, the chat itself)
+r.use('/conversations/:id', (req, res, next) => {
+  if (!/^\d+$/.test(req.params.id)) return next();
+  if (!db.prepare('SELECT 1 FROM conversations WHERE id=?').get(req.params.id)) return res.status(404).json({ error: 'Chat not found' });
+  return accounts.canConv(req.user, req.params.id) ? next() : res.status(403).json({ error: 'You do not have access to this chat' });
+});
 r.get('/conversations', (req, res) => {
-  const { filter = 'all', status = 'open', q = '', label = '' } = req.query;
-  const where = ['1=1']; const args = [];
+  const { filter = 'all', status = 'open', q = '', label = '', account = '' } = req.query;
+  const vis = accounts.convWhere(req.user);
+  const where = [vis.sql]; const args = [...vis.args];
+  if (account) { where.push('cv.account_id=?'); args.push(Number(account)); }
   if (status !== 'all') { where.push('cv.status=?'); args.push(status); }
   if (filter === 'mine') { where.push('cv.assigned_to=?'); args.push(req.user.id); }
   if (filter === 'unassigned') where.push('cv.assigned_to IS NULL');
-  if (req.user.role !== 'admin' && filter === 'all') { where.push('(cv.assigned_to IS NULL OR cv.assigned_to=?)'); args.push(req.user.id); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR c.ledger LIKE ?)'); args.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   if (label) { where.push("(',' || cv.labels || ',') LIKE ?"); args.push(`%,${label},%`); }
-  res.json(db.prepare(`SELECT cv.*, c.name, c.phone, c.ledger, c.type, c.opted_out, u.name assignee
-    FROM conversations cv JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=cv.assigned_to
+  res.json(db.prepare(`SELECT cv.*, c.name, c.phone, c.jid, c.ledger, c.type, c.opted_out, u.name assignee, a.name account_name, a.kind account_kind,
+    (c.jid LIKE '%@g.us') is_group
+    FROM conversations cv JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=cv.assigned_to LEFT JOIN wa_accounts a ON a.id=cv.account_id
     WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT 200`).all(...args));
 });
 r.get('/conversations/:id/messages', (req, res) => {
   db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
-  res.json(db.prepare(`SELECT m.*, u.name sender FROM messages m LEFT JOIN users u ON u.id=m.sent_by
-    WHERE conversation_id=? ORDER BY m.id`).all(req.params.id));
+  // newest 500 (big groups and imported history), oldest first
+  res.json(db.prepare(`SELECT * FROM (SELECT m.*, u.name sender FROM messages m LEFT JOIN users u ON u.id=m.sent_by
+    WHERE conversation_id=? ORDER BY m.created_at DESC, m.id DESC LIMIT 500) ORDER BY created_at, id`).all(req.params.id));
 });
 r.post('/conversations/:id/assign', (req, res) => {
   const uid = req.body.userId || null;
   db.prepare('UPDATE conversations SET assigned_to=? WHERE id=?').run(uid, req.params.id);
   if (uid) inbox.notify(uid, 'Chat assigned to you', `${req.user.name} assigned you a conversation`);
-  inbox.emit('conversation', { id: Number(req.params.id) });
+  inbox.emitTo(['admins', ...accountRooms(req.params.id), ...(uid ? [`user:${uid}`] : [])], 'conversation', { id: Number(req.params.id) });
   res.json({ ok: true });
 });
+const accountRooms = (convId) => { const a = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(convId)?.account_id; return a ? [`acc:${a}`, `accA:${a}`] : []; };
 r.post('/conversations/:id/labels', (req, res) => {
   const list = [...new Set((Array.isArray(req.body.labels) ? req.body.labels : []).map((x) => String(x).replace(/,/g, ' ').trim().slice(0, 40)).filter(Boolean))].slice(0, 10);
   db.prepare('UPDATE conversations SET labels=? WHERE id=?').run(list.join(','), req.params.id);
-  inbox.emit('conversation', { id: Number(req.params.id) });
+  inbox.emitConv(Number(req.params.id), 'conversation', { id: Number(req.params.id) });
   res.json({ ok: true, labels: list });
 });
 r.post('/contacts/opt-out', wrap(async (req, res) => { require('./campaigns').setOptOut(req.body.phone, !!req.body.out); res.json({ ok: true }); }));
@@ -186,20 +240,24 @@ r.delete('/campaigns/:id', auth.requireAdmin, wrap(async (req, res) => { campaig
 
 r.post('/conversations/:id/status', (req, res) => {
   db.prepare('UPDATE conversations SET status=? WHERE id=?').run(req.body.status === 'closed' ? 'closed' : 'open', req.params.id);
-  inbox.emit('conversation', { id: Number(req.params.id) });
+  inbox.emitConv(Number(req.params.id), 'conversation', { id: Number(req.params.id) });
   res.json({ ok: true });
 });
 r.post('/messages/send', wrap(async (req, res) => {
-  let jid;
+  let jid; let accountId = accounts.pick(req.body.accountId);
   if (req.body.conversationId) {
-    jid = db.prepare('SELECT c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.body.conversationId)?.jid;
-  }
-  res.json(await wa.send({ jid, phone: req.body.phone, text: req.body.text, userId: req.user.id, contactName: req.body.name }));
+    if (!accounts.canConv(req.user, req.body.conversationId)) throw new Error('You do not have access to this chat');
+    const cv = db.prepare('SELECT c.jid, cv.account_id FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.body.conversationId);
+    jid = cv?.jid; accountId = cv?.account_id || accountId;
+  } else if (!accounts.levelFor(req.user, accountId)) throw new Error('You do not have access to this WhatsApp number');
+  res.json(await wa.send({ accountId, jid, phone: req.body.phone, text: req.body.text, userId: req.user.id, contactName: req.body.name }));
 }));
 // ---- History (everything sent) ----
 r.get('/history', (req, res) => {
   const { q = '', docType = '', status = '', limit = 200 } = req.query;
-  const where = ["m.direction='out'"]; const args = [];
+  const vis = accounts.convWhere(req.user);
+  // sent from the connector (messages typed on the phone itself are in the chats, not in this log)
+  const where = ["m.direction='out'", "(m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone')", vis.sql]; const args = [...vis.args];
   if (docType === 'text') where.push('m.doc_type IS NULL');
   else if (docType) { where.push('m.doc_type=?'); args.push(docType); }
   if (status) { where.push('m.status=?'); args.push(status); }
@@ -210,8 +268,9 @@ r.get('/history', (req, res) => {
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
 });
 r.post('/history/:id/resend', wrap(async (req, res) => {
-  const m = db.prepare('SELECT m.meta, c.phone FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE m.id=?').get(req.params.id);
-  if (!m?.meta) throw new Error('This message cannot be resent');
+  const m = db.prepare('SELECT m.meta, c.phone, cv.id conv FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE m.id=?').get(req.params.id);
+  if (m && !accounts.canConv(req.user, m.conv)) throw new Error('You do not have access to this chat');
+  if (!m?.meta || JSON.parse(m.meta).source === 'phone') throw new Error('This message cannot be resent');
   res.json(await share.share({ ...JSON.parse(m.meta), phone: m.phone }, req.user.id));
 }));
 
@@ -247,20 +306,37 @@ r.post('/conversations/:id/link', (req, res) => {
   if (req.body.ledger && realPhone(c)) share.rememberPhone(req.body.ledger, c.phone);
   res.json({ ok: true });
 });
+/** Number to use for a new chat: the one asked for (if the user may use it), else the main number, else their first number */
+function accountFor(req) {
+  const asked = Number(req.body?.accountId || req.query?.accountId) || 0;
+  const mine = accounts.forUser(req.user);
+  if (asked) { if (!mine.some((a) => a.id === asked)) throw new Error('You do not have access to this WhatsApp number'); return asked; }
+  const d = accounts.defaultId();
+  if (mine.some((a) => a.id === d)) return d;
+  if (!mine.length) throw new Error('You do not have access to any WhatsApp number. Ask an admin.');
+  return mine[0].id;
+}
 r.get('/conversations/by-ledger', wrap(async (req, res) => {
   const name = req.query.ledger;
-  const existing = db.prepare('SELECT cv.id FROM contacts c JOIN conversations cv ON cv.contact_id=c.id WHERE c.ledger=?').get(name);
+  const vis = accounts.convWhere(req.user);
+  const existing = db.prepare(`SELECT cv.id FROM contacts c JOIN conversations cv ON cv.contact_id=c.id WHERE c.ledger=? AND ${vis.sql}
+    ORDER BY cv.account_id=? DESC, cv.last_at DESC`).get(name, ...vis.args, accounts.defaultId());
   if (existing) return res.json({ id: existing.id });
+  const accountId = accountFor(req);
   const l = await tally.getLedger(name);
   const phone = l?.phone || share.savedPhone(name);
   if (!phone) return res.json({ id: null, needsPhone: true, ledger: name });
-  const { conversation } = inbox.upsertContact(inbox.jidFromPhone(phone), { name, ledger: name });
+  const { conversation } = inbox.upsertContact(inbox.jidFromPhone(phone), { name, ledger: name }, accountId);
   res.json({ id: conversation.id });
 }));
 r.post('/conversations/start', wrap(async (req, res) => {
   const jid = inbox.jidFromPhone(req.body.phone);
   if (!jid) throw new Error('Enter a valid number');
-  const { conversation } = inbox.upsertContact(jid, { name: req.body.name || null, ledger: req.body.ledger || null });
+  const accountId = accountFor(req);
+  const { conversation } = inbox.upsertContact(jid, { name: req.body.name || null, ledger: req.body.ledger || null }, accountId);
+  if (!accounts.canConv(req.user, conversation.id)) { // 'assigned' access: a chat they start becomes theirs
+    db.prepare('UPDATE conversations SET assigned_to=? WHERE id=? AND assigned_to IS NULL').run(req.user.id, conversation.id);
+  }
   if (req.body.ledger) share.rememberPhone(req.body.ledger, req.body.phone);
   res.json({ id: conversation.id });
 }));
@@ -395,16 +471,18 @@ r.post('/ledger-extra', wrap(async (req, res) => { share.saveExtra(req.body.ledg
 
 r.get('/stats', (req, res) => {
   const s = (sql) => db.prepare(sql).get().n;
+  const vis = accounts.convWhere(req.user);
+  const v = (sql) => db.prepare(sql.replace('$VIS', vis.sql)).get(...vis.args).n;
   res.json({
     sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
     docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND date(created_at)=date('now')"),
-    openChats: s("SELECT COUNT(*) n FROM conversations WHERE status='open'"),
-    unread: s('SELECT COALESCE(SUM(unread),0) n FROM conversations'),
+    openChats: v("SELECT COUNT(*) n FROM conversations cv WHERE cv.status='open' AND $VIS"),
+    unread: v('SELECT COALESCE(SUM(cv.unread),0) n FROM conversations cv WHERE $VIS'),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
     remindersWeek: s("SELECT COUNT(*) n FROM messages WHERE doc_type='reminder' AND created_at >= date('now','-7 day')"),
     recent: db.prepare(`SELECT m.id, m.doc_type, m.doc_ref, m.doc_vtype, m.status, m.created_at, COALESCE(m.party, c.name, c.phone) party, m.conversation_id
       FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id
-      WHERE m.direction='out' ORDER BY m.id DESC LIMIT 8`).all(),
+      WHERE m.direction='out' AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone') AND ${vis.sql} ORDER BY m.id DESC LIMIT 8`).all(...vis.args),
     onboarding: {
       whatsapp: wa.isConnected(),
       business: !!(settings.raw('business')),
@@ -416,10 +494,15 @@ r.get('/stats', (req, res) => {
 });
 
 // ---- Notifications ----
+// for everyone, for this user, or about a chat on a number this user can see
+const notifWhere = (user) => {
+  const ids = accounts.forUser(user).map((a) => a.id);
+  return `(user_id=? OR (user_id IS NULL AND (account_id IS NULL${ids.length ? ` OR account_id IN (${ids.join(',')})` : ''})))`;
+};
 r.get('/notifications', (req, res) => res.json(db.prepare(
-  'SELECT * FROM notifications WHERE user_id IS NULL OR user_id=? ORDER BY id DESC LIMIT 50').all(req.user.id)));
+  `SELECT * FROM notifications WHERE ${notifWhere(req.user)} ORDER BY id DESC LIMIT 50`).all(req.user.id)));
 r.post('/notifications/read', (req, res) => {
-  db.prepare('UPDATE notifications SET read=1 WHERE user_id IS NULL OR user_id=?').run(req.user.id);
+  db.prepare(`UPDATE notifications SET read=1 WHERE ${notifWhere(req.user)}`).run(req.user.id);
   res.json({ ok: true });
 });
 
@@ -435,6 +518,9 @@ r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
   // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
   const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
     .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
+  // like before several numbers existed: a new member sees the main number's unassigned chats and their own
+  // (change it in Settings > WhatsApp numbers > Who can see)
+  if (role !== 'admin') accounts.setAccess(accounts.defaultId(), [{ userId: x.lastInsertRowid, level: 'assigned' }]);
   res.json({ id: x.lastInsertRowid });
 }));
 r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(req.params.id) === req.user.id && Object.keys(req.body).every((k) => k === 'password')) ? next() : res.status(403).json({ error: 'Admin only' })), wrap(async (req, res) => {
@@ -442,6 +528,7 @@ r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(
   if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
   if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);
   if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, req.params.id);
+  if (role !== undefined || active !== undefined) inbox.syncRooms(); // what their open browsers receive
   if (password) {
     const target = db.prepare('SELECT email FROM users WHERE id=?').get(req.params.id);
     const bad = auth.passwordProblem(password, target?.email); if (bad) throw new Error('Password: ' + bad);

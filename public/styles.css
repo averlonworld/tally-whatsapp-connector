@@ -156,3 +156,6 @@ div.age-box{cursor:default}
 .age-box span{color:var(--mut);font-size:12px}.age-box b{font-size:18px;font-weight:700;letter-spacing:-.01em}
 .age-box.ok b{color:var(--brand-d)}.age-box.warn b{color:#b7791f}.age-box.bad b{color:var(--red)}
 .age-box.on{border-color:var(--brand);box-shadow:0 0 0 2px var(--brand-l)}
+/* several WhatsApp numbers: number tag on chats, author names in group chats */
+.numtag{display:inline-block;font-size:10.5px;padding:0 6px;border-radius:8px;background:var(--hover);color:var(--ink2);margin-right:2px}
+.bub .author{font-size:12px;font-weight:700;margin-bottom:2px}

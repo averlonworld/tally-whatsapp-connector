@@ -1,0 +1,120 @@
+/**
+ * WhatsApp numbers linked to the connector, and who may see their chats.
+ *
+ * kind 'company': a shared business number; kind 'personal': one team member's own WhatsApp (owner_id).
+ * Access per number: admins see every number; the owner of a personal number sees all of its chats; everyone else
+ * needs a wa_access row: level 'all' (every chat of the number, groups included) or 'assigned' (unassigned chats and
+ * chats assigned to them). No row = the number is hidden from them.
+ */
+const db = require('./db');
+
+const LEVELS = ['all', 'assigned'];
+const listeners = [];
+const changed = () => { for (const f of listeners) { try { f(); } catch (e) { console.error('[accounts]', e.message); } } };
+
+const list = () => db.prepare(`SELECT a.*, u.name owner_name FROM wa_accounts a LEFT JOIN users u ON u.id=a.owner_id
+  ORDER BY a.is_default DESC, a.id`).all();
+const get = (id) => db.prepare('SELECT a.*, u.name owner_name FROM wa_accounts a LEFT JOIN users u ON u.id=a.owner_id WHERE a.id=?').get(Number(id));
+const defaultId = () => db.prepare('SELECT id FROM wa_accounts ORDER BY is_default DESC, id LIMIT 1').get()?.id || 1;
+const exists = (id) => !!db.prepare('SELECT 1 FROM wa_accounts WHERE id=?').get(Number(id));
+/** accountId from a request, or the default number */
+const pick = (id) => (id && exists(id) ? Number(id) : defaultId());
+
+function clean({ name, kind, ownerId }, old = {}) {
+  const k = kind === undefined ? old.kind || 'company' : kind === 'personal' ? 'personal' : 'company';
+  const n = String(name ?? old.name ?? '').trim().slice(0, 60);
+  let owner = ownerId === undefined ? old.owner_id || null : ownerId ? Number(ownerId) : null;
+  if (k === 'personal') {
+    if (!owner || !db.prepare('SELECT 1 FROM users WHERE id=?').get(owner)) throw new Error('Choose whose WhatsApp number this is.');
+  } else owner = null;
+  if (!n) throw new Error('Give the number a name, e.g. "Sales WhatsApp" or "Rahul (personal)".');
+  return { name: n, kind: k, owner };
+}
+
+function create(body) {
+  const c = clean(body);
+  const id = db.prepare('INSERT INTO wa_accounts (name, kind, owner_id) VALUES (?,?,?)').run(c.name, c.kind, c.owner).lastInsertRowid;
+  changed();
+  return get(id);
+}
+function update(id, body) {
+  const old = get(id); if (!old) throw new Error('Number not found');
+  const c = clean(body, old);
+  if (old.is_default && c.kind === 'personal') throw new Error('The main number must stay a Company number. Make another number the main one first.');
+  db.prepare('UPDATE wa_accounts SET name=?, kind=?, owner_id=? WHERE id=?').run(c.name, c.kind, c.owner, old.id);
+  changed();
+  return get(id);
+}
+function setDefault(id) {
+  const a = get(id); if (!a) throw new Error('Number not found');
+  if (a.kind === 'personal') throw new Error('Tally and automation send from the main number, so it must be a Company number.');
+  db.transaction(() => { db.prepare('UPDATE wa_accounts SET is_default=0').run(); db.prepare('UPDATE wa_accounts SET is_default=1 WHERE id=?').run(Number(id)); })();
+  changed();
+}
+function setPhone(id, phone) { db.prepare('UPDATE wa_accounts SET phone=? WHERE id=?').run(phone || null, Number(id)); }
+/** Removes the number and the chats the connector kept for it (they stay on the phone) */
+function remove(id) {
+  const a = get(id); if (!a) return;
+  if (a.is_default) throw new Error('This is the main number (used by Tally and automation). Make another number the main one first.');
+  db.transaction(() => {
+    db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE account_id=?)').run(a.id);
+    db.prepare('DELETE FROM conversations WHERE account_id=?').run(a.id);
+    db.prepare('DELETE FROM wa_access WHERE account_id=?').run(a.id);
+    db.prepare('DELETE FROM notifications WHERE account_id=?').run(a.id);
+    db.prepare('DELETE FROM wa_accounts WHERE id=?').run(a.id);
+  })();
+  changed();
+}
+
+/** Team members and their access to one number */
+function access(id) {
+  const a = get(id);
+  return db.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, x.level FROM users u
+    LEFT JOIN wa_access x ON x.user_id=u.id AND x.account_id=? ORDER BY u.role='admin' DESC, u.name`).all(Number(id))
+    .map((u) => ({ ...u, level: u.role === 'admin' || (a && a.owner_id === u.id) ? 'all' : u.level || 'none', fixed: u.role === 'admin' ? 'admin' : a && a.owner_id === u.id ? 'owner' : '' }));
+}
+/** rows: [{ userId, level: 'all' | 'assigned' | 'none' }] */
+function setAccess(id, rows) {
+  if (!exists(id)) throw new Error('Number not found');
+  const del = db.prepare('DELETE FROM wa_access WHERE account_id=? AND user_id=?');
+  const put = db.prepare('INSERT INTO wa_access (account_id, user_id, level) VALUES (?,?,?) ON CONFLICT(account_id, user_id) DO UPDATE SET level=excluded.level');
+  db.transaction(() => {
+    for (const r of rows || []) {
+      const uid = Number(r.userId); if (!uid) continue;
+      if (LEVELS.includes(r.level)) put.run(Number(id), uid, r.level); else del.run(Number(id), uid);
+    }
+  })();
+  changed();
+}
+
+/** Numbers a user can see: [{ id, level }] */
+function forUser(user) {
+  if (!user) return [];
+  if (user.role === 'admin') return db.prepare('SELECT id FROM wa_accounts').all().map((a) => ({ id: a.id, level: 'all', manage: true }));
+  const own = db.prepare('SELECT id FROM wa_accounts WHERE owner_id=?').all(user.id).map((a) => ({ id: a.id, level: 'all', manage: true }));
+  const ids = new Set(own.map((a) => a.id));
+  const granted = db.prepare('SELECT account_id id, level FROM wa_access WHERE user_id=? AND account_id IN (SELECT id FROM wa_accounts)').all(user.id)
+    .filter((a) => !ids.has(a.id)).map((a) => ({ ...a, manage: false }));
+  return [...own, ...granted];
+}
+const levelFor = (user, accountId) => forUser(user).find((a) => a.id === Number(accountId))?.level || null;
+/** May link / unlink the number: admins, and the owner of an individual number */
+const canManage = (user, accountId) => !!forUser(user).find((a) => a.id === Number(accountId) && a.manage);
+
+/** SQL condition on conversations (alias cv) limiting them to what the user may see */
+function convWhere(user, alias = 'cv') {
+  if (user?.role === 'admin') return { sql: '1=1', args: [] };
+  const acc = forUser(user);
+  const all = acc.filter((a) => a.level === 'all').map((a) => a.id);
+  const mine = acc.filter((a) => a.level === 'assigned').map((a) => a.id);
+  const parts = []; const args = [];
+  if (all.length) parts.push(`${alias}.account_id IN (${all.join(',')})`);
+  if (mine.length) { parts.push(`(${alias}.account_id IN (${mine.join(',')}) AND (${alias}.assigned_to IS NULL OR ${alias}.assigned_to=?))`); args.push(user.id); }
+  return { sql: parts.length ? `(${parts.join(' OR ')})` : '0', args };
+}
+function canConv(user, convId) {
+  const w = convWhere(user);
+  return !!db.prepare(`SELECT 1 FROM conversations cv WHERE cv.id=? AND ${w.sql}`).get(Number(convId), ...w.args);
+}
+
+module.exports = { list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS };

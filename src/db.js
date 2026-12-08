@@ -113,6 +113,53 @@ if (!tcols.includes('replies')) db.exec("ALTER TABLE tickets ADD COLUMN replies 
 if (!tcols.includes('updated_at')) db.exec('ALTER TABLE tickets ADD COLUMN updated_at TEXT');
 if (!tcols.includes('ref')) db.exec('ALTER TABLE tickets ADD COLUMN ref TEXT');
 
+/* Several WhatsApp numbers: a Company number or one person's own number. Number 1 is the original one and keeps its
+   linked session (data/wa-auth). wa_access: which team members see a number's chats: 'all' = every chat of that
+   number, 'assigned' = unassigned chats and chats assigned to them. Admins see every number; the owner of an
+   individual number sees all of its chats. */
+db.exec(`
+CREATE TABLE IF NOT EXISTS wa_accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL DEFAULT 'company',
+  owner_id INTEGER REFERENCES users(id), phone TEXT, is_default INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS wa_access (
+  account_id INTEGER NOT NULL, user_id INTEGER NOT NULL, level TEXT NOT NULL DEFAULT 'assigned',
+  PRIMARY KEY (account_id, user_id)
+);
+`);
+if (!db.prepare('SELECT 1 FROM wa_accounts LIMIT 1').get()) {
+  db.prepare("INSERT INTO wa_accounts (id, name, kind, is_default) VALUES (1, 'Company WhatsApp', 'company', 1)").run();
+  // team members keep what they had: unassigned chats and chats assigned to them
+  db.prepare("INSERT OR IGNORE INTO wa_access (account_id, user_id, level) SELECT 1, id, 'assigned' FROM users WHERE role!='admin'").run();
+}
+// one chat per contact per number (was one per contact): rebuild the table keeping the ids
+if (!db.prepare('PRAGMA table_info(conversations)').all().some((c) => c.name === 'account_id')) {
+  db.pragma('foreign_keys = OFF'); // messages point at conversations: the standard SQLite table rebuild
+  db.transaction(() => {
+    db.exec(`CREATE TABLE conversations_new (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      account_id INTEGER NOT NULL DEFAULT 1,
+      contact_id INTEGER NOT NULL REFERENCES contacts(id),
+      assigned_to INTEGER REFERENCES users(id),
+      status TEXT NOT NULL DEFAULT 'open', unread INTEGER NOT NULL DEFAULT 0,
+      last_message TEXT, last_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      labels TEXT NOT NULL DEFAULT '',
+      UNIQUE (account_id, contact_id)
+    )`);
+    db.exec(`INSERT INTO conversations_new (id, account_id, contact_id, assigned_to, status, unread, last_message, last_at, labels)
+      SELECT id, 1, contact_id, assigned_to, status, unread, last_message, last_at, labels FROM conversations`);
+    db.exec('DROP TABLE conversations');
+    db.exec('ALTER TABLE conversations_new RENAME TO conversations');
+  })();
+  db.pragma('foreign_keys = ON');
+}
+db.exec('CREATE INDEX IF NOT EXISTS idx_conv_account ON conversations(account_id, last_at)');
+db.exec('CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conversation_id, id)');
+// group chats: who wrote each message
+if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'author')) db.exec('ALTER TABLE messages ADD COLUMN author TEXT');
+if (!db.prepare('PRAGMA table_info(notifications)').all().some((c) => c.name === 'account_id')) db.exec('ALTER TABLE notifications ADD COLUMN account_id INTEGER');
+
 if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   db.prepare('INSERT INTO users (name,email,password,role) VALUES (?,?,?,?)')
     .run('Administrator', config.adminEmail, bcrypt.hashSync(config.adminPassword, 10), 'admin');

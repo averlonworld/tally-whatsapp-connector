@@ -34,6 +34,8 @@ CREATE INDEX IF NOT EXISTS idx_cr_campaign ON campaign_recipients(campaign_id, s
 `);
 const ccols = db.prepare('PRAGMA table_info(contacts)').all().map((c) => c.name);
 if (!ccols.includes('opted_out')) db.exec('ALTER TABLE contacts ADD COLUMN opted_out INTEGER NOT NULL DEFAULT 0');
+// WhatsApp number the campaign is sent from (empty = the main number)
+if (!db.prepare('PRAGMA table_info(campaigns)').all().some((c) => c.name === 'account_id')) db.exec('ALTER TABLE campaigns ADD COLUMN account_id INTEGER');
 
 const MEDIA_DIR = path.join(__dirname, '..', 'data', 'campaign-media');
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -118,7 +120,7 @@ function saveMedia(media) {
   return { file, mime, name: String(media.name || file).slice(0, 120) };
 }
 
-async function create({ name, body, audience, media, addStop, userId }) {
+async function create({ name, body, audience, media, addStop, userId, accountId }) {
   name = String(name || '').trim().slice(0, 100); body = String(body || '').trim().slice(0, 4000);
   if (!name) throw new Error('Give the campaign a name.');
   if (!body) throw new Error('Write the message.');
@@ -127,8 +129,9 @@ async function create({ name, body, audience, media, addStop, userId }) {
   if (!list.length) throw new Error(`No one to send to${skipped.length ? `: ${skipped.length} skipped (no mobile number or opted out)` : ''}. Choose groups, parties or numbers.`);
   const m = saveMedia(media);
   const co = tally.currentCompany() || '';
-  const id = db.prepare('INSERT INTO campaigns (name, body, audience, media, company, created_by) VALUES (?,?,?,?,?,?)')
-    .run(name, body, JSON.stringify(audience || {}), m ? JSON.stringify(m) : null, co, userId || null).lastInsertRowid;
+  const acc = require('./accounts');
+  const id = db.prepare('INSERT INTO campaigns (name, body, audience, media, company, created_by, account_id) VALUES (?,?,?,?,?,?,?)')
+    .run(name, body, JSON.stringify(audience || {}), m ? JSON.stringify(m) : null, co, userId || null, accountId && acc.exists(accountId) ? Number(accountId) : null).lastInsertRowid;
   const ins = db.prepare('INSERT INTO campaign_recipients (campaign_id, party, phone, vars, status, error) VALUES (?,?,?,?,?,?)');
   db.transaction(() => {
     for (const x of list) ins.run(id, x.party, x.phone, JSON.stringify(x.vars), 'queued', null);
@@ -145,7 +148,8 @@ function counts(id) {
   return c;
 }
 function get(id) {
-  const c = db.prepare('SELECT c.*, u.name created_by_name FROM campaigns c LEFT JOIN users u ON u.id=c.created_by WHERE c.id=?').get(id);
+  const c = db.prepare(`SELECT c.*, u.name created_by_name, a.name account_name FROM campaigns c LEFT JOIN users u ON u.id=c.created_by
+    LEFT JOIN wa_accounts a ON a.id=c.account_id WHERE c.id=?`).get(id);
   if (!c) return null;
   return { ...c, audience: JSON.parse(c.audience || '{}'), media: c.media ? JSON.parse(c.media) : null, counts: counts(id) };
 }
@@ -196,14 +200,15 @@ async function run() {
         inbox.notify(c.created_by, `Campaign "${c.name}" finished`, `${n.sent + n.delivered + n.read} sent, ${n.failed} failed, ${n.skipped} skipped.`);
         continue;
       }
-      if (!wa.isConnected()) { later(60000); return; } // try again in a minute
+      const accountId = c.account_id && require('./accounts').exists(c.account_id) ? c.account_id : undefined; // removed number: main number
+      if (!wa.isConnected(accountId)) { later(60000); return; } // try again in a minute
       db.prepare("UPDATE campaign_recipients SET status='sending', updated_at=CURRENT_TIMESTAMP WHERE id=?").run(r.id);
       try {
         const msg = await tally.withCompany(c.company, () => {
           const v = { ...JSON.parse(r.vars || '{}'), phone: '+' + r.phone, business: companies.business(c.company).name || '' };
           const text = fill(c.body, v);
           const media = c.media ? JSON.parse(c.media) : null;
-          const opts = { phone: r.phone, text, contactName: r.party || undefined, ledger: r.party || undefined, party: r.party || undefined, docType: 'campaign', docRef: `campaign-${c.id}`, meta: { campaign: c.id } };
+          const opts = { accountId, phone: r.phone, text, contactName: r.party || undefined, ledger: r.party || undefined, party: r.party || undefined, docType: 'campaign', docRef: `campaign-${c.id}`, meta: { campaign: c.id } };
           if (media) {
             const buffer = fs.readFileSync(path.join(MEDIA_DIR, media.file));
             if (media.mime === 'application/pdf') opts.document = { buffer, fileName: media.name, docType: 'campaign', docRef: `campaign-${c.id}` };

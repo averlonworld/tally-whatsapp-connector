@@ -69,15 +69,16 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
   - *Outstanding & Reminders:* total, overdue and 30+ days receivables; ageing per party; when each party was last reminded; add missing numbers; send reminders in bulk.
   - *Ledger Statements:* customers or suppliers, any date range, sent in bulk.
   - *Financial Reports:* Balance Sheet and P&L, for your CA, partners or bank.
-- **Campaigns** (WhatsApp Business style broadcasts on your linked number): pick the audience by Tally group, chosen parties, balance (e.g. debtors above ₹10,000) or pasted numbers; write the message with variables ({party}, {balance}, {due}, {group}) from a **saved template**, optionally with an image or PDF; see the estimate, launch, pause or cancel; **report** per recipient (sent / delivered / read / failed, CSV download). Messages go out within the sending limits. Customers who reply **STOP** are opted out and skipped (START re-subscribes).
-- **Inbox:** shared team inbox with assign/close, quick replies and **saved templates**, **labels** (New order, Payment follow-up, Complaint… editable in Settings → Labels, filter the inbox by label), opted-out marker, and "send from Tally" right inside the chat. A **customer panel** shows the party's Tally balance, pending bills and recent vouchers, with one-click Statement / Remind / Send-voucher buttons. Chats are matched to ledgers automatically by phone number.
+- **Several WhatsApp numbers** (Settings → WhatsApp numbers): link a **Company number** shared by the team, or a team member's **own WhatsApp**. Every chat on a linked number comes into the Inbox, **groups included** (each message shows who wrote it), along with messages typed on the phone itself and the recent chats WhatsApp shares when the number is linked. The admin chooses per number and per team member: **All chats**, **Unassigned + own chats**, or no access. Admins see every number; the owner of an individual number always sees its chats and can link it from their own sign-in. Live updates only reach people allowed to see the chat. Tally, automation and reminders send from the **Main** number (always a Company number); a new chat or a campaign can pick any number. Tally's own WhatsApp screens show Company numbers only, never someone's personal chats. Each number needs its own plan; numbers beyond the plans bought stay paused.
+- **Campaigns** (WhatsApp Business style broadcasts on your linked number, or a number you pick): pick the audience by Tally group, chosen parties, balance (e.g. debtors above ₹10,000) or pasted numbers; write the message with variables ({party}, {balance}, {due}, {group}) from a **saved template**, optionally with an image or PDF; see the estimate, launch, pause or cancel; **report** per recipient (sent / delivered / read / failed, CSV download). Messages go out within the sending limits. Customers who reply **STOP** are opted out and skipped (START re-subscribes).
+- **Inbox:** shared team inbox (filter by WhatsApp number) with assign/close, quick replies and **saved templates**, **labels** (New order, Payment follow-up, Complaint… editable in Settings → Labels, filter the inbox by label), opted-out marker, and "send from Tally" right inside the chat. A **customer panel** shows the party's Tally balance, pending bills and recent vouchers, with one-click Statement / Remind / Send-voucher buttons. Chats are matched to ledgers automatically by phone number.
 - **Sent History:** every message with live delivery status, filters, and **Resend** (the document is regenerated with the latest Tally data).
 - **Automation**
   - **Auto-send new invoices:** checks Tally every N minutes and sends newly saved vouchers of the types you choose.
   - **Thank-you on payment:** when a Receipt is entered, the party gets a confirmation.
   - **Automatic payment reminders:** a daily run at your chosen time, every N days, above a minimum amount, with an optional statement PDF.
 - **Subscription** (when Licentic is set up): plan, validity, plans with checkout links, sign-in, Check again. **Support:** tickets and their history.
-- **Team:** admin and agent roles, workload per user, enable/disable users, change passwords.
+- **Team:** admin and agent roles, workload per user, enable/disable users, change passwords. Which WhatsApp numbers each agent sees is set under Settings → WhatsApp numbers → Who can see.
 - **Settings:** business profile with logo, address, GSTIN, UPI ID and bank details (printed on PDFs); **editable message templates** with variables and a live preview; quick replies; Tally connection with a test button.
 - Dark mode, phone layout, and the add-on downloads ready-configured.
 
@@ -140,7 +141,9 @@ src/
   tdl.js          Bridge for the Tally add-on: XML endpoints called from inside Tally (localhost only).
                   Never calls Tally while Tally is waiting; sends are queued and processed right after.
   api.js          REST API for the dashboard
-  whatsapp.js     Linked-device WhatsApp session (Baileys): QR, send, receive, delivery receipts, demo mode
+  whatsapp.js     Linked-device WhatsApp sessions (Baileys), one per number: QR / pairing code, send, receive (groups too),
+                  history import, delivery receipts, per-number sending limits, one plan per number, demo mode
+  accounts.js     WhatsApp numbers (Company / a team member's own) and who may see each one
   tally.js        Tally XML client: vouchers, ledgers, bills, outstanding, statements, BS, P&L
   share.js        Builds a document (PDF + payment + template) and sends it
   automation.js   Auto-send, receipt thanks, scheduled reminders
@@ -160,7 +163,8 @@ start-windows.bat One-click start for Windows
 - `GET /api/tally/status|vouchers|outstanding|parties|voucher`
 - `GET /api/documents/draft|preview` · `POST /api/share` · `POST /api/share/bulk`
   - `docType`: `voucher` | `ledger` | `reminder` | `balance-sheet` | `profit-loss`
-- `GET /api/conversations` · `GET /api/conversations/:id/messages|profile` · `POST /api/conversations/:id/assign|status|link` · `POST /api/messages/send`
+- `GET /api/conversations` (`account=<number id>`) · `GET /api/conversations/:id/messages|profile` · `POST /api/conversations/:id/assign|status|link` · `POST /api/messages/send` (`conversationId`, or `phone` + `accountId`)
+- `GET/POST /api/wa/accounts` · `PATCH/DELETE /api/wa/accounts/:id` · `POST /api/wa/accounts/:id/link|default` · `GET/PUT /api/wa/accounts/:id/access` · `POST /api/wa/pair|logout` (`accountId`)
 - `GET /api/history` · `POST /api/history/:id/resend`
 - `GET /api/settings` · `PUT /api/settings/:key` (business, tally, templates, quickReplies, automation)
 - `GET /api/automation/status` · `POST /api/automation/poll|reminders`
@@ -171,7 +175,7 @@ start-windows.bat One-click start for Windows
 ## Notes
 - This uses WhatsApp's multi-device (linked device) protocol with your normal WhatsApp or WhatsApp Business number. It is meant for genuine communication with your own customers. Bulk sends are paced automatically; avoid unsolicited mass messaging, which can get a number banned.
 - **Subscription:** the connector never stores a Licentic organization API key. It signs in as the customer and only reads that customer's own licences. The plan is checked every 6 hours; without internet it keeps working for up to 3 days after the last successful check.
-- Everything is stored locally in `data/` (database + WhatsApp session). Back it up and keep it private.
+- Everything is stored locally in `data/` (database + WhatsApp sessions: `wa-auth` for the first number, `wa-auth-<id>` for the others). Back it up and keep it private.
 
 ## License
 MIT

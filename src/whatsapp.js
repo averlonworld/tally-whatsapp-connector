@@ -1,5 +1,12 @@
 /**
- * WhatsApp session using the user's own WhatsApp account (linked device via QR scan).
+ * WhatsApp sessions using the customer's own WhatsApp accounts (linked devices via QR scan or pairing code).
+ *
+ * Several numbers can be linked (see accounts.js): a Company number or a team member's own number. Each has its own
+ * session (number 1 keeps the original folder data/wa-auth, others use data/wa-auth-<id>), its own sending queue and
+ * its own sending limits. Everything that does not name a number (Tally, automation, campaigns) uses the main number.
+ *
+ * Chats include groups (one chat per group, messages show who wrote them) and messages sent from the phone itself.
+ * Right after linking, WhatsApp shares recent chats; they are imported so the inbox starts with the existing chats.
  */
 const path = require('path');
 const fs = require('fs');
@@ -7,25 +14,40 @@ const QRCode = require('qrcode');
 const pino = require('pino');
 const config = require('./config');
 const inbox = require('./inbox');
+const db = require('./db');
+const accounts = require('./accounts');
 
 let baileys;
-let sock = null;
-let state = { status: 'disconnected', qr: null, me: null };
-const authDir = path.join(config.dataDir, 'wa-auth');
 const STATUS = { 0: 'failed', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' };
+const DEMO = String(process.env.WA_MOCK).toLowerCase() === 'true';
+const HISTORY_PER_CHAT = 40; const HISTORY_MAX = 4000; // messages imported when a number is linked
 
-function setState(patch) {
-  state = { ...state, ...patch };
-  inbox.emit('wa-state', state);
+/* ---------------------------------------------------------------- sessions */
+const sessions = new Map(); // accountId -> session
+function session(id) {
+  id = accounts.pick(id);
+  if (!sessions.has(id)) {
+    sessions.set(id, { id, sock: null, state: { status: 'disconnected', qr: null, me: null }, suspended: false, gen: 0,
+      chain: Promise.resolve(), lastSentAt: 0, groups: new Map(), authDir: path.join(config.dataDir, id === 1 ? 'wa-auth' : `wa-auth-${id}`) });
+  }
+  return sessions.get(id);
+}
+const publicState = (s, withQr) => ({ ...s.state, qr: withQr ? s.state.qr : null, accountId: s.id, isDefault: s.id === accounts.defaultId() });
+function setState(s, patch) {
+  s.state = { ...s.state, ...patch };
+  // the QR code links a phone to this number: only those who may link it receive it
+  inbox.emitTo([`mgr:${s.id}`], 'wa-state', publicState(s, true));
+  inbox.emitTo([`acc:${s.id}`, `accA:${s.id}`], 'wa-state', publicState(s, false), `mgr:${s.id}`);
 }
 
-const DEMO = String(process.env.WA_MOCK).toLowerCase() === 'true';
-function demoSock() {
+function demoSock(s) {
   // Simulated WhatsApp for demos/tests: messages "send" instantly and get delivered/read receipts
+  const num = `91900000${String(s.id).padStart(4, '0')}`;
   return {
-    user: { id: '919000000000:1@s.whatsapp.net', name: 'Demo Business' },
+    user: { id: `${num}:1@s.whatsapp.net`, name: accounts.get(s.id)?.name || 'Demo Business' },
     onWhatsApp: async () => [{ exists: true }],
     logout: async () => {},
+    groupMetadata: async (jid) => ({ id: jid, subject: `Demo group ${jid.split('@')[0].slice(-4)}` }),
     sendMessage: async () => {
       const id = 'DEMO' + Date.now() + Math.random().toString(36).slice(2, 7);
       setTimeout(() => inbox.updateStatusByWaId(id, 'delivered'), 1500);
@@ -35,155 +57,329 @@ function demoSock() {
   };
 }
 
-let suspended = false; // subscription ended: WhatsApp paused (session kept, no new QR needed later)
-function suspend(reason) {
-  if (suspended) return;
-  suspended = true;
-  try { if (sock && !DEMO) sock.end?.(undefined); } catch { /* ignore */ }
-  setState({ status: 'expired', qr: null, error: reason || 'Subscription ended' });
+/* ---- Subscription: one plan per WhatsApp number. Numbers beyond the plans bought stay paused. */
+function seatInfo() {
+  const lic = require('./licence').status();
+  const ids = accounts.list().map((a) => a.id); // main number first
+  const seats = lic.safeMode ? ids.length : lic.active ? Math.max(1, Number(lic.seats) || 1) : 0;
+  return { lic, ids, seats };
 }
-function resume() {
-  if (!suspended) return;
-  suspended = false;
-  setState({ status: 'connecting', error: null });
-  start().catch((e) => console.error('WhatsApp start failed:', e.message));
+function pausedReason(id) {
+  const { lic, ids, seats } = seatInfo();
+  if (!lic.active) return lic.message || 'Subscription ended';
+  const rank = ids.indexOf(Number(id));
+  if (rank >= seats) return `Each WhatsApp number needs its own plan: ${seats} plan${seats === 1 ? '' : 's'} for ${ids.length} numbers. Buy another plan for this number (Subscription page), then press "Check again".`;
+  return null;
+}
+function pause(s, reason) {
+  if (s.suspended) { if (s.state.error !== reason) setState(s, { error: reason }); return; }
+  s.suspended = true; s.gen++;
+  try { if (s.sock && !DEMO) s.sock.end?.(undefined); } catch { /* ignore */ }
+  setState(s, { status: 'expired', qr: null, error: reason });
+}
+// linked = a phone scanned the code (creds.json exists from the first QR code on, but has the account "me" only after linking)
+const linked = (s) => { if (DEMO) return true; try { return !!JSON.parse(fs.readFileSync(path.join(s.authDir, 'creds.json'), 'utf8')).me; } catch { return false; } };
+function unpause(s) {
+  if (!s.suspended) return;
+  s.suspended = false;
+  // a number nobody has linked yet waits for "Link this number" (no QR codes running in the background)
+  if (s.id !== accounts.defaultId() && !linked(s)) { setState(s, { status: 'disconnected', qr: null, error: null }); return; }
+  setState(s, { status: 'connecting', error: null });
+  startAccount(s.id).catch((e) => console.error('WhatsApp start failed:', e.message));
+}
+/** Pause / resume each number according to the subscription */
+function syncSeats() {
+  for (const a of accounts.list()) {
+    const s = session(a.id); const why = pausedReason(a.id);
+    if (why) pause(s, why); else unpause(s);
+  }
+}
+const suspend = (reason) => { for (const a of accounts.list()) pause(session(a.id), reason || 'Subscription ended'); };
+const resume = () => syncSeats();
+
+/* ---------------------------------------------------------------- connect */
+async function start() {
+  for (const a of accounts.list()) {
+    const s = session(a.id);
+    const why = pausedReason(a.id);
+    if (why) { pause(s, why); continue; }
+    // numbers other than the main one start only once linked (no QR codes for numbers nobody is linking)
+    if (a.id !== accounts.defaultId() && !linked(s)) continue;
+    startAccount(a.id).catch((e) => console.error(`WhatsApp ${a.name} start failed:`, e.message));
+  }
 }
 
-async function start() {
-  if (suspended) return;
+async function startAccount(id) {
+  const s = session(id);
+  if (s.suspended) return;
+  const gen = ++s.gen; // a newer start / stop makes this socket's events stale
   if (DEMO) {
-    sock = demoSock();
-    setState({ status: 'connected', qr: null, error: null, me: { id: sock.user.id, name: sock.user.name } });
+    s.sock = demoSock(s);
+    setState(s, { status: 'connected', qr: null, error: null, me: { id: s.sock.user.id, name: s.sock.user.name } });
+    accounts.setPhone(s.id, s.sock.user.id.split(':')[0]);
     return;
   }
   baileys = baileys || require('@whiskeysockets/baileys');
   const makeWASocket = baileys.default || baileys.makeWASocket;
   const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
-  const { state: auth, saveCreds } = await useMultiFileAuthState(authDir);
+  const { state: auth, saveCreds } = await useMultiFileAuthState(s.authDir);
   let version;
   try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* use bundled */ }
-  setState({ status: 'connecting', qr: null });
-  sock = makeWASocket({
+  if (gen !== s.gen) return;
+  setState(s, { status: 'connecting', qr: null });
+  const sock = makeWASocket({
     auth, version, printQRInTerminal: false,
     logger: pino({ level: 'silent' }),
     browser: Browsers ? Browsers.windows('Tally Connector') : ['Tally Connector', 'Chrome', '1.0'],
     markOnlineOnConnect: false,
   });
+  s.sock = sock;
+  const live = () => gen === s.gen;
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
-    if (qr) setState({ status: 'qr', qr: await QRCode.toDataURL(qr) });
+    if (!live()) return;
+    if (qr) setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr) });
     if (connection === 'open') {
-      setState({ status: 'connected', qr: null, error: null, me: { id: sock.user?.id, name: sock.user?.name } });
-      console.log('WhatsApp connected as', sock.user?.id);
-      setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
+      setState(s, { status: 'connected', qr: null, error: null, me: { id: sock.user?.id, name: sock.user?.name } });
+      accounts.setPhone(s.id, String(sock.user?.id || '').split(/[:@]/)[0]);
+      console.log(`WhatsApp (${accounts.get(s.id)?.name || s.id}) connected as`, sock.user?.id);
+      if (s.id === accounts.defaultId()) setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
     }
     if (connection === 'close') {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
-      if (suspended) return; // paused on purpose (subscription): stay off until resumed
-      setState({ status: 'disconnected', qr: null, me: null, error: lastDisconnect?.error?.message || null });
-      if (loggedOut) { fs.rmSync(authDir, { recursive: true, force: true }); }
-      setTimeout(() => start().catch(console.error), loggedOut ? 1000 : 3000);
+      if (s.suspended) return; // paused on purpose (subscription): stay off until resumed
+      setState(s, { status: 'disconnected', qr: null, me: null, error: lastDisconnect?.error?.message || null });
+      if (loggedOut) fs.rmSync(s.authDir, { recursive: true, force: true });
+      if (!accounts.exists(s.id)) return; // number removed
+      // an extra number whose QR code was not scanned in time: stop until someone presses "Link this number" again
+      // (after a successful scan WhatsApp also closes once, to restart: by then the session has its account, creds.me)
+      if (s.id !== accounts.defaultId() && !auth.creds?.me) { s.sock = null; setState(s, { status: 'disconnected', qr: null, error: null }); return; }
+      setTimeout(() => { if (live()) startAccount(s.id).catch(console.error); }, loggedOut ? 1000 : 3000);
     }
   });
 
   sock.ev.on('messages.upsert', ({ messages, type }) => {
-    if (type !== 'notify') return;
+    if (!live() || (type !== 'notify' && type !== 'append')) return;
     for (const m of messages) {
-      const jid = m.key.remoteJid;
-      if (!jid || m.key.fromMe || jid.endsWith('@g.us') || jid === 'status@broadcast') continue;
-      const msg = m.message || {};
-      const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption
-        || msg.documentMessage?.caption || msg.videoMessage?.caption || '';
-      let kind = 'text', fileName = null;
-      if (msg.documentMessage) { kind = 'document'; fileName = msg.documentMessage.fileName; }
-      else if (msg.imageMessage) kind = 'image';
-      else if (msg.audioMessage) kind = 'audio';
-      else if (msg.videoMessage) kind = 'video';
-      if (!text && kind === 'text') continue;
-      const { conversation } = inbox.upsertContact(jid, { name: m.pushName });
-      inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'in', kind, body: text || `[${kind}]`, fileName });
-      try { require('./campaigns').handleIncoming(jid, text); } catch (e) { console.error('[opt-out]', e.message); } // STOP / START
-      inbox.notify(conversation.assigned_to, `New message from ${m.pushName || jid.split('@')[0]}`, text || `[${kind}]`);
+      try { handleMessage(s, m, { live: type === 'notify' }); } catch (e) { console.error('[whatsapp] message', e.message); }
     }
   });
 
   sock.ev.on('messages.update', (updates) => {
+    if (!live()) return;
     for (const { key, update } of updates) {
       if (key.fromMe && update.status !== undefined) inbox.updateStatusByWaId(key.id, STATUS[update.status] || 'sent');
     }
   });
+
+  // recent chats WhatsApp shares right after linking
+  sock.ev.on('messaging-history.set', ({ chats = [], messages = [] }) => {
+    if (!live()) return;
+    try { importHistory(s, chats, messages); } catch (e) { console.error('[whatsapp] history', e.message); }
+  });
+  sock.ev.on('groups.update', (list) => {
+    for (const g of list || []) if (g.id && g.subject) renameGroup(s, g.id, g.subject);
+  });
 }
 
+/* ---------------------------------------------------------------- incoming */
+function parse(m) {
+  const msg = m.message?.ephemeralMessage?.message || m.message?.viewOnceMessage?.message || m.message || {};
+  const text = msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption
+    || msg.documentMessage?.caption || msg.videoMessage?.caption || msg.documentWithCaptionMessage?.message?.documentMessage?.caption || '';
+  let kind = 'text', fileName = null;
+  const doc = msg.documentMessage || msg.documentWithCaptionMessage?.message?.documentMessage;
+  if (doc) { kind = 'document'; fileName = doc.fileName; }
+  else if (msg.imageMessage) kind = 'image';
+  else if (msg.audioMessage) kind = 'audio';
+  else if (msg.videoMessage) kind = 'video';
+  else if (msg.stickerMessage) kind = 'sticker';
+  else if (msg.contactMessage) kind = 'contact';
+  else if (msg.locationMessage) kind = 'location';
+  return { text, kind, fileName };
+}
+const tsOf = (m) => Number(m.messageTimestamp?.low ?? m.messageTimestamp ?? 0) || 0;
+const sqlTime = (sec) => new Date(sec * 1000).toISOString().replace('T', ' ').slice(0, 19);
+const known = (s, waId) => !!db.prepare('SELECT 1 FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.wa_id=? AND cv.account_id=?').get(waId, s.id);
+
+async function groupName(s, jid) {
+  if (s.groups.has(jid)) return s.groups.get(jid);
+  let name = null;
+  try { name = (await s.sock?.groupMetadata?.(jid))?.subject || null; } catch { /* not a member any more */ }
+  s.groups.set(jid, name);
+  return name;
+}
+function renameGroup(s, jid, subject) {
+  s.groups.set(jid, subject);
+  db.prepare('UPDATE contacts SET name=? WHERE jid=?').run(subject, jid);
+}
+
+function handleMessage(s, m, { live }) {
+  const jid = m.key?.remoteJid;
+  if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
+  const { text, kind, fileName } = parse(m);
+  if (!text && kind === 'text') return; // reactions, receipts, protocol messages
+  const group = inbox.isGroup(jid);
+  const body = text || `[${kind}]`;
+
+  if (m.key.fromMe) {
+    // sent from the phone (or by the connector itself: those are already recorded, the id is saved a moment later)
+    const ts = tsOf(m);
+    if (ts && Date.now() / 1000 - ts > 600) return; // old message replayed on reconnect
+    setTimeout(() => {
+      if (known(s, m.key.id)) return;
+      const { conversation } = inbox.upsertContact(jid, {}, s.id);
+      inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'out', kind, body, fileName, status: 'sent', meta: { source: 'phone' } });
+      if (group) groupName(s, jid).then((n) => n && renameGroup(s, jid, n));
+    }, 4000);
+    return;
+  }
+  if (!live || known(s, m.key.id)) return;
+  const author = group ? (m.pushName || String(m.key.participant || '').split('@')[0] || null) : null;
+  const finish = (gname) => {
+    const { conversation } = inbox.upsertContact(jid, { name: group ? gname : m.pushName }, s.id);
+    inbox.addMessage({ conversationId: conversation.id, waId: m.key.id, direction: 'in', kind, body, fileName, author });
+    if (!group) { try { require('./campaigns').handleIncoming(jid, text); } catch (e) { console.error('[opt-out]', e.message); } } // STOP / START
+    const who = group ? `${author || 'Someone'} in ${gname || 'a group'}` : (m.pushName || jid.split('@')[0]);
+    if (conversation.assigned_to) inbox.notify(conversation.assigned_to, `New message from ${who}`, body);
+    else inbox.notify(null, `New message from ${who}`, body, conversation.id);
+  };
+  if (group) groupName(s, jid).then(finish).catch((e) => console.error('[whatsapp] group', e.message));
+  else finish();
+}
+
+/** Recent chats shared by WhatsApp when a number is linked: kept as history (no unread counts, no notifications) */
+function importHistory(s, chats, messages) {
+  for (const c of chats) {
+    if (c.id && inbox.isGroup(c.id) && c.name) s.groups.set(c.id, c.name);
+  }
+  const byChat = new Map();
+  for (const m of messages) {
+    const jid = m.key?.remoteJid;
+    if (!jid || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) continue;
+    if (!byChat.has(jid)) byChat.set(jid, []);
+    byChat.get(jid).push(m);
+  }
+  let n = 0;
+  db.transaction(() => {
+    for (const [jid, list] of byChat) {
+      if (n >= HISTORY_MAX) break;
+      list.sort((a, b) => tsOf(a) - tsOf(b));
+      const group = inbox.isGroup(jid);
+      const chatName = chats.find((c) => c.id === jid)?.name || null;
+      let conv = null;
+      for (const m of list.slice(-HISTORY_PER_CHAT)) {
+        const { text, kind, fileName } = parse(m);
+        if ((!text && kind === 'text') || !m.key?.id || known(s, m.key.id)) continue;
+        if (!conv) conv = inbox.upsertContact(jid, { name: group ? chatName || s.groups.get(jid) : (!m.key.fromMe && m.pushName) || chatName }, s.id).conversation;
+        const ts = tsOf(m);
+        inbox.addMessage({ conversationId: conv.id, waId: m.key.id, direction: m.key.fromMe ? 'out' : 'in', kind, body: text || `[${kind}]`, fileName,
+          status: m.key.fromMe ? 'sent' : 'received', author: group && !m.key.fromMe ? (m.pushName || String(m.key.participant || '').split('@')[0]) : null,
+          at: ts ? sqlTime(ts) : null, silent: true, meta: m.key.fromMe ? { source: 'phone' } : null });
+        n++;
+      }
+    }
+  })();
+  if (n) {
+    console.log(`WhatsApp (${s.id}): imported ${n} message(s) from recent chats`);
+    inbox.emitTo([`acc:${s.id}`, `accA:${s.id}`], 'conversation', { accountId: s.id, reload: true });
+  }
+}
+
+/* ---------------------------------------------------------------- link / unlink */
 /** Link with phone number instead of QR: returns an 8-character code to enter on the phone */
-async function pair(phone) {
+async function pair(phone, accountId) {
+  const s = session(accountId);
   const num = String(phone || '').replace(/[^0-9]/g, '');
   if (num.length < 11) throw new Error('Enter the WhatsApp number with country code, e.g. 919876543210');
-  if (state.status === 'connected') throw new Error('WhatsApp is already linked');
+  if (s.state.status === 'connected') throw new Error('WhatsApp is already linked');
   if (DEMO) return 'DEMO-CODE';
-  for (let i = 0; i < 20 && state.status !== 'qr'; i++) await new Promise((r) => setTimeout(r, 500));
-  if (state.status !== 'qr' || !sock?.requestPairingCode) throw new Error('WhatsApp is not ready yet. Check the internet connection and try again.');
-  const code = await sock.requestPairingCode(num);
+  if (!s.sock && !s.suspended) startAccount(s.id).catch(() => {});
+  for (let i = 0; i < 20 && s.state.status !== 'qr'; i++) await new Promise((r) => setTimeout(r, 500));
+  if (s.state.status !== 'qr' || !s.sock?.requestPairingCode) throw new Error('WhatsApp is not ready yet. Check the internet connection and try again.');
+  const code = await s.sock.requestPairingCode(num);
   return String(code).replace(/-/g, '').match(/.{1,4}/g).join('-');
 }
-
-async function logout() {
-  if (DEMO) return;
-  try { await sock?.logout(); } catch { /* ignore */ }
-  fs.rmSync(authDir, { recursive: true, force: true });
-  setState({ status: 'disconnected', qr: null, me: null });
+/** Show a QR code for a number that is not linked yet */
+function link(accountId) {
+  const s = session(accountId);
+  const why = pausedReason(s.id);
+  if (why) throw new Error(why);
+  if (s.state.status === 'connected') return publicState(s, true);
+  if (!s.sock || s.state.status === 'disconnected') startAccount(s.id).catch((e) => console.error('WhatsApp start failed:', e.message));
+  return publicState(s, true);
 }
 
-async function checkNumber(jid) {
-  try { const [r] = await sock.onWhatsApp(jid); return !!r?.exists; } catch { return true; }
+async function logout(accountId) {
+  const s = session(accountId);
+  if (DEMO) { setState(s, { status: 'disconnected', qr: null, me: null }); s.sock = null; return; }
+  s.gen++;
+  try { await s.sock?.logout(); } catch { /* ignore */ }
+  try { s.sock?.end?.(undefined); } catch { /* ignore */ }
+  s.sock = null;
+  fs.rmSync(s.authDir, { recursive: true, force: true });
+  setState(s, { status: 'disconnected', qr: null, me: null });
+}
+/** Number removed from the connector: disconnect and forget its session */
+async function removeAccount(accountId) {
+  const s = sessions.get(Number(accountId)); if (!s) return;
+  await logout(s.id).catch(() => {});
+  sessions.delete(s.id);
 }
 
-/**
- * Send a message and record it in the inbox.
- * opts: { phone|jid, text, document: {buffer, fileName, docType, docRef}, image: Buffer, contactName, ledger, userId }
- */
-/* ---- Sending limits: protect the linked number from being flagged for bulk sending ----
- * gapSeconds: minimum pause between two messages; perHour / perDay: caps (0 = no cap). */
-function limitStatus() {
+async function checkNumber(s, jid) {
+  if (inbox.isGroup(jid)) return true;
+  try { const [r] = await s.sock.onWhatsApp(jid); return !!r?.exists; } catch { return true; }
+}
+
+/* ---- Sending limits: protect each linked number from being flagged for bulk sending ----
+ * gapSeconds: minimum pause between two messages; perHour / perDay: caps (0 = no cap), per number. */
+function limitStatus(accountId) {
+  const id = accounts.pick(accountId);
   const l = require('./settings').get('limits');
-  const count = (since) => require('./db').prepare(`SELECT COUNT(*) n FROM messages WHERE direction='out' AND status!='failed'
-    AND created_at >= datetime('now', ?) AND ${realOnly()}`).get(since).n;
+  const count = (since) => db.prepare(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id
+    WHERE m.direction='out' AND m.status!='failed' AND cv.account_id=? AND m.created_at >= datetime('now', ?) AND ${realOnly('m.wa_id')}
+    AND (m.meta IS NULL OR json_extract(m.meta, '$.source') IS NOT 'phone')`).get(id, since).n;
   return { ...l, hour: count('-1 hour'), day: count('-1 day') };
 }
-function checkLimit() {
-  const s = limitStatus();
+function checkLimit(accountId) {
+  const s = limitStatus(accountId);
   const err = (msg) => Object.assign(new Error(msg), { code: 'LIMIT' });
   if (Number(s.perDay) > 0 && s.day >= Number(s.perDay)) throw err(`Daily WhatsApp limit reached: ${s.day} of ${s.perDay} messages in the last 24 hours. Sending continues automatically once the limit resets (change it in dashboard > Automation > Sending limits).`);
   if (Number(s.perHour) > 0 && s.hour >= Number(s.perHour)) throw err(`Hourly WhatsApp limit reached: ${s.hour} of ${s.perHour} messages in the last hour. The rest are sent automatically after a short wait.`);
   return s;
 }
 
-// one message at a time, with a pause between messages
-let chain = Promise.resolve();
-let lastSentAt = 0;
+/**
+ * Send a message and record it in the inbox. One message at a time per number, with a pause between messages.
+ * opts: { accountId, phone|jid, text, document: {buffer, fileName, docType, docRef}, photo, image, contactName, ledger, userId }
+ */
 function send(opts) {
-  const run = chain.then(async () => {
+  const s = session(opts.accountId);
+  const run = s.chain.then(async () => {
     const gap = Math.max(0, Number(require('./settings').get('limits').gapSeconds) || 0) * 1000;
-    const wait = lastSentAt + gap - Date.now();
+    const wait = s.lastSentAt + gap - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
-    try { return await sendNow(opts); } finally { lastSentAt = Date.now(); }
+    try { return await sendNow(s, opts); } finally { s.lastSentAt = Date.now(); }
   });
-  chain = run.catch(() => {});
+  s.chain = run.catch(() => {});
   return run;
 }
 
-async function sendNow(opts) {
-  const licence = require('./licence');
-  licence.assertActive();
-  if (state.status !== 'connected' || !sock) throw Object.assign(new Error('WhatsApp is not connected. Link it (dashboard or Tally > WhatsApp > Alt+L), or check the phone and internet.'), { code: 'OFFLINE' });
-  checkLimit();
+async function sendNow(s, opts) {
+  require('./licence').assertActive();
+  const why = pausedReason(s.id);
+  if (why) throw Object.assign(new Error(`WhatsApp is paused: ${why}`), { code: 'LICENSE' });
+  if (s.state.status !== 'connected' || !s.sock) throw Object.assign(new Error(`WhatsApp${sessions.size > 1 ? ` (${accounts.get(s.id)?.name || 'number ' + s.id})` : ''} is not connected. Link it (dashboard or Tally > WhatsApp > Alt+L), or check the phone and internet.`), { code: 'OFFLINE' });
+  checkLimit(s.id);
   const jid = opts.jid || inbox.jidFromPhone(opts.phone);
   if (!jid) throw new Error('Invalid phone number');
   const kind = opts.document ? 'document' : opts.photo ? 'image' : 'text';
-  if (!(await checkNumber(jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
+  if (!(await checkNumber(s, jid))) throw new Error(`${jid.split('@')[0]} is not on WhatsApp`);
 
-  const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType });
+  const { conversation } = inbox.upsertContact(jid, { name: opts.contactName, ledger: opts.ledger, type: opts.contactType }, s.id);
   const msg = inbox.addMessage({
     conversationId: conversation.id, direction: 'out', kind, body: opts.text || '',
     fileName: opts.document?.fileName, docType: opts.document?.docType || opts.docType, docRef: opts.document?.docRef || opts.docRef, docVtype: opts.docVtype,
@@ -192,27 +388,46 @@ async function sendNow(opts) {
   try {
     let res;
     if (opts.document) {
-      res = await sock.sendMessage(jid, {
+      res = await s.sock.sendMessage(jid, {
         document: opts.document.buffer, mimetype: 'application/pdf',
         fileName: opts.document.fileName, caption: opts.text || '',
       });
     } else if (opts.photo) {
-      res = await sock.sendMessage(jid, { image: opts.photo.buffer, mimetype: opts.photo.mime, caption: opts.text || '' });
+      res = await s.sock.sendMessage(jid, { image: opts.photo.buffer, mimetype: opts.photo.mime, caption: opts.text || '' });
     } else {
-      res = await sock.sendMessage(jid, { text: opts.text });
+      res = await s.sock.sendMessage(jid, { text: opts.text });
     }
-    if (opts.image) await sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
-    require('./db').prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
-    inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
+    if (opts.image) await s.sock.sendMessage(jid, { image: opts.image, caption: opts.imageCaption || '' });
+    db.prepare('UPDATE messages SET wa_id=?, status=?, company=? WHERE id=?').run(res.key.id, 'sent', require('./tally').currentCompany() || null, msg.id);
+    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' });
     return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
-    require('./db').prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
-    inbox.emit('status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' });
+    db.prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
+    inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' });
     throw e;
   }
+}
+
+/** Safe mode only: pretend a message arrived (tests of groups and several numbers without a phone) */
+function demoIncoming({ accountId, phone, group, name, author, text }) {
+  if (!DEMO) throw new Error('Only in safe mode');
+  const s = session(accountId);
+  const jid = group ? `${String(group).replace(/[^0-9]/g, '') || '120363000000000'}@g.us` : inbox.jidFromPhone(phone);
+  handleMessage(s, { key: { remoteJid: jid, id: 'DEMOIN' + Date.now() + Math.random().toString(36).slice(2, 6), fromMe: false, participant: group ? inbox.jidFromPhone(phone) : undefined },
+    pushName: group ? author || name : name, message: { conversation: String(text || 'Hello') } }, { live: true });
 }
 
 /** SQL condition that leaves out messages simulated in safe mode (ids start with DEMO) unless we are in safe mode */
 const realOnly = (col = 'wa_id') => (DEMO ? '1=1' : `(${col} IS NULL OR ${col} NOT LIKE 'DEMO%')`);
 
-module.exports = { start, suspend, resume, isSuspended: () => suspended, logout, pair, send, realOnly, checkLimit, limitStatus, getState: () => state, isConnected: () => state.status === 'connected' };
+/** States of every number (for those allowed to see them) */
+function states(user) {
+  const vis = user ? accounts.forUser(user) : accounts.list().map((a) => ({ id: a.id, manage: true }));
+  return vis.map((v) => publicState(session(v.id), v.manage));
+}
+
+module.exports = {
+  start, startAccount, suspend, resume, syncSeats, isSuspended: (id) => session(id).suspended, logout, removeAccount, pair, link, send, realOnly,
+  checkLimit, limitStatus, demoIncoming, states, pausedReason,
+  getState: (id) => publicState(session(id), true), isConnected: (id) => session(id).state.status === 'connected',
+};
