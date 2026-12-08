@@ -109,6 +109,7 @@ const isAdmin = () => me?.role === 'admin';
 async function api(path, opts = {}) {
   const res = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (res.status === 401 && path !== '/auth/login') { logout(); throw new Error('Session expired, please log in again'); }
+  if (res.status === 403 && path !== '/auth/change-password' && (await res.clone().json().catch(() => ({}))).mustChange) { logout(); throw new Error('Sign in again and set your own password'); }
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.blob();
   if (!res.ok) throw new Error(data.error || 'Request failed');

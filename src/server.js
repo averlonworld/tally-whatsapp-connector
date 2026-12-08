@@ -16,6 +16,13 @@ const app = express();
 // the Tally add-on check uses the direct socket address and is not affected
 app.set('trust proxy', 'loopback, linklocal, uniquelocal');
 app.disable('x-powered-by');
+// basic browser protections on every page and file (nginx may add HSTS on top)
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN'); // no other website can show the dashboard inside its own page
+  res.setHeader('Referrer-Policy', 'same-origin');
+  next();
+});
 const pub = path.join(__dirname, '..', 'public');
 /* Pages name their script and styles with a version stamp (/app.js?v=...), so after an update browsers load the
    new files at once. Without it a proxy cache (Cloudflare keeps .js/.css for 4 hours) shows the old screens. */
@@ -77,7 +84,7 @@ const io = new Server(server, { destroyUpgrade: false });
 bridge.attach(server);
 io.use((socket, next) => {
   const u = auth.verify(socket.handshake.auth?.token);
-  if (!u) return next(new Error('Unauthorized'));
+  if (!u || u.mustChange) return next(new Error('Unauthorized'));
   socket.data.user = { id: u.id, role: u.role, name: u.name };
   next();
 });
@@ -101,4 +108,5 @@ server.listen(config.port, () => {
   wa.start().catch((e) => console.error('WhatsApp start failed:', e.message));
   automation.start();
   require('./campaigns').start(); // broadcast campaigns continue after a restart
+  require('./backup').start(); // daily copy of the database in data/backups
 });

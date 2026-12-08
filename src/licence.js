@@ -140,8 +140,11 @@ function check({ force = false } = {}) {
         const best = mine || (cur ? free : null) || all.pop();
         // WhatsApp numbers this licence pays for (the full licence from own-licenses carries maxLimits)
         const full = best?.licenseKey ? ownList.find((l) => l.licenseKey === best.licenseKey) : null;
-        s = store({ ...load(), plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
-          numbers: numbersOf(full),
+        // own-licenses not answered this time (network): keep the count last read for this same licence, never drop to 1
+        const prev = load();
+        const numbers = full ? numbersOf(full) : (prev.licenseKey && prev.licenseKey === best?.licenseKey && Number(prev.numbers) > 0 ? Number(prev.numbers) : numbersOf(best));
+        s = store({ ...prev, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
+          numbers,
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });

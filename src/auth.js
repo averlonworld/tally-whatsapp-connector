@@ -59,6 +59,8 @@ function login(email, password, ip = '') {
   fails.delete(`e:${email}|${ip}`);
   db.prepare("UPDATE users SET last_login=datetime('now') WHERE id=?").run(u.id);
   const mustChange = !!u.must_change || isDefaultPassword(u.password);
+  // the server holds this session to "change your password" only (requireAuth), not just the dashboard
+  if (mustChange && !u.must_change) db.prepare('UPDATE users SET must_change=1 WHERE id=?').run(u.id);
   return { token: sign(u), user: { id: u.id, name: u.name, email: u.email, role: u.role }, mustChange };
 }
 
@@ -150,18 +152,21 @@ function resetWithToken(token, password) {
 function verify(token) {
   try {
     const p = jwt.verify(token, SECRET);
-    const u = db.prepare('SELECT active, pw_changed_at FROM users WHERE id=?').get(p.id);
+    const u = db.prepare('SELECT active, pw_changed_at, must_change FROM users WHERE id=?').get(p.id);
     if (!u || !u.active) return null;
     if (u.pw_changed_at && p.iat < Math.floor(Date.parse(u.pw_changed_at.replace(' ', 'T') + 'Z') / 1000)) return null;
-    return p;
+    return { ...p, mustChange: !!u.must_change };
   } catch { return null; }
 }
 
+// a user who must set their own password (default admin123, or a password an admin gave them) may do only that
+const MUST_CHANGE_OK = new Set(['POST /auth/change-password', 'GET /me']);
 function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : req.query.token;
   const user = token && verify(token);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
+  if (user.mustChange && !MUST_CHANGE_OK.has(`${req.method} ${req.path}`)) return res.status(403).json({ error: 'Set your own password first.', mustChange: true });
   req.user = user;
   next();
 }

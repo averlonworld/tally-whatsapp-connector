@@ -85,7 +85,13 @@ Each client is its own container with its own data volume and address. In the re
 
    `-p twc-<client>` gives the client its own data volume (`twc-<client>_tally_whatsapp_data`). The first client can simply use the existing `tally-whatsapp-connector` container.
 3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
-4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` and choose a new password at once.
+4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` (or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file) and choose a new password at once. Until that is done the server answers nothing else for that sign-in.
+
+### Backups
+
+- **Built in:** every day the connector copies its database (chats, contacts, settings, team, queued sends) to `data/backups/connector-YYYY-MM-DD.db` while it runs, and keeps the last 7 days (`BACKUP_DAYS` in the client's file; `0` = off).
+- **Also needed:** those copies live on the same disk as the data. Copy each client's data volume to another place every day (for example a nightly `docker run --rm -v twc-<client>_tally_whatsapp_data:/d -v /backup:/b alpine tar czf /b/twc-<client>-$(date +%F).tgz -C /d .` and send `/backup` off the server).
+- **Restore:** stop the container, put the chosen `connector-YYYY-MM-DD.db` in place of `data/connector.db` (remove `connector.db-wal` and `connector.db-shm`), start it again. WhatsApp sessions (`data/wa-auth*`) are in the volume backup; without them each number is linked again with a QR scan.
 
 To update every client: `git pull`, then run the command of step 2 again for each client (the image is shared; `--build` is needed only once).
 
