@@ -35,6 +35,20 @@ In the dashboard, **Settings → Tally connection** lists the connected PCs: onl
 
 **Several Tally PCs in one office:** install the Bridge on each PC with its own connection code. A WhatsApp action from Tally reads the Tally of the PC it came from.
 
+### Tally on cloud (Remote Desktop / shared server)
+
+When Tally runs on a cloud server that people open with Remote Desktop, install the Bridge **on that server, inside the login where Tally runs**, not on the user's own PC. The steps are the same as above.
+
+- **One business, one login:** works like a normal PC.
+- **Several Windows logins on one server** (several users, or a hosting provider with many customers): **every login that uses Tally runs its own Bridge**, connected with its own code. The Bridge notices the shared server by itself (Windows Server, multi-session Windows, or another login already running a Bridge) and then:
+  - answers `localhost:3500` for everyone, but passes each call only to the Bridge of the login it came from. A login without a Bridge gets *"Bridge is not running in your Windows login"*, never someone else's connection;
+  - reads only the Tally open in its own login, and finds that Tally's port by itself;
+  - shows *Shared server* and the login on its page (`http://localhost:3500/bridge`).
+- **Each login's Tally needs its own port** (Tally: F1 Help → Settings → Connectivity → Client/Server: **Both**, port e.g. 9001, 9002…), because two Tallys on one server cannot share port 9000.
+- **Start with Windows:** the Bridge starts when that user logs in. If the provider opens Tally as a single app (RemoteApp) instead of a full desktop, Windows may skip start-up programs: ask the provider to add `%LOCALAPPDATA%\TallyWhatsAppBridge\TallyWhatsAppBridge.exe --background` to the logon script, or start it by hand.
+- **Old Bridges:** on a shared server every login must use Bridge **1.1.0 or newer**. A newer Bridge makes an older one that answers for everyone step aside.
+- The server must allow outgoing HTTPS (port 443) to your connector.
+
 ### On the Tally PC: the Bridge page
 
 Open `http://localhost:3500/bridge` on the Tally PC at any time to see the status, change the connection (new code), or **Remove from this PC** (stops it, removes it from Windows start-up and from the dashboard).
@@ -49,6 +63,8 @@ Open `http://localhost:3500/bridge` on the Tally PC at any time to see the statu
 | Bridge page: *This PC was removed in the dashboard* | Someone clicked Remove | Make a new code and connect again |
 | Error box: *Port 3500 on this PC is used by another program* | An old local connector (option B) still runs | Close it (and remove it from Windows start-up), then start the Bridge again |
 | Dashboard: *Tally Bridge is offline* | The Tally PC is off or the Bridge stopped | Start the PC / the Bridge |
+| Tally (shared server): *Bridge is not running in your Windows login* | This login has no Bridge of its own | Run `TallyWhatsAppBridge.exe` in this login and connect it with its own code |
+| Bridge page (shared server): *The Tally at … belongs to another Windows login* | This login's Tally uses the same port as someone else's | Give this login's Tally its own port (Client/Server: Both, e.g. 9001); the Bridge finds it by itself |
 
 ### Updating the Bridge
 

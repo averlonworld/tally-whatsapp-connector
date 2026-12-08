@@ -95,7 +95,7 @@ The browser dashboard is for setup and team work. Day-to-day sending happens in 
 
 > Tip: fill in **Mobile No.** (with country code, e.g. `919876543210`) in party ledgers. That's where the add-on finds the WhatsApp number.
 
-**Installing at a client site?** Follow [INSTALL.md](INSTALL.md). With the connector online (your server), the client's PC needs only the small **Tally WhatsApp Bridge** app (one .exe, no Node.js; it starts with Windows by itself) and the Tally add-on: dashboard → Settings → Tally connection → *Add a Tally PC*. The guide also covers a fully local install, adding a client on the server, and what to check when Tally says it is not connected.
+**Installing at a client site?** Follow [INSTALL.md](INSTALL.md). With the connector online (your server), the client's PC needs only the small **Tally WhatsApp Bridge** app (one .exe, no Node.js; it starts with Windows by itself) and the Tally add-on: dashboard → Settings → Tally connection → *Add a Tally PC*. Tally on a cloud / Remote Desktop server works too: each Windows login that uses Tally runs its own Bridge, and calls never cross between logins (see INSTALL.md, *Tally on cloud*). The guide also covers a fully local install, adding a client on the server, and what to check when Tally says it is not connected.
 
 **Tally on a different PC from the connector?** Set `TDL_KEY=<secret>` in `.env` and allow port 3500 in Windows Firewall on the connector PC. On the Tally PC: **Gateway of Tally → W: WhatsApp → F12 Configure** → host = the connector PC's IP (e.g. `192.168.1.10`), port `3500`, key = the same secret.
 

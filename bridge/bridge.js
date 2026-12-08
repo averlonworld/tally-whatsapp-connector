@@ -11,6 +11,11 @@
  *    are forwarded to the connector with this PC's device token; other pages open on the connector's website.
  *  - http://localhost:3500/bridge is this app's own page: connection code, status, remove.
  *  - After connecting it copies itself to %LOCALAPPDATA%\TallyWhatsAppBridge and starts with Windows.
+ *  - Shared servers (Tally on cloud / Remote Desktop, many Windows logins on one server): "localhost" is the same
+ *    for every login, but each login has its own Tally and its own Bridge (paired with its own code). Each Bridge
+ *    then listens on a private port and lists itself in %ProgramData%\TallyWhatsAppBridge\sessions; whichever Bridge
+ *    holds port 3500 looks up which Windows login every call comes from (netstat + tasklist) and passes it to that
+ *    login's Bridge, or refuses it. Each Bridge reads only the Tally running in its own login.
  */
 'use strict';
 const http = require('http');
@@ -19,8 +24,16 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '1.0.0'; // raise with every change: a newer .exe takes over from the running one
+const VERSION = '1.1.0'; // raise with every change: a newer .exe takes over from the running one
 const PORT = Number(process.env.BRIDGE_PORT || 3500);
+// shared server (many Windows logins): see the top of this file. BRIDGE_SHARED=1/0 forces it; BRIDGE_TEST=1 lets tests
+// say which "login" a call comes from (x-test-session header), as one PC has only one login to test with
+const SHARED_ENV = process.env.BRIDGE_SHARED || '';
+const TEST = process.env.BRIDGE_TEST === '1';
+const REG = process.env.BRIDGE_REG || path.join(process.env.ProgramData || 'C:\\ProgramData', 'TallyWhatsAppBridge', 'sessions');
+const ME = `${process.env.USERDOMAIN || os.hostname()}\\${os.userInfo().username}`;
+const REG_FILE = path.join(REG, ME.replace(/[^\w.-]+/g, '_') + '.json');
+let shared = false; let mySession = null; let ownPort = PORT; let routerSrv = null;
 const HOME = process.env.BRIDGE_HOME || path.join(process.env.LOCALAPPDATA || os.homedir(), 'TallyWhatsAppBridge');
 const EXE = 'TallyWhatsAppBridge.exe';
 const CFG = path.join(HOME, 'bridge.json');
@@ -74,6 +87,57 @@ const run = (cmd, args) => new Promise((resolve) => execFile(cmd, args, { window
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const newer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 
+/* ------------------------------------------------------------------ shared server: which Windows login is it? */
+const portOf = (a) => Number(String(a).split(':').pop());
+const LISTEN = /^(0\.0\.0\.0:0|\[::\]:0)$/; // the "foreign address" of a listening port (the state word is translated)
+async function netstat() {
+  const out = `${(await run('netstat', ['-ano', '-p', 'TCP'])) || ''}\n${(await run('netstat', ['-ano', '-p', 'TCPv6'])) || ''}`;
+  return out.split(/\r?\n/).map((l) => l.trim().split(/\s+/)).filter((t) => /^TCP/i.test(t[0]) && t.length >= 4)
+    .map((t) => ({ local: t[1], foreign: t[2], pid: Number(t[t.length - 1]) }));
+}
+const sessCache = new Map();
+/** Windows session number (one per login) of a process; null when it cannot be read */
+async function sessionOf(pid) {
+  if (TEST && pid === process.pid && process.env.BRIDGE_SESSION) return Number(process.env.BRIDGE_SESSION);
+  const c = sessCache.get(pid);
+  if (c && Date.now() - c.at < 300000) return c.s;
+  const out = await run('tasklist', ['/fi', `PID eq ${pid}`, '/fo', 'csv', '/nh']);
+  const f = [...String(out || '').matchAll(/"([^"]*)"/g)].map((m) => m[1]); // "image","pid","session name","session#","memory"
+  const s = f.length >= 4 && Number(f[1]) === pid && /^\d+$/.test(f[3]) ? Number(f[3]) : null;
+  if (s !== null) sessCache.set(pid, { s, at: Date.now() });
+  return s;
+}
+/** the login of the program that made this local connection (Tally, a browser, another Bridge) */
+async function callerSession(req) {
+  if (TEST && req.headers['x-test-session']) return Number(req.headers['x-test-session']);
+  const rp = req.socket.remotePort; const lp = req.socket.localPort;
+  const c = (await netstat()).find((x) => portOf(x.local) === rp && portOf(x.foreign) === lp && /^(127\.0\.0\.1|\[::1\]):/.test(x.local));
+  return c ? sessionOf(c.pid) : null;
+}
+// every Bridge on a shared server lists itself (login, session, private port) so the one on port 3500 can find it
+const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+function register() {
+  try { fs.mkdirSync(REG, { recursive: true }); fs.writeFileSync(REG_FILE, JSON.stringify({ user: ME, session: mySession, port: ownPort, pid: process.pid, version: VERSION, at: Date.now() })); } catch (e) { log('Could not list this Bridge for the shared server:', e); }
+}
+function unregister() { try { if (JSON.parse(fs.readFileSync(REG_FILE, 'utf8')).pid === process.pid) fs.rmSync(REG_FILE, { force: true }); } catch { /* */ } }
+function bridges() {
+  const out = [];
+  try {
+    for (const f of fs.readdirSync(REG)) {
+      try { const d = JSON.parse(fs.readFileSync(path.join(REG, f), 'utf8')); if (d.pid && d.port && Date.now() - d.at < 180000 && alive(d.pid)) out.push(d); } catch { /* */ }
+    }
+  } catch { /* none yet */ }
+  return out;
+}
+const bridgeFor = (session, notPid) => bridges().filter((b) => b.session === session && b.pid !== notPid).sort((a, b) => b.at - a.at)[0];
+async function detectShared() {
+  if (SHARED_ENV === '1') return true;
+  if (SHARED_ENV === '0' || !WIN) return false;
+  const out = (await run('reg', ['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'])) || '';
+  if (/InstallationType\s+REG_SZ\s+Server/i.test(out) || /ProductName\s+REG_SZ\s+.*(multi-session|Virtual Desktops)/i.test(out)) return true;
+  return bridges().some((b) => b.user !== ME); // another login on this PC already runs a Bridge
+}
+
 /* ------------------------------------------------------------------ install (copy + start with Windows) */
 async function install() {
   if (!autostart) { log('Start with Windows: skipped (not the built program, or BRIDGE_NO_AUTOSTART)'); return; }
@@ -96,6 +160,7 @@ async function uninstall() {
     try { await fetch(new URL('/bridge/unpair', cfg.server), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(8000) }); } catch { /* offline: the admin removes it in the dashboard */ }
   }
   log('Removed from this PC');
+  unregister();
   try { fs.rmSync(CFG, { force: true }); } catch { /* */ }
   if (WIN && isSea) {
     // the program cannot delete itself while it runs: a hidden helper removes the folder a few seconds later
@@ -107,8 +172,40 @@ async function uninstall() {
 /* ------------------------------------------------------------------ Tally on this PC */
 // Tally handles one thing at a time: never check on it while it is busy with an add-on call or a read
 let busy = 0; let lastUse = 0;
+/** Shared server: is the Tally at cfg.tally running in this Bridge's own Windows login? (never read another login's Tally) */
+async function tallyMine() {
+  if (!shared) return { ok: true };
+  if (tallyMine.c && Date.now() - tallyMine.c.at < 60000) return tallyMine.c.r;
+  const other = { ok: false, msg: `The Tally at ${cfg.tally} belongs to another Windows login on this server, so it is not read. Give your Tally its own port (Tally: F1 Help > Settings > Connectivity > Client/Server: Both, port e.g. 9001): this Bridge finds it by itself.` };
+  let r = { ok: true };
+  if (TEST) { if (Number(process.env.BRIDGE_TEST_TALLY_SESSION || mySession) !== mySession) r = other; }
+  else {
+    let u = null; try { u = new URL(cfg.tally); } catch { /* */ }
+    // Tally on another PC (not this server's logins) or nothing listening (the usual "not running" message follows)
+    if (u && /^(127\.0\.0\.1|localhost|\[::1\])$/i.test(u.hostname)) {
+      const port = Number(u.port || 80);
+      const l = (await netstat()).find((x) => portOf(x.local) === port && LISTEN.test(x.foreign));
+      if (l) { const s = await sessionOf(l.pid); if (s !== mySession) r = s === null ? { ok: false, msg: 'Could not check whose Tally answers at ' + cfg.tally + ', so it is not read.' } : other; }
+    }
+  }
+  tallyMine.c = { at: Date.now(), r };
+  return r;
+}
+/** Shared server: find the port of the Tally running in this login (each login's Tally needs its own port) */
+async function findMyTally() {
+  if (!shared || TEST || cfg.tallySet) return;
+  const out = await run('tasklist', ['/fi', `SESSION eq ${mySession}`, '/fi', 'IMAGENAME eq tally.exe', '/fo', 'csv', '/nh']);
+  const pids = [...String(out || '').matchAll(/^"[^"]*","(\d+)"/gm)].map((m) => Number(m[1]));
+  if (!pids.length) return;
+  const l = (await netstat()).find((x) => pids.includes(x.pid) && LISTEN.test(x.foreign));
+  if (!l) return;
+  const url = `http://127.0.0.1:${portOf(l.local)}`;
+  if (url !== cfg.tally) { cfg.tally = url; saveCfg(); tallyMine.c = null; log(`Found this login's Tally at ${url}`); }
+}
 async function tallyRequest(xml) {
   if (!/<TALLYREQUEST>\s*Export\s*<\/TALLYREQUEST>/i.test(xml)) throw Object.assign(new Error('Only reading from Tally is allowed through the Tally Bridge.'), { code: 'BRIDGE_READ_ONLY' });
+  const mine = await tallyMine();
+  if (!mine.ok) throw Object.assign(new Error(mine.msg), { code: 'BRIDGE_OTHER_LOGIN' });
   busy++;
   try {
     const res = await fetch(cfg.tally, { method: 'POST', headers: { 'Content-Type': 'text/xml' }, body: xml, signal: AbortSignal.timeout(20000) });
@@ -123,7 +220,10 @@ async function checkTally() {
   // a recent read already shows Tally answers; and a check while Tally is busy could disturb it
   if (busy > 0 || Date.now() - lastUse < 90000) return;
   let t;
-  try {
+  try { await findMyTally(); } catch { /* */ }
+  const mine = await tallyMine().catch(() => ({ ok: true }));
+  if (!mine.ok) t = { ok: false, msg: mine.msg };
+  else try {
     const res = await fetch(cfg.tally, { signal: AbortSignal.timeout(5000) });
     const txt = await res.text();
     t = /running/i.test(txt) ? { ok: true, msg: 'Tally is running' } : { ok: false, msg: 'Something else answers at ' + cfg.tally };
@@ -202,7 +302,7 @@ async function setup(code, name, tally) {
   if (!r.ok || !d.token) throw new Error(d.error || `${u.host} did not accept the code (is it the WhatsApp Connector's address?).`);
   if (cfg.token && cfg.server) { try { await fetch(new URL('/bridge/unpair', cfg.server), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(5000) }); } catch { /* */ } }
   Object.assign(cfg, { server, token: d.token, deviceId: d.id, name: d.name });
-  if (tally) cfg.tally = String(tally).trim();
+  if (tally && String(tally).trim() !== cfg.tally) { cfg.tally = String(tally).trim(); cfg.tallySet = true; tallyMine.c = null; }
   saveCfg();
   log(`Paired with ${server} as "${d.name}"`);
   connect();
@@ -241,7 +341,8 @@ const readBody = (req, max = 64 * 1024) => new Promise((resolve, reject) => {
   req.on('end', () => resolve(Buffer.concat(chunks).toString()));
   req.on('error', reject);
 });
-const LOCAL_HOSTS = [`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`];
+// port 3500, and on a shared server also this Bridge's private port (calls passed on by the Bridge on 3500 keep Host: localhost:3500)
+const localHosts = () => [...new Set([PORT, ownPort])].flatMap((p) => [`localhost:${p}`, `127.0.0.1:${p}`, `[::1]:${p}`]);
 
 async function proxyTdl(req, res, u) {
   if (!cfg.token || !cfg.server) return tdlFail(res, `Tally WhatsApp Bridge is not connected yet: open http://localhost:${PORT}/bridge on this PC and paste the connection code from the dashboard.`);
@@ -267,12 +368,12 @@ async function forwardTdl(res, u) {
 
 async function localApi(req, res, u) {
   if (u.pathname === '/bridge/api/state' && req.method === 'GET') {
-    return json(res, 200, { version: VERSION, serverUrl: cfg.server || '', name: cfg.name, tallyUrl: cfg.tally, paired: !!cfg.token, ...state, installed: autostart, home: HOME });
+    return json(res, 200, { version: VERSION, serverUrl: cfg.server || '', name: cfg.name, tallyUrl: cfg.tally, paired: !!cfg.token, ...state, installed: autostart, home: HOME, shared, session: mySession, user: ME });
   }
   if (req.method !== 'POST') return json(res, 405, { error: 'Method not allowed' });
   // only this app's own page (or a new copy of this app) may change it: no other website
   const origin = req.headers.origin;
-  if (origin && !LOCAL_HOSTS.map((h) => 'http://' + h).includes(origin)) return json(res, 403, { error: 'Forbidden' });
+  if (origin && !localHosts().map((h) => 'http://' + h).includes(origin)) return json(res, 403, { error: 'Forbidden' });
   if (!String(req.headers['content-type'] || '').includes('application/json')) return json(res, 415, { error: 'JSON only' });
   let body = {};
   try { body = JSON.parse((await readBody(req)) || '{}'); } catch { return json(res, 400, { error: 'Bad request' }); }
@@ -281,7 +382,7 @@ async function localApi(req, res, u) {
     if (u.pathname === '/bridge/api/tally') {
       const t = String(body.tally || '').trim();
       if (!/^https?:\/\/[^/]+/i.test(t)) throw new Error('Enter Tally\'s address, e.g. http://127.0.0.1:9000');
-      cfg.tally = t; saveCfg(); checkTally(); return json(res, 200, { ok: true });
+      cfg.tally = t; cfg.tallySet = true; tallyMine.c = null; saveCfg(); checkTally(); return json(res, 200, { ok: true });
     }
     if (u.pathname === '/bridge/api/uninstall') { json(res, 200, { ok: true }); return uninstall(); }
     if (u.pathname === '/bridge/api/handover' && req.headers['x-bridge-local'] === '1') {
@@ -297,11 +398,11 @@ async function localApi(req, res, u) {
 
 async function handle(req, res) {
   // reject other host names (DNS rebinding) and pages of other websites
-  if (!LOCAL_HOSTS.includes(String(req.headers.host || '').toLowerCase())) { res.writeHead(403); return res.end('Forbidden'); }
+  if (!localHosts().includes(String(req.headers.host || '').toLowerCase())) { res.writeHead(403); return res.end('Forbidden'); }
   let u;
   try { u = new URL(req.url, `http://localhost:${PORT}`); } catch { res.writeHead(400); return res.end(); }
   try {
-    if (u.pathname === '/bridge/ping') return json(res, 200, { bridge: true, version: VERSION });
+    if (u.pathname === '/bridge/ping') return json(res, 200, { bridge: true, version: VERSION, router: !!routerSrv, session: mySession });
     if (u.pathname.startsWith('/bridge/api/')) return await localApi(req, res, u);
     if (u.pathname === '/bridge' || u.pathname === '/bridge/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(PAGE); }
     if (u.pathname.startsWith('/tdl/')) {
@@ -318,23 +419,95 @@ async function handle(req, res) {
   }
 }
 
-const listen = (srv) => new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(PORT, '127.0.0.1', () => { srv.removeListener('error', reject); resolve(); }); });
+const listen = (srv, port = PORT) => new Promise((resolve, reject) => { srv.once('error', reject); srv.listen(port, '127.0.0.1', () => { srv.removeListener('error', reject); resolve(); }); });
 // Tally may call "localhost" as IPv6 (::1): answer there too (only on this PC, never on the network)
-function listenV6() {
-  const srv6 = http.createServer(handle);
+function listenV6(fn = handle) {
+  const srv6 = http.createServer(fn);
   srv6.on('error', (e) => log(`IPv6 localhost not used (${e.code || e.message})`));
   srv6.listen(PORT, '::1');
+}
+
+/* ------------------------------------------------------------------ shared server: port 3500 for every login */
+const NOT_RUNNING = 'Not sent: Tally WhatsApp Bridge is not running in your Windows login on this server. Each login runs its own Bridge: start TallyWhatsAppBridge.exe in your login and connect it with a code from the dashboard (Settings > Tally connection > Add a Tally PC).';
+function notHere(req, res, msg) {
+  if (String(req.url).startsWith('/tdl/')) return tdlFail(res, msg);
+  res.writeHead(503, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(`<!doctype html><meta charset="utf-8"><title>Tally WhatsApp Bridge</title><body style="font:15px/1.5 Segoe UI,sans-serif;max-width:640px;margin:40px auto;padding:0 16px"><h2>Tally WhatsApp Bridge</h2><p>${xmlEsc(msg)}</p></body>`);
+}
+/** the Bridge on port 3500: every call goes to the Bridge of the Windows login it came from, never to another login's */
+async function routeHandle(req, res) {
+  if (!localHosts().includes(String(req.headers.host || '').toLowerCase())) { res.writeHead(403); return res.end('Forbidden'); }
+  if (String(req.url).split('?')[0] === '/bridge/ping') return json(res, 200, { bridge: true, version: VERSION, router: true, session: mySession });
+  let s = null;
+  try { s = await callerSession(req); } catch { /* */ }
+  if (s === null) return notHere(req, res, 'Not sent: Tally WhatsApp Bridge could not tell which Windows login this came from, so it was not passed on.');
+  if (s === mySession) return handle(req, res);
+  const b = bridgeFor(s);
+  if (!b) return notHere(req, res, NOT_RUNNING);
+  const p = http.request({ host: '127.0.0.1', port: b.port, method: req.method, path: req.url, headers: req.headers }, (r) => { res.writeHead(r.statusCode, r.headers); r.pipe(res); });
+  p.on('error', (e) => { if (!res.headersSent) notHere(req, res, `Not sent: the Tally WhatsApp Bridge of your login did not answer (${e.code || e.message}). Start it again.`); else res.end(); });
+  req.pipe(p);
+}
+/** take port 3500 when it is free (the login that held it may have signed out); an older Bridge there must step aside */
+async function takeRouter() {
+  if (routerSrv) return;
+  const srv = http.createServer(routeHandle);
+  try { await listen(srv); routerSrv = srv; listenV6(routeHandle); log(`Answering localhost:${PORT} for every Windows login on this server`); return; } catch (e) {
+    if (e.code !== 'EADDRINUSE') { log(`Port ${PORT}:`, e); return; }
+  }
+  let other = null;
+  try { other = await (await fetch(`http://127.0.0.1:${PORT}/bridge/ping`, { signal: AbortSignal.timeout(3000) })).json(); } catch { /* not ours */ }
+  if (other?.bridge && !other.router) {
+    // an older Bridge answers every login with its own connection: not safe on a shared server
+    log(`An older Bridge (${other.version}) answers localhost:${PORT} for every login: asking it to stop`);
+    try { await fetch(`http://127.0.0.1:${PORT}/bridge/api/handover`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-bridge-local': '1' }, body: '{}', signal: AbortSignal.timeout(3000) }); } catch { /* */ }
+  } else if (!other?.bridge && !takeRouter.warned) {
+    takeRouter.warned = true;
+    messageBox(`Port ${PORT} on this server is used by another program, so Tally cannot reach the Bridge. Close that program; the Bridge takes the port by itself.`);
+  }
+}
+async function mainShared() {
+  shared = true;
+  mySession = await sessionOf(process.pid);
+  if (mySession === null) { messageBox('Tally WhatsApp Bridge could not read the number of this Windows login, so it cannot run on this shared server.'); process.exit(1); }
+  // a Bridge already runs in this login: show it (or replace it with this newer version)
+  const dup = bridgeFor(mySession, process.pid);
+  if (dup) {
+    if (!(isSea && newer(VERSION, dup.version))) { openBrowser(`http://localhost:${PORT}/bridge`); process.exit(0); }
+    try { await fetch(`http://127.0.0.1:${dup.port}/bridge/api/handover`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-bridge-local': '1' }, body: '{}', signal: AbortSignal.timeout(3000) }); } catch { /* */ }
+    for (let i = 0; i < 20 && alive(dup.pid); i++) await sleep(500);
+    log(`Updated from ${dup.version} to ${VERSION}`);
+    if (cfg.token) await install();
+  }
+  const own = http.createServer(handle);
+  await listen(own, 0);
+  ownPort = own.address().port;
+  register();
+  setInterval(register, 60000);
+  process.on('exit', unregister);
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) process.on(sig, () => process.exit(0));
+  await takeRouter();
+  setInterval(takeRouter, 10000);
+  log(`Tally WhatsApp Bridge ${VERSION} (shared server, login ${ME}, session ${mySession}, private port ${ownPort}; Tally: ${cfg.tally})`);
+  tidyPdfs(); setInterval(tidyPdfs, 6 * 3600000).unref();
+  setInterval(checkTally, 60000);
+  checkTally();
+  if (cfg.token) connect();
+  if (!cfg.token || !BACKGROUND) openBrowser(`http://localhost:${PORT}/bridge`);
 }
 
 /* ------------------------------------------------------------------ start */
 async function main() {
   process.on('uncaughtException', (e) => log('Unexpected error (the Bridge keeps running):', e));
   process.on('unhandledRejection', (e) => log('Background error (the Bridge keeps running):', e));
+  if (await detectShared()) return mainShared();
   const srv = http.createServer(handle);
   try { await listen(srv); } catch (e) {
     if (e.code !== 'EADDRINUSE') { messageBox(`Tally WhatsApp Bridge could not start: ${e.message}`); process.exit(1); }
     let other = null;
     try { other = await (await fetch(`http://127.0.0.1:${PORT}/bridge/ping`, { signal: AbortSignal.timeout(3000) })).json(); } catch { /* not ours */ }
+    // port 3500 is answered for several logins (shared server): run as this login's own Bridge
+    if (other?.router && other.session !== (await sessionOf(process.pid))) return mainShared();
     if (!other?.bridge) {
       messageBox(`Port ${PORT} on this PC is used by another program (for example the WhatsApp Connector installed with Node.js). Close it, then start Tally WhatsApp Bridge again.`);
       process.exit(1);
@@ -394,6 +567,7 @@ function view() {
   $('#app').innerHTML = '<div class="card"><div class="row"><span class="dot ' + s1[0] + '"></span><div><b>WhatsApp Connector</b><div class="hint">' + s1[1] + '</div></div></div>' +
     '<div class="row"><span class="dot ' + s2[0] + '"></span><div><b>Tally</b><div class="hint">' + s2[1] + ' <span class="mut">(' + esc(st.tallyUrl) + ')</span></div></div></div>' +
     '<div class="row"><span class="dot ok"></span><div><b>Tally add-on</b><div class="hint">Keep F12 on host <code>localhost</code>, port <code>3500</code>: this Bridge answers there.</div></div></div>' +
+    (st.shared ? '<div class="row"><span class="dot ok"></span><div><b>Shared server</b><div class="hint">This Bridge works only for your Windows login (<code>' + esc(st.user) + '</code>, session ' + esc(st.session) + ') and reads only the Tally open in your login. Everyone else who uses Tally on this server runs their own Bridge in their own login.</div></div></div>' : '') +
     '<div class="row"><span class="dot ' + (st.installed ? 'ok' : 'wait') + '"></span><div><b>' + esc(st.name) + '</b><div class="hint">' + (st.installed ? 'Starts with Windows. You can close this page.' : 'Test copy: does not start with Windows.') + '</div></div></div>' +
     '<button id="dash">Open the dashboard</button><button class="sec" id="re">Change connection</button><button class="red" id="rm">Remove from this PC</button></div>';
   $('#dash').onclick = () => window.open(st.serverUrl, '_blank');
