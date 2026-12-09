@@ -714,7 +714,7 @@ async function bulkSend(items, onDone) {
 }
 
 /* ---------- Inbox ---------- */
-const ib = { filter: 'all', status: 'open', q: '', label: '', account: '', current: null, convs: [] };
+const ib = { filter: 'all', status: 'open', q: '', label: '', account: '', current: null, convs: [], convLimit: 500, msgLimit: 500 };
 async function pageInbox(params) {
   $('#main').innerHTML = `<div class="inbox" id="ibx"><div class="clist">
       <div style="padding:12px;display:grid;gap:8px;border-bottom:1px solid var(--bd)">
@@ -754,18 +754,30 @@ async function newChat() {
 }
 async function loadConvs() {
   const el = $('#convs'); if (!el) return;
-  ib.convs = await api(`/conversations?filter=${ib.filter}&status=${ib.status}&q=${encodeURIComponent(ib.q)}&label=${encodeURIComponent(ib.label || '')}&account=${encodeURIComponent(ib.account || '')}`);
+  ib.convs = await api(`/conversations?filter=${ib.filter}&status=${ib.status}&q=${encodeURIComponent(ib.q)}&label=${encodeURIComponent(ib.label || '')}&account=${encodeURIComponent(ib.account || '')}&limit=${ib.convLimit}`);
   el.innerHTML = ib.convs.map((c) => { const name = convName(c); return `<div class="citem ${c.id === ib.current ? 'on' : ''}" data-id="${c.id}">${c.is_group ? groupAv(42) : avatar(name, 42)}<div class="b">
     <div class="t"><b>${c.is_group ? '👥 ' : ''}${esc(name)}</b><span class="mut" style="font-size:11.5px;${c.unread ? 'color:var(--brand-d);font-weight:700' : ''}">${ago(c.last_at)}</span></div>
     <div class="t"><small style="flex:1">${esc(c.last_message || '')}</small>${c.unread ? `<span class="badge">${c.unread}</span>` : ''}</div>
     <small>${waAccounts.length > 1 ? `<span class="numtag">📱 ${esc(c.account_name || '')}</span> ` : ''}${c.assignee ? '👤 ' + esc(c.assignee) : '<span style="color:var(--amber)">Unassigned</span>'}${c.ledger ? ' · 📒 ' + esc(c.ledger) : ''}${c.opted_out ? ' · <span style="color:var(--red)">opted out</span>' : ''}</small>${c.labels ? `<div style="margin-top:3px">${labelChips(c.labels)}</div>` : ''}</div></div>`; }).join('')
     || empty('inbox', 'No conversations', ib.filter === 'mine' ? 'Nothing assigned to you.' : 'Send a document or start a new chat.');
+  if (ib.convs.length >= ib.convLimit) { el.insertAdjacentHTML('beforeend', `<div style="padding:12px;text-align:center"><button class="sec sm" id="moreConvs">Show more chats</button></div>`); $('#moreConvs').onclick = () => { ib.convLimit += 500; loadConvs(); }; }
   $$('.citem', el).forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
 }
 const convName = (c) => c.name || c.ledger || (c.is_group ? 'WhatsApp group' : '+' + c.phone);
 const groupAv = (size) => `<div class="av" style="background:#64748b;width:${size}px;height:${size}px;font-size:${size * 0.45}px">👥</div>`;
 const authorColor = (n) => COLORS[[...String(n)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
 let lastDay = '';
+// the chat's newest ib.msgLimit messages; "Load earlier messages" on top fetches more, back to the start of the chat
+async function showMsgs(id, keepPlace) {
+  const box = $('#msgs'); if (!box) return;
+  const list = await api(`/conversations/${id}/messages?limit=${ib.msgLimit}`); if (ib.current !== id) return;
+  const fromEnd = box.scrollHeight - box.scrollTop;
+  box.innerHTML = ''; lastDay = '';
+  if (list.length >= ib.msgLimit) box.insertAdjacentHTML('beforeend', `<div style="text-align:center;margin:6px 0 10px"><button class="sec sm" id="olderMsgs">Load earlier messages</button></div>`);
+  list.forEach(appendMsg);
+  if (keepPlace) box.scrollTop = box.scrollHeight - fromEnd;
+  $('#olderMsgs')?.addEventListener('click', (e) => { e.currentTarget.disabled = true; ib.msgLimit += 1000; showMsgs(id, true); });
+}
 function appendMsg(m) {
   const box = $('#msgs'); if (!box) return;
   const was = box.querySelector(`[data-mid="${m.id}"]`); // already shown: redraw it in place (deleted / edited on WhatsApp)
@@ -790,7 +802,7 @@ function appendMsg(m) {
 async function openConv(id) {
   ib.current = id; $('#ibx')?.classList.add('open'); $$('.citem').forEach((x) => x.classList.toggle('on', Number(x.dataset.id) === id));
   let c = ib.convs.find((x) => x.id === id);
-  if (!c) { c = (await api('/conversations?filter=all&status=all')).find((x) => x.id === id); } if (!c) return;
+  if (!c) { c = (await api(`/conversations?filter=all&status=all&id=${id}`)).find((x) => x.id === id); } if (!c) return;
   const name = convName(c);
   const sub = (c.is_group ? 'WhatsApp group' : '+' + esc(c.phone)) + (waAccounts.length > 1 ? ` · 📱 ${esc(c.account_name || '')}` : '');
   $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${c.is_group ? groupAv(38) : avatar(name, 38)}<div class="grow" style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</b><div class="mut" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</div></div>
@@ -816,8 +828,7 @@ async function openConv(id) {
     $$('[data-t]', p).forEach((x) => (x.onclick = () => { txt.value = fillTpl(tpls.find((t) => t.id === Number(x.dataset.t)).body, vars); txt.focus(); txt.oninput(); p.remove(); }));
     $('[data-edit]', p).onclick = () => { p.remove(); location.hash = 'settings?tab=quick'; }; };
   if ($('#attBtn')) $('#attBtn').onclick = () => tallyMenu(c, id);
-  lastDay = '';
-  (await api(`/conversations/${id}/messages`)).forEach(appendMsg);
+  ib.msgLimit = 500; await showMsgs(id);
   loadConvs(); refreshBadges();
   if (c.is_group) { $('#prof').classList.add('hidden'); $('#prof').innerHTML = ''; } else loadProfile(id, c);
 }
@@ -1384,24 +1395,31 @@ async function paneNumbers(P) {
   $('#naAdd')?.addEventListener('click', () => numberForm(team, null, again));
 }
 function numberForm(team, a, done) {
-  const agents = team.filter((u) => u.active);
+  const agents = team.filter((u) => u.active); const members = agents.filter((u) => u.role !== 'admin'); const kind0 = a?.kind || 'company';
   const m = modal({ title: a ? `Edit ${esc(a.name)}` : 'Add a WhatsApp number', body: `
     <label class="f">Whose number is it?</label><div class="seg" id="nkind"><button data-k="company" class="${!a || a.kind === 'company' ? 'on' : ''}">${ic('store')} Company number</button><button data-k="personal" class="${a?.kind === 'personal' ? 'on' : ''}">${ic('user')} A team member's own</button></div>
     <div id="nown" class="${a?.kind === 'personal' ? '' : 'hidden'}"><label class="f">Team member</label><select id="nowner">${agents.map((u) => `<option value="${u.id}" ${a?.owner_id === u.id ? 'selected' : ''}>${esc(u.name)}${u.role === 'admin' ? ' (admin)' : ''}</option>`).join('')}</select>
       <div class="hint">They always see this number's chats and can link it from their own sign-in. Add others under “Who can see”.</div></div>
     <label class="f">Name shown in the Inbox</label><input id="nname" maxlength="60" value="${esc(a?.name || '')}" placeholder="e.g. Sales WhatsApp, Rahul (personal)">
-    ${a ? '' : '<p class="hint">After adding, link it by scanning the QR code with that phone (or with a pairing code).</p>'}`,
+    ${a ? '' : `<div id="nwho" class="${members.length && kind0 === 'company' ? '' : 'hidden'}"><label class="f" style="display:flex;align-items:center;gap:8px">Who can see its chats <span class="mut" style="font-weight:400;font-size:12px">(admins always can)</span>
+        <button type="button" class="ghost sm" id="nall" style="margin-left:auto">Select all</button></label>
+      <div style="max-height:220px;overflow:auto;border:1px solid var(--bd);border-radius:10px;padding:4px 10px">${members.map((u) => `<label style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer"><input type="checkbox" data-see="${u.id}" checked style="width:auto">${avatar(u.name, 26)}<span><b>${esc(u.name)}</b> <span class="mut" style="font-size:12px">${esc(u.email)}</span></span></label>`).join('')}</div>
+      <div class="hint">Ticked members see <b>every chat and group</b> on this number with its <b>full history</b>. Change it any time under “Who can see”.</div></div>
+    <p class="hint">After adding, link it by scanning the QR code with that phone (or with a pairing code). The phone's chat history is copied in while it links.</p>`}`,
   foot: `<button class="sec" data-c>Cancel</button><button data-ok>${a ? 'Save' : 'Add number'}</button>` });
   let kind = a?.kind || 'company';
-  $$('#nkind button', m.el).forEach((b) => (b.onclick = () => { kind = b.dataset.k; $$('#nkind button', m.el).forEach((x) => x.classList.toggle('on', x === b)); $('#nown', m.el).classList.toggle('hidden', kind !== 'personal');
+  $$('#nkind button', m.el).forEach((b) => (b.onclick = () => { kind = b.dataset.k; $$('#nkind button', m.el).forEach((x) => x.classList.toggle('on', x === b)); $('#nown', m.el).classList.toggle('hidden', kind !== 'personal'); $('#nwho', m.el)?.classList.toggle('hidden', kind !== 'company' || !members.length);
     if (kind === 'personal' && !$('#nname', m.el).value) $('#nname', m.el).value = `${$('#nowner', m.el).selectedOptions[0]?.text.replace(' (admin)', '') || ''} (personal)`; }));
   $('#nowner', m.el).onchange = () => { const n = $('#nname', m.el); if (!n.value || / \(personal\)$/.test(n.value)) n.value = `${$('#nowner', m.el).selectedOptions[0]?.text.replace(' (admin)', '') || ''} (personal)`; };
+  $('#nall', m.el)?.addEventListener('click', () => { const boxes = $$('[data-see]', m.el); const on = !boxes.every((x) => x.checked); boxes.forEach((x) => (x.checked = on)); });
   $('[data-c]', m.el).onclick = () => m.close();
   $('[data-ok]', m.el).onclick = async () => {
     const body = { name: $('#nname', m.el).value, kind, ownerId: kind === 'personal' ? Number($('#nowner', m.el).value) : null };
+    const see = !a && kind === 'company' ? $$('[data-see]', m.el).filter((x) => x.checked).map((x) => ({ userId: Number(x.dataset.see), level: 'all', scope: 'full' })) : [];
     try {
       const x = a ? await api(`/wa/accounts/${a.id}`, { method: 'PATCH', body }) : await api('/wa/accounts', { method: 'POST', body });
-      m.close(); toast(a ? 'Saved' : 'Number added', 'ok');
+      if (see.length) await api(`/wa/accounts/${x.id}/access`, { method: 'PUT', body: { users: see } }).catch((e) => toast('Number added, but access was not saved: ' + e.message, 'err'));
+      m.close(); toast(a ? 'Saved' : see.length ? `Number added · ${see.length} member${see.length === 1 ? '' : 's'} can see all its chats` : 'Number added', 'ok');
       if (!a) await api(`/wa/accounts/${x.id}/link`, { method: 'POST' }).catch((e) => toast(e.message, 'err')); // show its QR code
       await loadWaAccounts(); done();
     } catch (e) { toast(e.message, 'err'); }

@@ -176,10 +176,12 @@ r.use('/conversations/:id', (req, res, next) => {
   return accounts.canConv(req.user, req.params.id) ? next() : res.status(403).json({ error: 'You do not have access to this chat' });
 });
 r.get('/conversations', (req, res) => {
-  const { filter = 'all', status = 'open', q = '', label = '', account = '' } = req.query;
+  const { filter = 'all', status = 'open', q = '', label = '', account = '', id = '' } = req.query;
+  const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 20000);
   const vis = accounts.convWhere(req.user);
   const where = [vis.sql]; const args = [...vis.args];
   if (account) { where.push('cv.account_id=?'); args.push(Number(account)); }
+  if (id) { where.push('cv.id=?'); args.push(Number(id)); }
   if (status !== 'all') { where.push('cv.status=?'); args.push(status); }
   if (filter === 'mine') { where.push('cv.assigned_to=?'); args.push(req.user.id); }
   if (filter === 'unassigned') where.push('cv.assigned_to IS NULL');
@@ -188,7 +190,7 @@ r.get('/conversations', (req, res) => {
   const rows = db.prepare(`SELECT cv.*, c.name, c.phone, c.jid, c.ledger, c.type, c.opted_out, u.name assignee, a.name account_name, a.kind account_kind,
     (c.jid LIKE '%@g.us') is_group
     FROM conversations cv JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=cv.assigned_to LEFT JOIN wa_accounts a ON a.id=cv.account_id
-    WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT 200`).all(...args);
+    WHERE ${where.join(' AND ')} ORDER BY cv.last_at DESC LIMIT ?`).all(...args, limit);
   // Tally messages only: the preview, time and unread count come from what they may read, not from the whole chat
   const tallyIds = new Set(accounts.tallyOnly(req.user));
   if (tallyIds.size) {
@@ -209,10 +211,10 @@ r.get('/conversations/:id/messages', (req, res) => {
   // Tally-only members read the customer's replies in chats with a Tally message; elsewhere unread stays for the others
   const accId = db.prepare('SELECT account_id FROM conversations WHERE id=?').get(req.params.id)?.account_id;
   if (!accounts.tallyOnly(req.user).includes(accId) || accounts.hasTally(req.params.id)) db.prepare('UPDATE conversations SET unread=0 WHERE id=?').run(req.params.id);
-  // newest 500 (big groups and imported history), oldest first
-  const mv = accounts.msgWhere(req.user);
+  // newest `limit` messages (default 500; the Inbox asks for more with "Load earlier messages"), oldest first
+  const mv = accounts.msgWhere(req.user); const limit = Math.min(Math.max(Number(req.query.limit) || 500, 1), 100000);
   res.json(db.prepare(`SELECT * FROM (SELECT m.*, u.name sender FROM messages m JOIN conversations cv ON cv.id=m.conversation_id LEFT JOIN users u ON u.id=m.sent_by
-    WHERE m.conversation_id=? AND ${mv.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT 500) ORDER BY created_at, id`).all(req.params.id, ...mv.args));
+    WHERE m.conversation_id=? AND ${mv.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT ?) ORDER BY created_at, id`).all(req.params.id, ...mv.args, limit));
 });
 r.post('/conversations/:id/assign', (req, res) => {
   const uid = req.body.userId || null;

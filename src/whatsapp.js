@@ -21,7 +21,8 @@ const accounts = require('./accounts');
 let baileys;
 const STATUS = { 0: 'failed', 1: 'pending', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'read' };
 const DEMO = String(process.env.WA_MOCK).toLowerCase() === 'true';
-const HISTORY_PER_CHAT = 40; const HISTORY_MAX = 4000; // messages imported when a number is linked
+// history imported when a number is linked: every chat and group with all its messages (WhatsApp sends it in batches)
+const HISTORY_PER_CHAT = Infinity; const HISTORY_MAX = 200000; // per batch
 
 /* ---------------------------------------------------------------- sessions */
 const sessions = new Map(); // accountId -> session
@@ -128,6 +129,9 @@ async function startAccount(id) {
     logger: pino({ level: 'silent' }),
     browser: Browsers ? Browsers.windows('Tally Connector') : ['Tally Connector', 'Chrome', '1.0'],
     markOnlineOnConnect: false,
+    // the whole chat history (groups included) when a number is linked; without these Baileys imports none of it
+    syncFullHistory: true,
+    shouldSyncHistoryMessage: () => true,
   });
   s.sock = sock;
   const live = () => gen === s.gen;
@@ -291,7 +295,7 @@ function importHistory(s, chats, messages) {
     }
   })();
   if (n) {
-    console.log(`WhatsApp (${s.id}): imported ${n} message(s) from recent chats`);
+    console.log(`WhatsApp (${s.id}): imported ${n} message(s) from chat history`);
     inbox.emitTo(inbox.accRooms(s.id), 'conversation', { accountId: s.id, reload: true });
   }
 }
