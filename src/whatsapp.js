@@ -4,7 +4,7 @@
  * Several numbers can be linked (see accounts.js): a Company number or a team member's own number. Each has its own
  * session (number 1 keeps the original folder data/wa-auth, others use data/wa-auth-<id>), its own sending queue and
  * its own sending limits. Everything that does not name a number (Tally, automation, reminders) uses the number of the
- * Tally company it works for (Settings > Companies), else the main number. One plan per Tally serial, paid per WhatsApp number.
+ * Tally company it works for (Settings > Companies), else the main number. One plan per Tally serial, priced per user; one WhatsApp number included, more as an add-on.
  *
  * Chats include groups (one chat per group, messages show who wrote them) and messages sent from the phone itself.
  * Right after linking, WhatsApp shares recent chats; they are imported so the inbox starts with the existing chats.
@@ -60,7 +60,7 @@ function demoSock(s) {
   };
 }
 
-/* ---- Subscription: one plan per Tally serial number, priced per WhatsApp number (numbers beyond the paid ones pause) */
+/* ---- Subscription: one plan per Tally serial number, one number included, more as an add-on (numbers beyond the paid ones pause) */
 function pausedReason(accountId) {
   const licence = require('./licence');
   const lic = licence.status();

@@ -57,6 +57,9 @@ function login(email, password, ip = '') {
     throw Object.assign(new Error('Incorrect email or password.'), { status: 401 });
   }
   fails.delete(`e:${email}|${ip}`);
+  // per-user plan: members beyond the users the plan pays for cannot sign in
+  const seat = require('./licence').userLimit(u.id);
+  if (seat) throw Object.assign(new Error(seat), { status: 403 });
   db.prepare("UPDATE users SET last_login=datetime('now') WHERE id=?").run(u.id);
   const mustChange = !!u.must_change || isDefaultPassword(u.password);
   // the server holds this session to "change your password" only (requireAuth), not just the dashboard
@@ -154,6 +157,7 @@ function verify(token) {
     const p = jwt.verify(token, SECRET);
     const u = db.prepare('SELECT active, pw_changed_at, must_change FROM users WHERE id=?').get(p.id);
     if (!u || !u.active) return null;
+    if (require('./licence').userLimit(p.id)) return null; // beyond the paid users (plan reduced): signed out
     if (u.pw_changed_at && p.iat < Math.floor(Date.parse(u.pw_changed_at.replace(' ', 'T') + 'Z') / 1000)) return null;
     return { ...p, mustChange: !!u.must_change };
   } catch { return null; }

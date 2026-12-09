@@ -7,9 +7,14 @@
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
  *
- * One plan per TallyPrime serial number, priced per WhatsApp number: the licence says how many numbers it pays for
- * (Licentic maxLimits "user-limit", the quantity chosen at checkout; 1 when not set). The main number and the numbers
- * added first use the paid places; numbers beyond them are paused with "add numbers to your plan".
+ * One plan per TallyPrime serial number, priced per user, with WhatsApp numbers as an add-on:
+ *  - The main plan's quantity (Licentic maxLimits "user-limit", chosen at checkout; 1 when not set) is the number of
+ *    dashboard users (admin and team members who sign in). Admins come first, then the oldest members; members beyond
+ *    the paid users cannot sign in, and no member can be added or re-enabled beyond them.
+ *  - The main plan includes 1 WhatsApp number (INCLUDED_NUMBERS). More numbers are bought as a separate Licentic plan whose name
+ *    contains "number" (e.g. "Extra WhatsApp number"; LICENTIC_NUMBERS_PLAN in .env names it exactly). Its quantity
+ *    is the number of extra numbers; every active add-on licence of this account (not bound to another Tally serial)
+ *    counts. The main number and the numbers added first use the paid places; numbers beyond them are paused.
  * Every company of that serial is covered.
  * The first time the plan is active with Tally running, it is bound to Tally's serial number (kept per licence key, also
  * after signing out); on a Tally with another serial it does not work ("each Tally serial needs its own plan").
@@ -28,6 +33,10 @@ const DEFAULT_PRODUCT = 'TALLY-WHATSAPP-CONNECTOR_UFPP';
 const PRODUCT = (process.env.LICENTIC_PRODUCT || DEFAULT_PRODUCT).trim(); // product code (pricing, sign-up)
 const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
 const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no free plan (paid subscription only)
+// add-on plan for extra WhatsApp numbers: its exact name, else any plan whose name contains "number"
+const NUMBERS_PLAN = (process.env.LICENTIC_NUMBERS_PLAN || '').trim().toLowerCase();
+const isNumbersPlan = (name) => { const n = String(name || '').trim().toLowerCase(); return !!n && (NUMBERS_PLAN ? n === NUMBERS_PLAN : /number/.test(n)); };
+const INCLUDED_NUMBERS = 1; // WhatsApp numbers included in the main (per-user) plan
 const TENANT = process.env.LICENTIC_TENANT || '';
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
 const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
@@ -123,14 +132,17 @@ function check({ force = false } = {}) {
           r = await call('GET', '/api/renewal/my-licenses', null, s.token);
         }
         // my-licenses lists only licences bought at checkout; own-licenses also has the ones the seller assigned by hand
-        const own = await call('GET', '/api/license/own-licenses', null, s.token).catch(() => ({}));
+        let ownOk = true;
+        const own = await call('GET', '/api/license/own-licenses', null, s.token).catch(() => { ownOk = false; return {}; });
         const ownList = own.licenses || own.data?.licenses || [];
         const bought = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])];
         const keys = new Set(bought.map((l) => l.licenseKey).filter(Boolean));
         const assigned = ownList.filter((l) => !l.licenseKey || !keys.has(l.licenseKey)).map((l) => ({
           product: l.productId?.name || '', licenseType: l.licenseTypeId?.name || '', licenseKey: l.licenseKey || '', status: l.status,
           endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
-        const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
+        const mineAll = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
+        const all = mineAll.filter((l) => !isNumbersPlan(l.licenseType)); // the main (per-user) plan
+        const addonList = mineAll.filter((l) => isNumbersPlan(l.licenseType)); // extra WhatsApp numbers
         all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
         // one plan per Tally serial: prefer the active licence already bound to this Tally's serial, then one not bound yet
         const cur = currentSerial(); const bound = bindings();
@@ -138,13 +150,21 @@ function check({ force = false } = {}) {
         const mine = cur && all.filter(usable).find((l) => l.licenseKey && bound[l.licenseKey] === cur);
         const free = all.filter(usable).find((l) => !l.licenseKey || !bound[l.licenseKey]);
         const best = mine || (cur ? free : null) || all.pop();
-        // WhatsApp numbers this licence pays for (the full licence from own-licenses carries maxLimits)
-        const full = best?.licenseKey ? ownList.find((l) => l.licenseKey === best.licenseKey) : null;
-        // own-licenses not answered this time (network): keep the count last read for this same licence, never drop to 1
+        // users this licence pays for (the full licence from own-licenses carries maxLimits)
+        const fullOf = (l) => (l?.licenseKey ? ownList.find((x) => x.licenseKey === l.licenseKey) : null);
+        // own-licenses not answered this time (network): keep the counts last read for the same licences, never drop to 1
         const prev = load();
-        const numbers = full ? numbersOf(full) : (prev.licenseKey && prev.licenseKey === best?.licenseKey && Number(prev.numbers) > 0 ? Number(prev.numbers) : numbersOf(best));
+        const same = !ownOk && prev.licenseKey && prev.licenseKey === best?.licenseKey;
+        const users = same && Number(prev.users) > 0 ? Number(prev.users) : numbersOf(fullOf(best) || best);
+        // extra-number add-ons usable here: unbound, or bound to this Tally (or to the main plan's Tally when Tally is not open)
+        const target = cur || (best?.licenseKey ? bound[best.licenseKey] : '') || '';
+        const prevAddons = Array.isArray(prev.addons) ? prev.addons : [];
+        const addons = addonList.filter(usable).filter((l) => !l.licenseKey || !bound[l.licenseKey] || !target || bound[l.licenseKey] === target).map((l) => {
+          const old = prevAddons.find((a) => a.key && a.key === l.licenseKey);
+          return { key: l.licenseKey || '', plan: l.licenseType || '', endDate: l.endDate, count: !ownOk && old ? old.count : numbersOf(fullOf(l) || l) };
+        });
         s = store({ ...prev, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
-          numbers,
+          users, addons, numbers: undefined,
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
@@ -157,7 +177,7 @@ function check({ force = false } = {}) {
   return checking;
 }
 
-/** Paid WhatsApp numbers of a licence: Licentic's user limit (plan base plus numbers bought), at least 1 */
+/** Quantity of a licence: Licentic's user limit (users on the main plan, extra numbers on the add-on), at least 1 */
 function numbersOf(l) {
   const m = l?.maxLimits || {};
   for (const k of ['user-limit', 'users', 'user']) { const v = Number(m instanceof Map ? m.get(k) : m[k]); if (v > 0) return Math.floor(v); }
@@ -165,14 +185,34 @@ function numbersOf(l) {
 }
 /** Numbers set up in the connector, in the order they get the paid places: main number first, then oldest */
 const numberOrder = () => require('./accounts').list().map((a) => a.id);
-/** Paid places on the plan (Infinity in safe mode, where nothing is checked) */
-const paidNumbers = (s = load()) => (SAFE ? Infinity : Math.max(1, Number(s.numbers) || 1));
+/** Extra numbers from add-on licences still running */
+const extraNumbers = (s = load()) => (Array.isArray(s.addons) ? s.addons : []).filter((a) => a.endDate && new Date(a.endDate) > new Date()).reduce((n, a) => n + (Number(a.count) || 0), 0);
+/** Paid WhatsApp numbers: the included one plus add-ons (Infinity in safe mode, where nothing is checked).
+ *  A state saved before per-user pricing (numbers, no users) keeps its old count until the next check. */
+const paidNumbers = (s = load()) => (SAFE ? Infinity : s.users === undefined && Number(s.numbers) > 0 ? Number(s.numbers) : INCLUDED_NUMBERS + extraNumbers(s));
+/** Paid dashboard users (Infinity in safe mode, or before any plan was read) */
+const paidUsers = (s = load()) => (SAFE || !(Number(s.users) > 0) ? Infinity : Math.floor(Number(s.users)));
 /** Why this WhatsApp number cannot be used although the plan is active (beyond the numbers paid for), else null */
 function numberLimit(accountId) {
   const paid = paidNumbers(); if (!Number.isFinite(paid)) return null;
   const pos = numberOrder().indexOf(Number(accountId));
   if (pos < 0 || pos < paid) return null;
-  return `Your plan pays for ${paid} WhatsApp number${paid === 1 ? '' : 's'} and this is number ${pos + 1}. Add numbers to your plan (Subscription > Add WhatsApp numbers), or remove a number you no longer use.`;
+  return `Your plan pays for ${paid} WhatsApp number${paid === 1 ? '' : 's'} and this is number ${pos + 1}. Add WhatsApp numbers to your plan (Subscription > Add WhatsApp numbers), or remove a number you no longer use.`;
+}
+/* ---- Users: admins first, then the oldest members, take the paid places */
+const userOrder = () => require('./db').prepare("SELECT id FROM users WHERE active=1 ORDER BY role='admin' DESC, id").all().map((u) => u.id);
+/** Why this dashboard login cannot be used (beyond the users the plan pays for), else null */
+function userLimit(userId) {
+  const paid = paidUsers(); if (!Number.isFinite(paid)) return null;
+  const pos = userOrder().indexOf(Number(userId));
+  if (pos < 0 || pos < paid) return null;
+  return `Your company's plan pays for ${paid} user${paid === 1 ? '' : 's'} and this login is not one of them. Ask your admin to add users to the plan (Subscription > Add users).`;
+}
+/** Throws when one more active user does not fit in the plan */
+function assertUserSeat() {
+  const paid = paidUsers(); if (!Number.isFinite(paid)) return;
+  const used = userOrder().length;
+  if (used >= paid) throw Object.assign(new Error(`Your plan pays for ${paid} user${paid === 1 ? '' : 's'} and ${used === 1 ? 'it is' : `all ${used} are`} in use. Add users to the plan (Subscription > Add users), or disable a member first.`), { status: 402 });
 }
 
 /* ---- Tally serial binding: { licenseKey: serial } in settings raw 'licenceSerials' (not cleared by signing out) */
@@ -182,9 +222,15 @@ const boundSerial = (s = load()) => (s.licenseKey ? bindings()[s.licenseKey] || 
 /** The plan is active and Tally is running with a serial: bind the plan to that serial (once) */
 function bindSerial() {
   const s = load(); const cur = currentSerial();
-  if (!cur || !s.licenseKey || SAFE || boundSerial(s)) return;
+  if (!cur || !s.licenseKey || SAFE) return;
   if (s.status !== 'active' || !s.endDate || new Date(s.endDate) <= new Date()) return;
-  settings.setRaw('licenceSerials', JSON.stringify({ ...bindings(), [s.licenseKey]: cur }));
+  const b = bindings(); const add = {};
+  if (!b[s.licenseKey]) add[s.licenseKey] = cur;
+  // extra-number add-ons go with the main plan's Tally
+  const target = b[s.licenseKey] || cur;
+  for (const a of Array.isArray(s.addons) ? s.addons : []) if (a.key && !b[a.key] && target === cur) add[a.key] = cur;
+  if (!Object.keys(add).length) return;
+  settings.setRaw('licenceSerials', JSON.stringify({ ...b, ...add }));
   console.log(`[licence] plan bound to Tally serial ${cur}`);
 }
 const maskSn = (x) => (x ? String(x).replace(/.(?=.{3})/g, '•') : '');
@@ -226,9 +272,11 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
-    // one plan per Tally serial, priced per WhatsApp number: paid places and numbers set up
+    // one plan per Tally serial, priced per user; WhatsApp numbers: one included, more as an add-on
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
+    users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length,
     numbers: Number.isFinite(paidNumbers(s)) ? paidNumbers(s) : null, numbersUsed: numberOrder().length,
+    includedNumbers: INCLUDED_NUMBERS, extraNumbers: extraNumbers(s),
   };
 }
 
@@ -260,7 +308,7 @@ async function plans() {
     const cycles = p.cycles || p.billing || {};
     const fixedDays = Number(p.fixedDays) || 0;
     const link = p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}` : '');
-    return { name: p.name || p.plan, price: p.unitPrice, users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
+    return { name: p.name || p.plan, price: p.unitPrice, numbersAddon: isNumbersPlan(p.name || p.plan) || /number/i.test(p.usersUnit || ''), users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
       features: p.features || [], fixedDays, term: fixedDays ? cycles.monthly || null : null, cycles: fixedDays ? {} : cycles,
       checkoutUrl: !link || fixedDays || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=yearly` };
   });
@@ -337,4 +385,4 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { numberLimit, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { numberLimit, userLimit, assertUserSeat, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };

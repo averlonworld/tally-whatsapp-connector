@@ -1164,13 +1164,14 @@ async function pageSubscription() {
   if (lic.safeMode) { M.innerHTML = `<div class="card"><h3>Safe mode</h3><p class="mut" style="margin:0">WhatsApp is simulated (nothing reaches anyone), so the subscription is not checked. Start the connector normally to use your plan.</p></div>`; return; }
   if (!lic.configured) { M.innerHTML = `<div class="card"><h3>Subscription not set up</h3><p class="mut" style="margin:0">${esc(lic.message)}</p></div>`; return; }
   const admin = isAdmin();
-  const statusCard = !lic.email ? '' : `<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><div class="grow">
+  const statusCard = !lic.email ? '' : `<div class="card"><div style="display:flex;gap:14px;align-items:flex-start;flex-wrap:wrap"><div style="flex:1 1 420px;min-width:280px">
       <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
       ${lic.endDate ? `<div>${lic.daysLeft !== null && lic.daysLeft <= 0 ? 'Ended on' : 'Valid till'} <b>${esc(lic.endText)}</b>${lic.daysLeft > 0 ? ` · ${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'} left` : ''}${lic.autoRenew ? ' · auto-renew on' : ''}</div>` : ''}
       <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div>
-      ${lic.numbers ? `<div style="margin-top:6px">${ic('phone')} WhatsApp numbers: <b>${lic.numbers} paid</b> · ${lic.numbersUsed} set up${lic.numbersUsed > lic.numbers ? ` <span class="pill bad">${lic.numbersUsed - lic.numbers} paused</span>` : ''}</div>` : ''}
-      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies, priced per WhatsApp number.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">${admin && lic.active ? `<button id="lcAdd">${ic('plus')} Add WhatsApp numbers</button>` : ''}<button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
+      ${lic.users ? `<div style="margin-top:6px">${ic('users')} Users: <b>${lic.users} paid</b> · ${lic.usersUsed} active${lic.usersUsed > lic.users ? ` <span class="pill bad">${lic.usersUsed - lic.users} cannot sign in</span>` : ''}</div>` : ''}
+      ${lic.numbers ? `<div style="margin-top:4px">${ic('phone')} WhatsApp numbers: <b>${lic.numbers} paid</b>${lic.users ? ` (${lic.includedNumbers} included${lic.extraNumbers ? ` + ${lic.extraNumbers} extra` : ''})` : ''} · ${lic.numbersUsed} set up${lic.numbersUsed > lic.numbers ? ` <span class="pill bad">${lic.numbersUsed - lic.numbers} paused</span>` : ''}</div>` : ''}
+      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies. It is priced per user and includes ${lic.includedNumbers || 1} WhatsApp number; extra numbers are an add-on.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex:0 1 auto;max-width:100%">${admin && lic.active ? `<button id="lcUsers">${ic('plus')} Add users</button><button id="lcAdd">${ic('plus')} Add WhatsApp numbers</button>` : ''}<button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
     ${!lic.active ? `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c)"><b>WhatsApp is paused.</b> ${esc(lic.message)} Queued documents go out automatically once the plan is active.</div>` : ''}
     ${lic.notice ? `<div class="hint" style="margin-top:8px">${esc(lic.notice)}</div>` : ''}</div>`;
   const signIn = `<div class="card"><h3>Sign in with your Licentic account</h3><p class="mut" style="margin-top:0">Use the email and password of your Licentic customer account (the one your licence was issued to).</p>
@@ -1187,19 +1188,36 @@ async function pageSubscription() {
       <div id="lcPlans" class="mut" style="margin-top:12px">Loading plans…</div>
       <div class="hint" style="margin-top:10px">After paying, come back and press <b>Check again</b>. WhatsApp turns back on by itself, no new QR scan needed.</div></div>`;
   $('#lcCheck')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { lic = await api('/license/check', { method: 'POST' }); toast(lic.active ? 'Subscription is active' : lic.message, lic.active ? 'ok' : 'err'); } catch (err) { toast(err.message, 'err'); } pageSubscription(); });
-  // more WhatsApp numbers: Licentic's checkout for the same plan with the new total (an upgrade of the active licence)
-  $('#lcAdd')?.addEventListener('click', async () => {
-    const plans = await api('/license/plans').catch(() => []);
-    const p = plans.find((x) => lic.plan && String(x.name).toLowerCase() === lic.plan.toLowerCase()) || plans.find((x) => !x.free) || plans[0];
-    if (!p?.checkoutUrl) return toast('No plan to buy from. Open the Licentic portal or raise a ticket.', 'err');
-    const want = Math.max(lic.numbersUsed, (lic.numbers || 1) + 1);
-    const m = modal({ title: 'Add WhatsApp numbers', body: `<p class="mut" style="margin-top:0">Your plan pays for <b>${lic.numbers || 1}</b> number${(lic.numbers || 1) === 1 ? '' : 's'}; ${lic.numbersUsed} ${lic.numbersUsed === 1 ? 'is' : 'are'} set up here. Each WhatsApp number costs <b>₹${Number(p.price || 0).toLocaleString('en-IN')}</b> + GST per ${p.fixedDays === 365 ? 'year' : (p.fixedDays ? p.fixedDays + ' days' : 'month')}.</p>
-      <label class="f">Total WhatsApp numbers on the plan</label><input id="lcN" type="number" min="${(lic.numbers || 1) + 1}" value="${want}" style="max-width:140px">
+  // Licentic checkout with the new total quantity (an upgrade of the active licence: this year's payment is credited)
+  const money0 = (n) => '₹' + Number(n || 0).toLocaleString('en-IN');
+  const termOf = (p) => (p.fixedDays === 365 ? 'year' : p.fixedDays ? p.fixedDays + ' days' : 'month');
+  const buyMore = ({ title, plan, have, used, unit, units, field, note }) => {
+    const want = Math.max(used, have + 1);
+    const m = modal({ title, body: `<p class="mut" style="margin-top:0">${note} Each ${unit} costs <b>${money0(plan.price)}</b> + GST per ${termOf(plan)}.</p>
+      <label class="f">${field}</label><input id="lcN" type="number" min="${have + 1}" value="${want}" style="max-width:140px">
       <div class="hint" style="margin-top:8px">Licentic's checkout opens with this total; what you already paid for this year is credited. After paying, press <b>Check again</b>.</div>`,
       foot: '<button class="sec" data-c>Cancel</button><button data-ok>Continue to checkout</button>' });
     $('[data-c]', m.el).onclick = () => m.close();
-    $('[data-ok]', m.el).onclick = () => { const n = Math.max((lic.numbers || 1) + 1, parseInt($('#lcN', m.el).value, 10) || want);
-      const u = new URL(p.checkoutUrl); u.searchParams.set('users', String(n)); window.open(u.toString(), '_blank', 'noopener'); m.close(); };
+    $('[data-ok]', m.el).onclick = () => { const n = Math.max(have + 1, parseInt($('#lcN', m.el).value, 10) || want);
+      const u = new URL(plan.checkoutUrl); u.searchParams.set('users', String(n)); window.open(u.toString(), '_blank', 'noopener'); m.close(); };
+  };
+  // more users: the main (per-user) plan with the new total
+  $('#lcUsers')?.addEventListener('click', async () => {
+    const plans = await api('/license/plans').catch(() => []); const main = plans.filter((x) => !x.numbersAddon);
+    const p = main.find((x) => lic.plan && String(x.name).toLowerCase() === lic.plan.toLowerCase()) || main.find((x) => !x.free) || main[0];
+    if (!p?.checkoutUrl) return toast('No plan to buy from. Open the Licentic portal or raise a ticket.', 'err');
+    const have = lic.users || 1;
+    buyMore({ title: 'Add users', plan: p, have, used: lic.usersUsed || 1, unit: 'user', field: 'Total users on the plan',
+      note: `Your plan pays for <b>${have}</b> user${have === 1 ? '' : 's'} (people who sign in to this dashboard); ${lic.usersUsed} ${lic.usersUsed === 1 ? 'is' : 'are'} active.` });
+  });
+  // more WhatsApp numbers: the extra-number add-on plan with the new total of extra numbers
+  $('#lcAdd')?.addEventListener('click', async () => {
+    const plans = await api('/license/plans').catch(() => []);
+    const p = plans.find((x) => x.numbersAddon && x.checkoutUrl);
+    if (!p) return toast('Extra WhatsApp numbers are not on sale yet. Raise a ticket under Support and we will add them for you.', 'err');
+    const inc = lic.includedNumbers || 1; const extra = lic.extraNumbers || 0;
+    buyMore({ title: 'Add WhatsApp numbers', plan: p, have: extra, used: Math.max(0, (lic.numbersUsed || 0) - inc), unit: 'extra WhatsApp number', field: 'Total extra WhatsApp numbers',
+      note: `Your plan includes <b>${inc}</b> WhatsApp number${extra ? ` and you have <b>${extra}</b> extra` : ''}; ${lic.numbersUsed} ${lic.numbersUsed === 1 ? 'is' : 'are'} set up here.` });
   });
   $('#lcOut')?.addEventListener('click', async () => { if (!await confirmBox('Sign out of Licentic?', 'WhatsApp will be paused until you sign in again.', 'Sign out', true)) return; lic = await api('/license/logout', { method: 'POST' }); pageSubscription(); });
   let mfaToken = null;
@@ -1227,7 +1245,7 @@ async function pageSubscription() {
     const money = (n) => (n || n === 0 ? '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '');
     $('#lcPlans').innerHTML = plans.length ? `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px">${plans.map((p) => {
       const y = p.cycles?.yearly; const m = p.cycles?.monthly; const t = p.term; const cur = lic.plan && p.name && lic.plan.toLowerCase() === String(p.name).toLowerCase();
-      const per = /number/i.test(p.unit || p.unitLabel || '') ? 'WhatsApp number' : (p.unit || 'user').replace(/s$/, '');
+      const per = p.numbersAddon || /number/i.test(p.unit || p.unitLabel || '') ? 'WhatsApp number' : (p.unit || 'user').replace(/s$/, '');
       const termText = p.fixedDays === 365 ? 'year' : `${p.fixedDays} days`;
       return `<div style="border:1px solid ${cur ? 'var(--green, #16a34a)' : 'var(--bd)'};border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px">
         <div style="display:flex;align-items:center;gap:6px"><b class="grow" style="font-size:15px">${esc(p.name)}</b>${cur ? '<span class="pill ok">Current</span>' : ''}</div>
@@ -1235,6 +1253,7 @@ async function pageSubscription() {
         <div class="mut" style="font-size:12px">${t ? `${money(t.total)} incl. GST · ` : ''}valid ${p.fixedDays} days · one ${esc(per)} each</div>`
         : `<div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
         ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}`}
+        <div class="mut" style="font-size:12px">${p.numbersAddon ? 'Extra WhatsApp numbers for your plan (needs the main plan)' : `Per dashboard user · includes ${lic.includedNumbers || 1} WhatsApp number`}</div>
         <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 6).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
         ${p.checkoutUrl ? `<a class="btn${cur ? ' sec' : ''}" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">${cur ? 'Renew' : 'Buy'} ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px;margin-top:auto">Contact us for this plan</span>'}</div>`; }).join('')}</div>`
       : `<div>No plans published yet. <a href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">Open the Licentic portal</a> or raise a ticket under Support.</div>`;
@@ -1283,10 +1302,10 @@ async function pageSupport() {
 /* ---------- Team ---------- */
 async function pageTeam() {
   users = await api('/users');
-  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
+  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'}</span>` : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
     <table class="tbl"><thead><tr><th>Member</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name)}<div><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="pill">You</span>' : ''}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
-      <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${u.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Disabled</span>'}</td>
+      <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${!u.active ? '<span class="pill bad">Disabled</span>' : u.overPlan ? '<span class="pill bad" title="Beyond the users your plan pays for: cannot sign in. Add users under Subscription.">Not in plan</span>' : '<span class="pill ok">Active</span>'}</td>
       <td class="right nowrap">${isAdmin() || u.id === me.id ? `<button class="ghost sm" data-pw="${u.id}">Change password</button>` : ''}${isAdmin() && u.id !== me.id ? ` <button class="ghost sm" data-role="${u.id}" data-r="${u.role === 'admin' ? 'agent' : 'admin'}">Make ${u.role === 'admin' ? 'agent' : 'admin'}</button> <button class="sec sm" data-tog="${u.id}" data-a="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including the subscription, automation, settings, team and every WhatsApp number with all its chats.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents and reply to chats on the WhatsApp numbers an admin gives them: all chats of a number, or its unassigned chats and chats assigned to them. Their own WhatsApp, if linked, is theirs to see.</p></div></div>
@@ -1297,7 +1316,7 @@ async function pageTeam() {
     $('[data-c]', m.el).onclick = () => m.close();
     $('[data-ok]', m.el).onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); m.close(); toast('Member added', 'ok'); pageTeam(); } catch (e) { toast(e.message, 'err'); } };
   });
-  $$('[data-tog]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); pageTeam(); }));
+  $('[data-tog]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
   $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
     try { const r = await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); if (r.token) { token = r.token; try { localStorage.setItem('token', token); } catch { /* */ } } toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
@@ -1347,7 +1366,7 @@ async function paneNumbers(P) {
       <b>Link several WhatsApp numbers</b>: a <b>Company number</b> shared by the team, or a team member's <b>own WhatsApp</b>. Every chat on a linked number, groups included, comes into the Inbox.
       For each number the admin chooses who can see it: <b>All chats</b> or <b>Unassigned + own chats</b> (chats assigned to them), and what they read: the <b>Full WhatsApp history</b> or <b>Tally messages only</b>. Admins see every number; the owner of an individual number always sees its chats.
       Each Tally company sends its documents, automation and reminders from the Company number chosen for it (default: the <b>Main</b> number); a campaign or a new chat can pick any number.
-      ${admin ? `<div class="hint" style="margin-top:6px">${ic('book')} One plan per Tally serial number covers every company of that Tally and is paid per WhatsApp number (Subscription &gt; Add WhatsApp numbers)${r.serial?.serial ? ` (this Tally: serial <b>${esc(r.serial.serial)}</b>${r.serial.companies.length ? `, companies: ${r.serial.companies.map(esc).join(', ')}` : ''})` : r.serial?.edu ? ' (this Tally is in Educational mode: no serial number)' : ''}. Choose which number each company sends from in <a href="#settings?tab=companies">Settings → Companies</a>.</div>` : ''}
+      ${admin ? `<div class="hint" style="margin-top:6px">${ic('book')} One plan per Tally serial number covers every company of that Tally. It is priced per user and includes one WhatsApp number; more numbers are an add-on (Subscription &gt; Add WhatsApp numbers)${r.serial?.serial ? ` (this Tally: serial <b>${esc(r.serial.serial)}</b>${r.serial.companies.length ? `, companies: ${r.serial.companies.map(esc).join(', ')}` : ''})` : r.serial?.edu ? ' (this Tally is in Educational mode: no serial number)' : ''}. Choose which number each company sends from in <a href="#settings?tab=companies">Settings → Companies</a>.</div>` : ''}
       ${r.safeMode ? '<div class="hint" style="margin-top:6px">Safe mode: numbers are simulated, nothing is sent.</div>' : ''}</div>
       ${admin ? `<button id="naAdd">${ic('plus')} Add number</button>` : ''}</div></div>
     ${waAccounts.map(card).join('') || empty('phone', 'No WhatsApp number you can see', 'Ask an admin to give you access to a number.')}`;
@@ -1492,7 +1511,7 @@ async function pageSettings(params) {
     const sn = d.serial || {};
     P.innerHTML = `${ro}<div class="card" style="background:var(--brand-l);border:0;margin-bottom:16px"><div style="display:flex;gap:12px;align-items:flex-start"><span style="color:var(--brand-d)">${ic('book')}</span><div class="grow">
         ${sn.serial ? `<b>Tally serial number ${esc(sn.serial)}</b>${sn.companies.length ? ` · companies: ${sn.companies.map(esc).join(', ')}` : ''}` : sn.edu ? '<b>This Tally is in Educational mode</b> (no serial number)' : '<b>Tally serial number not read yet</b>: open TallyPrime with a company loaded.'}
-        <div class="mut" style="font-size:12.5px;margin-top:4px">One plan per Tally serial number covers all its companies, paid per WhatsApp number. Each company can send from its own Company number${multi ? '' : ' (add more under <a href="#settings?tab=numbers">WhatsApp numbers</a>)'}.</div></div></div></div>
+        <div class="mut" style="font-size:12.5px;margin-top:4px">One plan per Tally serial number covers all its companies; extra WhatsApp numbers are an add-on to the plan. Each company can send from its own Company number${multi ? '' : ' (add more under <a href="#settings?tab=numbers">WhatsApp numbers</a>)'}.</div></div></div></div>
       <div class="card"><h3>Companies in Tally</h3><p class="mut" style="margin-top:0">Several Tally companies can share one WhatsApp number, or each can have its own. Choose where WhatsApp works; in other companies the Tally add-on stays quiet. The company's name goes on its messages and PDFs automatically. Each company can switch automation on or off for itself (<i>As main</i> = use the Automation page).</p>
       ${multi ? `<label class="f" style="margin-top:0">Which number Tally sends from</label><div class="seg" id="coTn" style="margin-bottom:6px"><button data-k="company" class="${d.tallyNumber !== 'choose' ? 'on' : ''}">Always the company's number</button><button data-k="choose" class="${d.tallyNumber === 'choose' ? 'on' : ''}">Choose in Tally when sending</button></div>
         <div class="hint" style="margin-bottom:14px"><i>Always the company's number</i>: everything from Tally goes out from the number set for the company below. <i>Choose in Tally</i>: Tally's Send on WhatsApp screen shows <b>Send from WhatsApp number</b> (preset to the company's number), so each invoice, statement or reminder can go from any Company number.</div>` : ''}

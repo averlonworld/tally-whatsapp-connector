@@ -576,12 +576,14 @@ r.post('/notifications/read', (req, res) => {
 // ---- Team ----
 r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.role,u.active,u.last_login,
   (SELECT COUNT(*) FROM conversations WHERE assigned_to=u.id AND status='open') open_chats,
-  (SELECT COUNT(*) FROM messages WHERE sent_by=u.id) sent FROM users u ORDER BY u.id`).all()));
+  (SELECT COUNT(*) FROM messages WHERE sent_by=u.id) sent FROM users u ORDER BY u.id`).all()
+  .map((u) => ({ ...u, overPlan: !!(u.active && licence.userLimit(u.id)) })))); // beyond the paid users: cannot sign in
 r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
   const { name, email, password, role } = req.body;
   if (!name || !email || !password) throw new Error('Name, email and password required');
   const bad = auth.passwordProblem(password, email); if (bad) throw new Error('Password: ' + bad);
   if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(String(email).trim())) throw new Error('A user with this email already exists');
+  licence.assertUserSeat(); // priced per user: only as many active members as the plan pays for
   // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
   const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
     .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
@@ -594,6 +596,7 @@ r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(
   const { name, role, active, password } = req.body;
   if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
   if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);
+  if (active && !db.prepare('SELECT active FROM users WHERE id=?').get(req.params.id)?.active) licence.assertUserSeat(); // re-enabling takes a paid place
   if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, req.params.id);
   if (role !== undefined || active !== undefined) inbox.syncRooms(); // what their open browsers receive
   if (password) {
