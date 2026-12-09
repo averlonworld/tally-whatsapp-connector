@@ -408,19 +408,17 @@ r.post('/support/tickets/:id/reply', wrap(async (req, res) => {
   db.prepare('UPDATE tickets SET status=?, replies=?, updated_at=? WHERE id=?').run(remote.status || t.status, JSON.stringify(remote.replies || []), remote.updatedAt || null, t.id);
   res.json({ ok: true });
 }));
-r.post('/support/tickets', wrap(async (req, res) => {
-  const type = TICKET_TYPES.includes(req.body.type) ? req.body.type : 'TECHNICAL_SUPPORT';
-  const subject = String(req.body.subject || '').trim(); let message = String(req.body.message || '').trim();
-  if (!subject || !message) throw new Error('Enter a subject and describe the problem');
-  const b = settings.get('business'); const lic = licence.status(); const me = db.prepare('SELECT name, email FROM users WHERE id=?').get(req.user.id) || {};
-  if (req.body.attach !== false) { // system details help support answer faster
+/** Saves a ticket and sends it to support (Licentic); throws "Saved, but not delivered" when Licentic cannot be reached */
+async function newTicket(userId, { type, subject, message, attach = true }) {
+  const b = settings.get('business'); const lic = licence.status(); const me = db.prepare('SELECT name, email FROM users WHERE id=?').get(userId) || {};
+  if (attach) { // system details help support answer faster
     const s = wa.getState();
     const jobsFailed = db.prepare("SELECT label, error FROM jobs WHERE status='failed' ORDER BY id DESC LIMIT 3").all();
     message += `\n\n--- System details (added by the connector) ---\nVersion: ${require('../package.json').version}\nWhatsApp: ${s.status}${s.error ? ' (' + s.error + ')' : ''}\nTally company: ${tally.currentCompany() || '-'}`
       + `\nPlan: ${lic.plan || '-'} (${lic.active ? 'active' : lic.reason}), till ${lic.endText || '-'}`
       + (jobsFailed.length ? `\nRecent failures: ${jobsFailed.map((j) => `${j.label}: ${j.error}`).join(' | ')}` : '');
   }
-  const row = db.prepare('INSERT INTO tickets (type, subject, message, created_by) VALUES (?,?,?,?)').run(type, subject, message, req.user.id);
+  const row = db.prepare('INSERT INTO tickets (type, subject, message, created_by) VALUES (?,?,?,?)').run(type, subject, message, userId);
   try {
     const t = await licence.submitTicket({ fullName: lic.name || me.name || b.name || 'Customer', email: lic.email || b.email || me.email, phoneNumber: b.phone || '',
       companyName: b.name || '', inquiryType: type, subject, message });
@@ -429,7 +427,23 @@ r.post('/support/tickets', wrap(async (req, res) => {
     db.prepare("UPDATE tickets SET status='NOT_SENT', error=? WHERE id=?").run(e.message, row.lastInsertRowid);
     throw new Error(`Saved, but not delivered to support yet: ${e.message}`);
   }
-  res.json(db.prepare('SELECT * FROM tickets WHERE id=?').get(row.lastInsertRowid));
+  return db.prepare('SELECT * FROM tickets WHERE id=?').get(row.lastInsertRowid);
+}
+r.post('/support/tickets', wrap(async (req, res) => {
+  const type = TICKET_TYPES.includes(req.body.type) ? req.body.type : 'TECHNICAL_SUPPORT';
+  const subject = String(req.body.subject || '').trim(); const message = String(req.body.message || '').trim();
+  if (!subject || !message) throw new Error('Enter a subject and describe the problem');
+  res.json(await newTicket(req.user.id, { type, subject, message, attach: req.body.attach !== false }));
+}));
+// More users / WhatsApp numbers on the current plan: a billing request to the seller (Licentic sells one licence per
+// customer and product, so the seller raises its limits after payment)
+r.post('/license/request', auth.requireAdmin, wrap(async (req, res) => {
+  const kind = req.body.kind === 'users' ? 'users' : 'numbers';
+  let userPrice = 0;
+  if (kind === 'users') { const st = licence.status(); const plans = await licence.plans().catch(() => []);
+    userPrice = (plans.find((p) => st.plan && String(p.name).toLowerCase() === st.plan.toLowerCase()) || plans.find((p) => !p.free) || {}).price || 0; }
+  const t = licence.addonRequest(kind, req.body.total, userPrice);
+  res.json(await newTicket(req.user.id, { ...t, attach: false }));
 }));
 r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
   const t = db.prepare('SELECT * FROM tickets WHERE id=?').get(req.params.id);
