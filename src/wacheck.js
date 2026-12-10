@@ -36,7 +36,7 @@ async function check() {
     let version;
     for (const f of [b.fetchLatestBaileysVersion, b.fetchLatestWaWebVersion]) { const r = await f?.({ timeout: 8000 }).catch(() => null); if (r?.isLatest) { version = r.version; break; } }
     const { state } = await b.useMultiFileAuthState(dir);
-    const sock = (b.default || b.makeWASocket)({ auth: state, ...(version ? { version } : {}), logger: require('pino')({ level: 'silent' }), browser: b.Browsers.windows('Tally Connector'), markOnlineOnConnect: false });
+    const sock = (b.default || b.makeWASocket)({ auth: state, ...(version ? { version } : {}), logger: require('pino')({ level: 'silent' }), ...require('./wa-options').socketOptions() }); // exactly what the sessions use
     const res = await new Promise((resolve) => {
       const timer = setTimeout(() => resolve({ ok: false, detail: 'no answer in 25 seconds' }), 25000);
       sock.ev.on('connection.update', ({ qr, connection, lastDisconnect }) => {

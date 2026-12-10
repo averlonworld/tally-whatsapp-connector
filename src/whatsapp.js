@@ -135,29 +135,28 @@ async function startAccount(id) {
   }
   baileys = baileys || require('@whiskeysockets/baileys');
   const makeWASocket = baileys.default || baileys.makeWASocket;
-  const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
+  const { useMultiFileAuthState, DisconnectReason } = baileys;
   const { state: auth, saveCreds } = await useMultiFileAuthState(s.authDir);
   const version = await waVersion(baileys);
   if (gen !== s.gen) return;
   setState(s, { status: 'connecting', qr: null });
+  if (s.sock) { const old = s.sock; s.sock = null; try { old.ev?.removeAllListeners?.(); old.end?.(undefined); } catch { /* already closed */ } }
   const sock = makeWASocket({
-    auth, ...(version ? { version } : {}), printQRInTerminal: false,
+    auth, ...(version ? { version } : {}),
     logger: pino({ level: 'silent' }),
-    browser: Browsers ? Browsers.windows('Tally Connector') : ['Tally Connector', 'Chrome', '1.0'],
-    markOnlineOnConnect: false,
-    // the whole chat history (groups included) when a number is linked; without these Baileys imports none of it
-    syncFullHistory: true,
-    shouldSyncHistoryMessage: () => true,
+    ...require('./wa-options').socketOptions(), // browser name, full history (see wa-options.js)
   });
   s.sock = sock;
   const live = () => gen === s.gen;
+  let openedAt = 0; // how long this connection stayed up tells a refused session from a connection cut later
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (!live()) return;
     if (qr) setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr) });
     if (connection === 'open') {
-      setState(s, { status: 'connected', qr: null, error: null, me: { id: sock.user?.id, name: sock.user?.name } });
+      openedAt = Date.now();
+      setState(s, { status: 'connected', qr: null, error: null, fails: 0, linked: true, me: { id: sock.user?.id, name: sock.user?.name } });
       accounts.setPhone(s.id, String(sock.user?.id || '').split(/[:@]/)[0]);
       console.log(`WhatsApp (${accounts.get(s.id)?.name || s.id}) connected as`, sock.user?.id);
       if (s.id === accounts.defaultId()) setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
@@ -166,15 +165,17 @@ async function startAccount(id) {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       if (s.suspended) return; // paused on purpose (subscription): stay off until resumed
-      const msg = lastDisconnect?.error?.message || null;
-      if (msg) console.warn(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: connection closed: ${msg}${code ? ' (' + code + ')' : ''}`);
-      setState(s, { status: 'disconnected', qr: null, me: null, error: msg ? msg + (code ? ' · ' + code : '') : null });
+      const upFor = openedAt ? Math.round((Date.now() - openedAt) / 1000) : 0;
+      const msg = lastDisconnect?.error?.message ? lastDisconnect.error.message + (code ? ' · ' + code : '') + (upFor ? ` · after ${upFor < 120 ? upFor + ' s' : Math.round(upFor / 60) + ' min'} connected` : ' · before connecting') : null;
+      if (msg) console.warn(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: connection closed: ${msg}`);
+      const fails = (s.state.fails || 0) + 1;
+      setState(s, { status: 'disconnected', qr: null, me: null, error: msg, fails, linked: !!auth.creds?.me });
       if (loggedOut) fs.rmSync(s.authDir, { recursive: true, force: true });
       if (!accounts.exists(s.id)) return; // number removed
       // an extra number whose QR code was not scanned in time: stop until someone presses "Link this number" again
       // (after a successful scan WhatsApp also closes once, to restart: by then the session has its account, creds.me)
       if (s.id !== accounts.defaultId() && !auth.creds?.me) { s.sock = null; setState(s, { status: 'disconnected', qr: null, error: null }); return; }
-      setTimeout(() => { if (live()) startAccount(s.id).catch(console.error); }, loggedOut ? 1000 : 3000);
+      setTimeout(() => { if (live()) startAccount(s.id).catch(console.error); }, loggedOut ? 1000 : Math.min(3000 * fails, 60000));
     }
   });
 
@@ -350,7 +351,7 @@ async function logout(accountId) {
   try { s.sock?.end?.(undefined); } catch { /* ignore */ }
   s.sock = null;
   fs.rmSync(s.authDir, { recursive: true, force: true });
-  setState(s, { status: 'disconnected', qr: null, me: null });
+  setState(s, { status: 'disconnected', qr: null, me: null, error: null, fails: 0, linked: false });
 }
 /** Number removed from the connector: disconnect and forget its session */
 async function removeAccount(accountId) {

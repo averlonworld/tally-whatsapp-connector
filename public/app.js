@@ -479,8 +479,19 @@ function renderWACard() {
   } else {
     el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
       <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : 'Preparing QR code…'}</span></div>
-      ${s.error && isAdmin() ? '<p class="hint">If this stays, press <b>Check connection</b> to see whether the connector can reach WhatsApp. <button class="sec sm" id="waCheck" style="margin-left:6px">' + ic('refresh') + ' Check connection</button></p>' : ''}`;
+      ${s.error && isAdmin() ? (s.linked && s.fails >= 3
+        ? `<p class="hint">WhatsApp has refused this number's saved session ${s.fails} times in a row. If <b>Check connection</b> shows all OK, the session is broken: press <b>Link again</b> and scan the new QR code with the same phone. Chats and history in the connector are kept.</p>
+           <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sm" id="waRelink">${ic('phone')} Link again</button><button class="sec sm" id="waCheck">${ic('refresh')} Check connection</button></div>`
+        : '<p class="hint">If this stays, press <b>Check connection</b> to see whether the connector can reach WhatsApp. <button class="sec sm" id="waCheck" style="margin-left:6px">' + ic('refresh') + ' Check connection</button></p>') : ''}`;
     $('#waCheck')?.addEventListener('click', checkWhatsApp);
+    $('#waRelink')?.addEventListener('click', async () => {
+      if (!await confirmBox('Link this number again?', 'The connector forgets its broken WhatsApp session and shows a new QR code. On the phone, remove the old "Tally Connector" from Linked devices if it is still listed, then scan the new code. Chats and history stay.', 'Link again')) return;
+      try {
+        await api('/wa/logout', { method: 'POST', body: { accountId: s.accountId } });
+        if (!s.isDefault) await api('/wa/accounts/' + s.accountId + '/link', { method: 'POST' });
+        toast('A new QR code is on its way');
+      } catch (e) { toast(e.message, 'err'); }
+    });
   }
   if (showMore) el.insertAdjacentHTML('beforeend', more);
 }
