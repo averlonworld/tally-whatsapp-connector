@@ -437,16 +437,6 @@ r.post('/support/tickets', wrap(async (req, res) => {
   if (!subject || !message) throw new Error('Enter a subject and describe the problem');
   res.json(await newTicket(req.user.id, { type, subject, message, attach: req.body.attach !== false }));
 }));
-// More users / WhatsApp numbers on the current plan: a billing request to the seller (Licentic sells one licence per
-// customer and product, so the seller raises its limits after payment)
-r.post('/license/request', auth.requireAdmin, wrap(async (req, res) => {
-  const kind = req.body.kind === 'users' ? 'users' : 'numbers';
-  let numberPrice = 0; // the plan's price per WhatsApp number in Licentic
-  if (kind === 'numbers') { const st = licence.status(); const plans = await licence.plans().catch(() => []);
-    numberPrice = (plans.find((p) => st.plan && String(p.name).toLowerCase() === st.plan.toLowerCase()) || plans.find((p) => !p.free) || {}).price || 0; }
-  const t = licence.addonRequest(kind, req.body.total, numberPrice);
-  res.json(await newTicket(req.user.id, { ...t, attach: false }));
-}));
 r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
   const t = db.prepare('SELECT * FROM tickets WHERE id=?').get(req.params.id);
   if (!t) throw new Error('Ticket not found');

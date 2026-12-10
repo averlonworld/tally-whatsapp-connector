@@ -64,7 +64,7 @@ function setProfile(name, patch) {
   save({ ...c, profiles: { ...c.profiles, [name]: { ...(c.profiles?.[name] || {}), ...patch } } });
 }
 
-/* ---- Tally serial number: one plan covers every company of one TallyPrime serial (priced per WhatsApp number; one user included, more on request).
+/* ---- Tally serial number: one plan covers every company of one TallyPrime serial (priced per WhatsApp number; one user included, more bought in the Licentic portal).
  * Settings raw 'tallySerial': { serial, edu, at, companies: { "<serial>": [company names seen with it] } } */
 const loadSerial = () => { try { return JSON.parse(settings.raw('tallySerial') || '{}'); } catch { return {}; } };
 /** Tally answered: remember its serial and the companies open in it */

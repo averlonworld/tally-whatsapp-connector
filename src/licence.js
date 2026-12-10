@@ -15,9 +15,8 @@
  *  - Dashboard users (admin and team members who sign in): one is included; the licence's "dashboard-users" limit is the
  *    total allowed. Admins come first, then the oldest members; members beyond it cannot sign in, and no member can be
  *    added or re-enabled beyond it.
- *  - More numbers or users are requested from the Subscription page (a billing ticket to the seller's Licentic inbox); the
- *    seller collects the payment and raises the limit on the licence in Licentic (Licenses > Customize limits:
- *    "user-limit" for numbers, "dashboard-users" for users), and the next check picks it up.
+ *  - More numbers or users are bought by the admin in the Licentic portal (Add more on the licence, paid online, priced
+ *    for the days left): numbers raise "user-limit", users the plan add-on "dashboard-users". The next check picks it up.
  * Every company of that serial is covered.
  * The first time the plan is active with Tally running, it is bound to Tally's serial number (kept per licence key, also
  * after signing out); on a Tally with another serial it does not work ("each Tally serial needs its own plan").
@@ -43,7 +42,7 @@ const INCLUDED_NUMBERS = 1; // the plan has at least one WhatsApp number
 const INCLUDED_USERS = 1; // dashboard logins included in the plan
 const NUMBER_SLUGS = ['user-limit', 'whatsapp-numbers', 'whatsapp-number', 'whatsapp_numbers', 'numbers']; // WhatsApp numbers (checkout quantity first)
 const USER_SLUGS = ['dashboard-users', 'dashboard-user', 'dashboard_users', 'team-users']; // total dashboard users allowed
-// yearly list prices shown in requests (the plan's own price from Licentic wins for numbers; the seller's payment link is what counts)
+// yearly list prices shown when Licentic's price list can't be read (Licentic's own prices win; Licentic charges)
 const NUMBER_PRICE = Number(process.env.LICENTIC_NUMBER_PRICE) || 2400;
 const USER_PRICE = Number(process.env.LICENTIC_USER_PRICE) || 500;
 const TENANT = process.env.LICENTIC_TENANT || '';
@@ -273,7 +272,9 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
-    // one plan per Tally serial, priced per WhatsApp number; one dashboard user included, more on request
+    // Licentic portal, Add more on this licence (the customer signs in there and pays online)
+    addUsersUrl: `${URL_}/?add=dashboard-users`, addNumbersUrl: `${URL_}/?add=user-limit`,
+    // one plan per Tally serial, priced per WhatsApp number; one dashboard user included, more bought in the Licentic portal
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
     users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length,
     includedUsers: INCLUDED_USERS, extraUsers: Number.isFinite(paidUsers(s)) ? Math.max(0, paidUsers(s) - INCLUDED_USERS) : 0, userPrice: USER_PRICE,
@@ -309,29 +310,13 @@ async function plans() {
     const cycles = p.cycles || p.billing || {};
     const fixedDays = Number(p.fixedDays) || 0;
     const link = p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}` : '');
+    const userAddOn = (p.addOns || []).find((a) => USER_SLUGS.includes(a.slug)); // extra dashboard users, priced in Licentic
     return { name: p.name || p.plan, price: p.unitPrice, users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
+      userPrice: userAddOn ? Number(userAddOn.price) : null,
       features: p.features || [], fixedDays, term: fixedDays ? cycles.monthly || null : null, cycles: fixedDays ? {} : cycles,
       // fixed-length plan: name its only cycle (its whole term), else Licentic's checkout page may fall back to yearly = 12 terms
       checkoutUrl: !link || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=${fixedDays ? 'monthly' : 'yearly'}` };
   });
-}
-
-/** Billing request for more users or WhatsApp numbers on the current licence (sent as a support ticket).
- *  numberPrice: the plan's price per number from Licentic, when known */
-function addonRequest(kind, total, numberPrice) {
-  const s = load(); const st = status();
-  const have = kind === 'users' ? st.users || 1 : st.numbers || INCLUDED_NUMBERS;
-  total = Math.floor(Number(total)); if (!(total > have) || total > 1000) throw new Error(`Enter a total above ${have}.`);
-  if (!st.active || !s.licenseKey) throw new Error('There is no active plan to add to. Buy the plan first.');
-  const more = total - have; const money = (n) => '₹' + Number(n).toLocaleString('en-IN');
-  const unit = kind === 'users' ? 'user' : 'WhatsApp number'; const price = kind === 'users' ? USER_PRICE : Number(numberPrice) || NUMBER_PRICE;
-  const subject = `Add ${more} ${unit}${more === 1 ? '' : 's'} (total ${total}) to licence ${s.licenseKey}`;
-  const message = [`Please add ${more} ${unit}${more === 1 ? '' : 's'} to my plan.`, '',
-    `Licence key: ${s.licenseKey}`, `Plan: ${s.plan || '-'}, valid till ${st.endText}`, `Licentic account: ${s.email || '-'}`,
-    kind === 'users' ? `Users: ${have} paid, ${st.usersUsed} active -> wanted ${total}` : `WhatsApp numbers: ${have} paid, ${st.numbersUsed} set up -> wanted ${total}`,
-    price ? `List price: ${money(price)} + GST per ${unit} per year (${more} x ${money(price)} = ${money(more * price)} + GST)` : '',
-    '', 'Please send the payment link. After payment, raise the licence limit in Licentic (Licenses > Customize limits: ' + (kind === 'users' ? '"dashboard-users"' : '"user-limit"') + ` = ${total}).`].filter((x) => x !== null).join('\n');
-  return { type: 'BILLING_QUESTION', subject, message };
 }
 
 /** Support ticket into Licentic's Customer Support inbox (source TALLY); public endpoint, no API key */
@@ -405,4 +390,4 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { addonRequest, numberLimit, userLimit, assertUserSeat, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { numberLimit, userLimit, assertUserSeat, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
