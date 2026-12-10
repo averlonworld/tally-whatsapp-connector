@@ -106,6 +106,23 @@ async function start() {
   }
 }
 
+/**
+ * The WhatsApp Web version to announce. WhatsApp refuses old ones (the copy inside Baileys soon is), so: the current one
+ * from Baileys' list on GitHub, else from web.whatsapp.com itself, else the last one that worked (kept in data/).
+ */
+const VERSION_FILE = path.join(config.dataDir, 'wa-version.json');
+async function waVersion(b) {
+  for (const fetchIt of [b.fetchLatestBaileysVersion, b.fetchLatestWaWebVersion]) {
+    try {
+      const r = fetchIt && await fetchIt({ timeout: 10000 });
+      if (r?.isLatest && Array.isArray(r.version)) { try { fs.writeFileSync(VERSION_FILE, JSON.stringify(r.version)); } catch { /* read-only */ } return r.version; }
+      if (r?.error) console.warn('[whatsapp] version lookup failed:', r.error.message || r.error);
+    } catch (e) { console.warn('[whatsapp] version lookup failed:', e.message); }
+  }
+  try { const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')); if (Array.isArray(v) && v.length === 3) return v; } catch { /* none yet */ }
+  return undefined; // Baileys' own
+}
+
 async function startAccount(id) {
   const s = session(id);
   if (s.suspended) return;
@@ -118,14 +135,13 @@ async function startAccount(id) {
   }
   baileys = baileys || require('@whiskeysockets/baileys');
   const makeWASocket = baileys.default || baileys.makeWASocket;
-  const { useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion, Browsers } = baileys;
+  const { useMultiFileAuthState, DisconnectReason, Browsers } = baileys;
   const { state: auth, saveCreds } = await useMultiFileAuthState(s.authDir);
-  let version;
-  try { ({ version } = await fetchLatestBaileysVersion()); } catch { /* use bundled */ }
+  const version = await waVersion(baileys);
   if (gen !== s.gen) return;
   setState(s, { status: 'connecting', qr: null });
   const sock = makeWASocket({
-    auth, version, printQRInTerminal: false,
+    auth, ...(version ? { version } : {}), printQRInTerminal: false,
     logger: pino({ level: 'silent' }),
     browser: Browsers ? Browsers.windows('Tally Connector') : ['Tally Connector', 'Chrome', '1.0'],
     markOnlineOnConnect: false,
@@ -150,7 +166,9 @@ async function startAccount(id) {
       const code = lastDisconnect?.error?.output?.statusCode;
       const loggedOut = code === DisconnectReason.loggedOut;
       if (s.suspended) return; // paused on purpose (subscription): stay off until resumed
-      setState(s, { status: 'disconnected', qr: null, me: null, error: lastDisconnect?.error?.message || null });
+      const msg = lastDisconnect?.error?.message || null;
+      if (msg) console.warn(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: connection closed: ${msg}${code ? ' (' + code + ')' : ''}`);
+      setState(s, { status: 'disconnected', qr: null, me: null, error: msg ? msg + (code ? ' · ' + code : '') : null });
       if (loggedOut) fs.rmSync(s.authDir, { recursive: true, force: true });
       if (!accounts.exists(s.id)) return; // number removed
       // an extra number whose QR code was not scanned in time: stop until someone presses "Link this number" again

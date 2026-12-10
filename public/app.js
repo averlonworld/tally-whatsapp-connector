@@ -478,7 +478,7 @@ function renderWACard() {
     };
   } else {
     el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
-      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Check your internet. Retrying…' : 'Preparing QR code…'}</span></div>`;
+      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying… If this stays, the computer or server running the connector cannot reach web.whatsapp.com: check its internet or firewall.' : 'Preparing QR code…'}</span></div>`;
   }
   if (showMore) el.insertAdjacentHTML('beforeend', more);
 }

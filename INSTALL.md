@@ -99,6 +99,16 @@ docker exec tally-whatsapp-connector node -e "fetch('http://lms-backend:4000/api
 
 `OK 200` is right. `FAIL ... ENOTFOUND` means the containers don't share a network: check that `lms-backend` is on `prod-network` (`docker network inspect prod-network`). If Licentic moves to another server, put `LICENTIC_API_URL=` (empty) and `LICENTIC_HOST_IP=<its public IP>` in the `.env` next to `docker-compose.yaml` and recreate the container.
 
+### "Cannot reach WhatsApp"
+
+If the WhatsApp card stays *Offline: Cannot reach WhatsApp (…)*, check whether the container can reach WhatsApp:
+
+```bash
+docker exec tally-whatsapp-connector node scripts/check-whatsapp.js
+```
+
+It checks DNS, the version list on GitHub, `https://web.whatsapp.com`, and that WhatsApp offers a fresh test session a QR code (nothing is linked or sent). The last line should be *All good*. A `FAILED` line names what is blocked: the server's firewall or provider must allow outgoing HTTPS (443, and 5222) to `web.whatsapp.com` and `*.whatsapp.net`. The container's log also shows why each connection closed: `docker logs tally-whatsapp-connector 2>&1 | grep "connection closed"`.
+
 ### Backups
 
 - **Built in:** every day the connector copies its database (chats, contacts, settings, team, queued sends) to `data/backups/connector-YYYY-MM-DD.db` while it runs, and keeps the last 7 days (`BACKUP_DAYS` in the client's file; `0` = off).
