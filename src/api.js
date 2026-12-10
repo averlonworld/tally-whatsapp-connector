@@ -441,10 +441,10 @@ r.post('/support/tickets', wrap(async (req, res) => {
 // customer and product, so the seller raises its limits after payment)
 r.post('/license/request', auth.requireAdmin, wrap(async (req, res) => {
   const kind = req.body.kind === 'users' ? 'users' : 'numbers';
-  let userPrice = 0;
-  if (kind === 'users') { const st = licence.status(); const plans = await licence.plans().catch(() => []);
-    userPrice = (plans.find((p) => st.plan && String(p.name).toLowerCase() === st.plan.toLowerCase()) || plans.find((p) => !p.free) || {}).price || 0; }
-  const t = licence.addonRequest(kind, req.body.total, userPrice);
+  let numberPrice = 0; // the plan's price per WhatsApp number in Licentic
+  if (kind === 'numbers') { const st = licence.status(); const plans = await licence.plans().catch(() => []);
+    numberPrice = (plans.find((p) => st.plan && String(p.name).toLowerCase() === st.plan.toLowerCase()) || plans.find((p) => !p.free) || {}).price || 0; }
+  const t = licence.addonRequest(kind, req.body.total, numberPrice);
   res.json(await newTicket(req.user.id, { ...t, attach: false }));
 }));
 r.post('/support/tickets/:id/retry', wrap(async (req, res) => {
@@ -599,7 +599,7 @@ r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
   if (!name || !email || !password) throw new Error('Name, email and password required');
   const bad = auth.passwordProblem(password, email); if (bad) throw new Error('Password: ' + bad);
   if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(String(email).trim())) throw new Error('A user with this email already exists');
-  licence.assertUserSeat(); // priced per user: only as many active members as the plan pays for
+  licence.assertUserSeat(); // one user included, more bought: only as many active members as the plan pays for
   // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
   const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
     .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');

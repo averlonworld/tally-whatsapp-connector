@@ -7,15 +7,17 @@
  * LICENTIC_FREE_PLAN is set), so no Licentic organization API key is ever stored on the customer's PC: the connector only
  * reads that customer's own licences (GET /api/renewal/my-licenses, plus /api/license/own-licenses for licences assigned by hand).
  *
- * One plan per TallyPrime serial number, priced per user, one licence per customer (Licentic allows one active licence
- * per customer and product: buying another plan replaces it, buying the same plan again is refused while it runs):
- *  - The plan's quantity (Licentic maxLimits "user-limit", chosen at checkout; 1 when not set) is the number of
- *    dashboard users (admin and team members who sign in). Admins come first, then the oldest members; members beyond
- *    the paid users cannot sign in, and no member can be added or re-enabled beyond them.
- *  - WhatsApp numbers: the licence's "whatsapp-numbers" limit (1 included when not set). Extra numbers and extra users
- *    are requested from the Subscription page (a billing ticket to the seller's Licentic inbox); the seller collects the
- *    payment and raises the limit on the licence in Licentic (Licenses > Customize limits), and the next check picks it up.
- *    The main number and the numbers added first use the paid places; numbers beyond them are paused.
+ * One plan per TallyPrime serial number, priced per WhatsApp number, one licence per customer (Licentic allows one active
+ * licence per customer and product: buying another plan replaces it, buying the same plan again is refused while it runs):
+ *  - The plan's quantity (Licentic maxLimits "user-limit", chosen at checkout; 1 when not set) is the number of WhatsApp
+ *    numbers. The main number and the numbers added first use the paid places; numbers beyond them are paused.
+ *    Licentic's renewal charges the plan price for that quantity, so numbers carry over and are billed every year.
+ *  - Dashboard users (admin and team members who sign in): one is included; the licence's "dashboard-users" limit is the
+ *    total allowed. Admins come first, then the oldest members; members beyond it cannot sign in, and no member can be
+ *    added or re-enabled beyond it.
+ *  - More numbers or users are requested from the Subscription page (a billing ticket to the seller's Licentic inbox); the
+ *    seller collects the payment and raises the limit on the licence in Licentic (Licenses > Customize limits:
+ *    "user-limit" for numbers, "dashboard-users" for users), and the next check picks it up.
  * Every company of that serial is covered.
  * The first time the plan is active with Tally running, it is bound to Tally's serial number (kept per licence key, also
  * after signing out); on a Tally with another serial it does not work ("each Tally serial needs its own plan").
@@ -34,10 +36,13 @@ const DEFAULT_PRODUCT = 'TALLY-WHATSAPP-CONNECTOR_UFPP';
 const PRODUCT = (process.env.LICENTIC_PRODUCT || DEFAULT_PRODUCT).trim(); // product code (pricing, sign-up)
 const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
 const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no free plan (paid subscription only)
-const INCLUDED_NUMBERS = 1; // WhatsApp numbers included in the plan
-const NUMBER_SLUGS = ['whatsapp-numbers', 'whatsapp-number', 'whatsapp_numbers', 'numbers']; // licence limit for WhatsApp numbers
-// price of one extra WhatsApp number per year (shown in the request; the seller's payment link is what counts)
-const NUMBER_PRICE = Number(process.env.LICENTIC_NUMBER_PRICE) || 500;
+const INCLUDED_NUMBERS = 1; // the plan has at least one WhatsApp number
+const INCLUDED_USERS = 1; // dashboard logins included in the plan
+const NUMBER_SLUGS = ['user-limit', 'whatsapp-numbers', 'whatsapp-number', 'whatsapp_numbers', 'numbers']; // WhatsApp numbers (checkout quantity first)
+const USER_SLUGS = ['dashboard-users', 'dashboard-user', 'dashboard_users', 'team-users']; // total dashboard users allowed
+// yearly list prices shown in requests (the plan's own price from Licentic wins for numbers; the seller's payment link is what counts)
+const NUMBER_PRICE = Number(process.env.LICENTIC_NUMBER_PRICE) || 2400;
+const USER_PRICE = Number(process.env.LICENTIC_USER_PRICE) || 500;
 const TENANT = process.env.LICENTIC_TENANT || '';
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
 const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
@@ -154,8 +159,8 @@ function check({ force = false } = {}) {
         // own-licenses not answered this time (network): keep the counts last read for this same licence, never drop to 1
         const prev = load();
         const same = !ownOk && prev.licenseKey && prev.licenseKey === best?.licenseKey;
-        const users = same && Number(prev.users) > 0 ? Number(prev.users) : numbersOf(full || best);
-        const waNumbers = same && Number(prev.waNumbers) > 0 ? Number(prev.waNumbers) : waNumbersOf(full || best);
+        const users = same && Number(prev.users) > 0 ? Number(prev.users) : usersOf(full || best);
+        const waNumbers = same && Number(prev.waNumbers) > 0 ? Number(prev.waNumbers) : numbersOf(full || best);
         s = store({ ...prev, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
           users, waNumbers, numbers: undefined, addons: undefined,
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
@@ -170,25 +175,18 @@ function check({ force = false } = {}) {
   return checking;
 }
 
-/** Users a licence pays for: Licentic's user limit (the quantity chosen at checkout), at least 1 */
-function numbersOf(l) {
-  const m = l?.maxLimits || {};
-  for (const k of ['user-limit', 'users', 'user']) { const v = Number(m instanceof Map ? m.get(k) : m[k]); if (v > 0) return Math.floor(v); }
-  return 1;
-}
-/** WhatsApp numbers a licence pays for: its "whatsapp-numbers" limit, at least the included one */
-function waNumbersOf(l) {
-  const m = l?.maxLimits || {};
-  for (const k of NUMBER_SLUGS) { const v = Number(m instanceof Map ? m.get(k) : m[k]); if (v > 0) return Math.max(INCLUDED_NUMBERS, Math.floor(v)); }
-  return INCLUDED_NUMBERS;
-}
+const limitOf = (l, slugs) => { const m = l?.maxLimits || {}; return Math.max(0, ...slugs.map((k) => Math.floor(Number(m instanceof Map ? m.get(k) : m[k]) || 0))); };
+/** WhatsApp numbers a licence pays for: Licentic's user limit (the quantity chosen at checkout), or a numbers limit when higher; at least 1 */
+const numbersOf = (l) => Math.max(INCLUDED_NUMBERS, limitOf(l, NUMBER_SLUGS));
+/** Dashboard users a licence pays for: its "dashboard-users" limit, at least the included one */
+const usersOf = (l) => Math.max(INCLUDED_USERS, limitOf(l, USER_SLUGS));
 /** Numbers set up in the connector, in the order they get the paid places: main number first, then oldest */
 const numberOrder = () => require('./accounts').list().map((a) => a.id);
 /** Paid WhatsApp numbers (Infinity in safe mode, where nothing is checked).
  *  A state saved before per-user pricing (numbers, no users) keeps its old count until the next check. */
 const paidNumbers = (s = load()) => (SAFE ? Infinity : s.users === undefined && Number(s.numbers) > 0 ? Number(s.numbers) : Math.max(INCLUDED_NUMBERS, Number(s.waNumbers) || INCLUDED_NUMBERS));
 /** Paid dashboard users (Infinity in safe mode, or before any plan was read) */
-const paidUsers = (s = load()) => (SAFE || !(Number(s.users) > 0) ? Infinity : Math.floor(Number(s.users)));
+const paidUsers = (s = load()) => (SAFE || !(Number(s.users) > 0) ? Infinity : Math.max(INCLUDED_USERS, Math.floor(Number(s.users))));
 /** Why this WhatsApp number cannot be used although the plan is active (beyond the numbers paid for), else null */
 function numberLimit(accountId) {
   const paid = paidNumbers(); if (!Number.isFinite(paid)) return null;
@@ -264,11 +262,11 @@ function status() {
     endDate: s.endDate || '', endText: fmt(s.endDate), daysLeft, expiringSoon: e.active && daysLeft !== null && daysLeft <= 7,
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
-    // one plan per Tally serial, priced per user; WhatsApp numbers: one included, more on request
+    // one plan per Tally serial, priced per WhatsApp number; one dashboard user included, more on request
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
     users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length,
-    numbers: Number.isFinite(paidNumbers(s)) ? paidNumbers(s) : null, numbersUsed: numberOrder().length,
-    includedNumbers: INCLUDED_NUMBERS, extraNumbers: Number.isFinite(paidNumbers(s)) ? Math.max(0, paidNumbers(s) - INCLUDED_NUMBERS) : 0, numberPrice: NUMBER_PRICE,
+    includedUsers: INCLUDED_USERS, extraUsers: Number.isFinite(paidUsers(s)) ? Math.max(0, paidUsers(s) - INCLUDED_USERS) : 0, userPrice: USER_PRICE,
+    numbers: Number.isFinite(paidNumbers(s)) ? paidNumbers(s) : null, numbersUsed: numberOrder().length, numberPrice: NUMBER_PRICE,
   };
 }
 
@@ -306,20 +304,21 @@ async function plans() {
   });
 }
 
-/** Billing request for more users or WhatsApp numbers on the current licence (sent as a support ticket) */
-function addonRequest(kind, total, userPrice) {
+/** Billing request for more users or WhatsApp numbers on the current licence (sent as a support ticket).
+ *  numberPrice: the plan's price per number from Licentic, when known */
+function addonRequest(kind, total, numberPrice) {
   const s = load(); const st = status();
   const have = kind === 'users' ? st.users || 1 : st.numbers || INCLUDED_NUMBERS;
   total = Math.floor(Number(total)); if (!(total > have) || total > 1000) throw new Error(`Enter a total above ${have}.`);
   if (!st.active || !s.licenseKey) throw new Error('There is no active plan to add to. Buy the plan first.');
   const more = total - have; const money = (n) => '₹' + Number(n).toLocaleString('en-IN');
-  const unit = kind === 'users' ? 'user' : 'WhatsApp number'; const price = kind === 'users' ? Number(userPrice) || 0 : NUMBER_PRICE;
+  const unit = kind === 'users' ? 'user' : 'WhatsApp number'; const price = kind === 'users' ? USER_PRICE : Number(numberPrice) || NUMBER_PRICE;
   const subject = `Add ${more} ${unit}${more === 1 ? '' : 's'} (total ${total}) to licence ${s.licenseKey}`;
   const message = [`Please add ${more} ${unit}${more === 1 ? '' : 's'} to my plan.`, '',
     `Licence key: ${s.licenseKey}`, `Plan: ${s.plan || '-'}, valid till ${st.endText}`, `Licentic account: ${s.email || '-'}`,
     kind === 'users' ? `Users: ${have} paid, ${st.usersUsed} active -> wanted ${total}` : `WhatsApp numbers: ${have} paid, ${st.numbersUsed} set up -> wanted ${total}`,
     price ? `List price: ${money(price)} + GST per ${unit} per year (${more} x ${money(price)} = ${money(more * price)} + GST)` : '',
-    '', 'Please send the payment link. After payment, raise the licence limit in Licentic (Licenses > Customize limits: ' + (kind === 'users' ? '"user-limit"' : '"whatsapp-numbers"') + ` = ${total}).`].filter((x) => x !== null).join('\n');
+    '', 'Please send the payment link. After payment, raise the licence limit in Licentic (Licenses > Customize limits: ' + (kind === 'users' ? '"dashboard-users"' : '"user-limit"') + ` = ${total}).`].filter((x) => x !== null).join('\n');
   return { type: 'BILLING_QUESTION', subject, message };
 }
 
