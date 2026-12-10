@@ -84,7 +84,7 @@ const io = new Server(server, { destroyUpgrade: false });
 bridge.attach(server);
 io.use((socket, next) => {
   const u = auth.verify(socket.handshake.auth?.token);
-  if (!u || u.mustChange) return next(new Error('Unauthorized'));
+  if (!u || u.mustChange || u.overPlan) return next(new Error('Unauthorized')); // over-plan admin: no live chats
   socket.data.user = { id: u.id, role: u.role, name: u.name };
   next();
 });

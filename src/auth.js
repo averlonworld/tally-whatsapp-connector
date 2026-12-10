@@ -57,14 +57,15 @@ function login(email, password, ip = '') {
     throw Object.assign(new Error('Incorrect email or password.'), { status: 401 });
   }
   fails.delete(`e:${email}|${ip}`);
-  // per-user plan: members beyond the users the plan pays for cannot sign in
+  // per-user plan: members beyond the users the plan pays for cannot sign in. An admin always can (else nobody
+  // could add users or free a place), but only into Subscription, Team and Support (see requireAuth)
   const seat = require('./licence').userLimit(u.id);
-  if (seat) throw Object.assign(new Error(seat), { status: 403 });
+  if (seat && u.role !== 'admin') throw Object.assign(new Error(seat), { status: 403 });
   db.prepare("UPDATE users SET last_login=datetime('now') WHERE id=?").run(u.id);
   const mustChange = !!u.must_change || isDefaultPassword(u.password);
   // the server holds this session to "change your password" only (requireAuth), not just the dashboard
   if (mustChange && !u.must_change) db.prepare('UPDATE users SET must_change=1 WHERE id=?').run(u.id);
-  return { token: sign(u), user: { id: u.id, name: u.name, email: u.email, role: u.role }, mustChange };
+  return { token: sign(u), user: { id: u.id, name: u.name, email: u.email, role: u.role, overPlan: !!seat }, mustChange };
 }
 
 /** Change one's own password (needs the current one) */
@@ -155,22 +156,29 @@ function resetWithToken(token, password) {
 function verify(token) {
   try {
     const p = jwt.verify(token, SECRET);
-    const u = db.prepare('SELECT active, pw_changed_at, must_change FROM users WHERE id=?').get(p.id);
+    const u = db.prepare('SELECT active, role, pw_changed_at, must_change FROM users WHERE id=?').get(p.id);
     if (!u || !u.active) return null;
-    if (require('./licence').userLimit(p.id)) return null; // beyond the paid users (plan reduced): signed out
+    const over = !!require('./licence').userLimit(p.id); // beyond the paid users (plan reduced)
+    if (over && u.role !== 'admin') return null; // a member is signed out; an admin keeps a limited session
     if (u.pw_changed_at && p.iat < Math.floor(Date.parse(u.pw_changed_at.replace(' ', 'T') + 'Z') / 1000)) return null;
-    return { ...p, mustChange: !!u.must_change };
+    return { ...p, mustChange: !!u.must_change, overPlan: over };
   } catch { return null; }
 }
 
 // a user who must set their own password (default admin123, or a password an admin gave them) may do only that
 const MUST_CHANGE_OK = new Set(['POST /auth/change-password', 'GET /me']);
+// an admin beyond the paid users may only fix that: the plan, the team (disable a member to take their place), support
+const OVER_PLAN_OK = [/^GET \/me$/, /^POST \/auth\/change-password$/, /^(GET|POST) \/license(\/[a-z]+)?$/, /^GET \/users$/, /^PATCH \/users\/\d+$/,
+  /^(GET|POST) \/support\/tickets(\/\d+\/(reply|retry))?$/, /^(GET|POST) \/notifications(\/read)?$/];
 function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';
   const token = h.startsWith('Bearer ') ? h.slice(7) : req.query.token;
   const user = token && verify(token);
   if (!user) return res.status(401).json({ error: 'Unauthorized' });
   if (user.mustChange && !MUST_CHANGE_OK.has(`${req.method} ${req.path}`)) return res.status(403).json({ error: 'Set your own password first.', mustChange: true });
+  if (user.overPlan && !OVER_PLAN_OK.some((re) => re.test(`${req.method} ${req.path}`))) {
+    return res.status(403).json({ error: require('./licence').userLimit(user.id) || 'Your login is beyond the users your plan pays for.', overPlan: true });
+  }
   req.user = user;
   next();
 }

@@ -110,6 +110,8 @@ async function api(path, opts = {}) {
   const res = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (res.status === 401 && path !== '/auth/login') { logout(); throw new Error('Session expired, please log in again'); }
   if (res.status === 403 && path !== '/auth/change-password' && (await res.clone().json().catch(() => ({}))).mustChange) { logout(); throw new Error('Sign in again and set your own password'); }
+  // the plan now pays for fewer users and this admin is beyond them: switch to the limited view (plan, team, support)
+  if (res.status === 403 && !me?.overPlan && (await res.clone().json().catch(() => ({}))).overPlan) { me = { ...me, overPlan: true }; socket?.disconnect(); boot(); throw new Error('Your login is beyond the users your plan pays for'); }
   const ct = res.headers.get('content-type') || '';
   const data = ct.includes('json') ? await res.json() : await res.blob();
   if (!res.ok) throw new Error(data.error || 'Request failed');
@@ -300,7 +302,9 @@ async function renderReset(tok) {
 }
 
 /* ---------- Shell ---------- */
-const NAV = () => [
+// an admin beyond the users the plan pays for sees only what fixes that
+const LIMITED_PAGES = ['subscription', 'team', 'support'];
+const NAV = () => me?.overPlan ? [['-', 'Manage'], ['subscription', 'Subscription', 'wallet'], ['team', 'Team', 'users'], ['support', 'Support', 'info']] : [
   ['home', 'Home', 'home'], ['send', 'Send from Tally', 'send'], ['inbox', 'Inbox', 'inbox'], ['history', 'Sent History', 'history'],
   ['campaigns', 'Campaigns', 'megaphone'], ['-', 'Manage'], ['automation', 'Automation', 'zap'], ['subscription', 'Subscription', 'wallet'], ['team', 'Team', 'users'],
   ['support', 'Support', 'info'], ['settings', 'Settings', 'settings'],
@@ -346,7 +350,14 @@ function paintChips() {
 async function boot() {
   try { lic = await api('/license'); } catch { /* older server */ }
   if (!token) return; // the saved sign-in had expired: the login form is showing, do not draw the app over it
+  try { me = { ...me, ...(await api('/me')) }; localStorage.setItem('me', JSON.stringify(me)); } catch { /* */ }
+  if (!token) return;
   renderShell(); paintLic();
+  if (me.overPlan) { // limited: no live chats, WhatsApp or Tally; the plan, the team and support only
+    try { users = await api('/users'); } catch { /* */ }
+    if (!LIMITED_PAGES.includes((location.hash.slice(1) || '').split('?')[0])) location.hash = '#subscription';
+    return route();
+  }
   socket = io({ auth: { token } });
   socket.on('wa-state', (s) => {
     const a = waAccounts.find((x) => x.id === s.accountId); if (a) a.state = s;
@@ -394,6 +405,7 @@ function route() {
   if (!$('#pgTitle')) return;
   const [p, qs] = (location.hash.slice(1) || 'home').split('?');
   page = p === 'wallet' ? 'subscription' : TITLES[p] ? p : 'home'; // old #wallet links
+  if (me?.overPlan && !LIMITED_PAGES.includes(page)) page = 'subscription';
   window.onMessage = window.onStatus = window.onConversation = window.onWaState = null;
   $$('.nav a[data-p]').forEach((a) => a.classList.toggle('on', a.dataset.p === page));
   $('#side')?.classList.remove('open');
@@ -1164,7 +1176,9 @@ function paintLic() {
   const chip = $('#planChip'); const ban = $('#licBanner'); if (!chip || !ban) return;
   $('#planAmt').textContent = lic.safeMode ? 'Safe mode' : lic.active ? `${lic.plan || 'Plan'} · ${lic.daysLeft ?? '-'}d` : 'Not active';
   chip.style.color = !lic.active || lic.expiringSoon ? 'var(--red)' : '';
-  ban.innerHTML = !lic.active && page !== 'subscription'
+  ban.innerHTML = me?.overPlan
+    ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--amber-l);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>Your plan pays for ${lic.users || 1} user${lic.users === 1 || !lic.users ? '' : 's'} and your login is not one of them.</b> Only Subscription, Team and Support are open. Add users to the plan, or in Team disable a member you no longer need (an admin takes the free place), then sign in again.</div></div>`
+    : !lic.active && page !== 'subscription'
     ? `<div style="margin:12px 24px 0;padding:12px 16px;border-radius:10px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c);display:flex;gap:12px;align-items:center;flex-wrap:wrap">${ic('alert')}<div class="grow"><b>WhatsApp is paused.</b> ${esc(lic.message)}</div>${lic.configured ? `<a class="btn sm" href="#subscription">${lic.email ? 'Buy / renew plan' : 'Buy or sign in'}</a>` : ''}</div>`
     : lic.expiringSoon && page !== 'subscription' ? `<div style="margin:12px 24px 0;padding:10px 16px;border-radius:10px;background:var(--amber-l);display:flex;gap:12px;align-items:center">${ic('clock')}<div class="grow">Your plan <b>${esc(lic.plan)}</b> ends on <b>${esc(lic.endText)}</b> (${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'}). Renew to keep WhatsApp running.</div><a class="btn sm sec" href="#subscription">Renew</a></div>` : '';
 }
@@ -1307,7 +1321,7 @@ async function pageTeam() {
   $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'}</span>` : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
     <table class="tbl"><thead><tr><th>Member</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name)}<div><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="pill">You</span>' : ''}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
-      <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${!u.active ? '<span class="pill bad">Disabled</span>' : u.overPlan ? '<span class="pill bad" title="Beyond the users your plan pays for: cannot sign in. Add users under Subscription.">Not in plan</span>' : '<span class="pill ok">Active</span>'}</td>
+      <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${!u.active ? '<span class="pill bad">Disabled</span>' : u.overPlan ? `<span class="pill bad" title="Beyond the users your plan pays for: ${u.role === 'admin' ? 'can sign in only to Subscription, Team and Support' : 'cannot sign in'}. Add users under Subscription, or disable a member.">Not in plan</span>` : '<span class="pill ok">Active</span>'}</td>
       <td class="right nowrap">${isAdmin() || u.id === me.id ? `<button class="ghost sm" data-pw="${u.id}">Change password</button>` : ''}${isAdmin() && u.id !== me.id ? ` <button class="ghost sm" data-role="${u.id}" data-r="${u.role === 'admin' ? 'agent' : 'admin'}">Make ${u.role === 'admin' ? 'agent' : 'admin'}</button> <button class="sec sm" data-tog="${u.id}" data-a="${u.active ? 0 : 1}">${u.active ? 'Disable' : 'Enable'}</button>` : ''}</td></tr>`).join('')}
     </tbody></table></div>
     <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including the subscription, automation, settings, team and every WhatsApp number with all its chats.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents and reply to chats on the WhatsApp numbers an admin gives them: all chats of a number, or its unassigned chats and chats assigned to them. Their own WhatsApp, if linked, is theirs to see.</p></div></div>
@@ -1318,7 +1332,7 @@ async function pageTeam() {
     $('[data-c]', m.el).onclick = () => m.close();
     $('[data-ok]', m.el).onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); m.close(); toast('Member added', 'ok'); pageTeam(); } catch (e) { toast(e.message, 'err'); } };
   });
-  $('[data-tog]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
+  $$('[data-tog]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
   $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
     try { const r = await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); if (r.token) { token = r.token; try { localStorage.setItem('token', token); } catch { /* */ } } toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));

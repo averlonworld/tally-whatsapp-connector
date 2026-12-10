@@ -37,7 +37,7 @@ r.post('/auth/change-password', (req, res) => {
   try { res.json({ ok: true, token: auth.changePassword(req.user.id, req.body?.current, req.body?.password) }); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
-r.get('/me', (req, res) => res.json(db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user.id)));
+r.get('/me', (req, res) => res.json({ ...db.prepare('SELECT id,name,email,role FROM users WHERE id=?').get(req.user.id), overPlan: !!req.user.overPlan }));
 
 // ---- WhatsApp session ----
 // state of one number (default: the main number); the QR code only for those who may link it
