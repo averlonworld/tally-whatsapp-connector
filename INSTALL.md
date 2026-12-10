@@ -63,12 +63,14 @@ Open `http://localhost:3500/bridge` on the Tally PC at any time to see the statu
 | Bridge page: *This PC was removed in the dashboard* | Someone clicked Remove | Make a new code and connect again |
 | Error box: *Port 3500 on this PC is used by another program* | An old local connector (option B) still runs | Close it (and remove it from Windows start-up), then start the Bridge again |
 | Dashboard: *Tally Bridge is offline* | The Tally PC is off or the Bridge stopped | Start the PC / the Bridge |
+| Bridge page stays on *Connecting…* / *Connection lost, retrying…* (Bridge 1.1 or older) | After sleep or a network change, an old Bridge can hang on one connection attempt | Install the new Bridge (below). From 1.2 on it gives up after 20 s and tries again, and a dead connection is noticed within about a minute. |
+| Dashboard, Tally connection: *update to 1.2.0* next to a PC | That PC runs an older Bridge | Download the Bridge app and open it on that PC |
 | Tally (shared server): *Bridge is not running in your Windows login* | This login has no Bridge of its own | Run `TallyWhatsAppBridge.exe` in this login and connect it with its own code |
 | Bridge page (shared server): *The Tally at … belongs to another Windows login* | This login's Tally uses the same port as someone else's | Give this login's Tally its own port (Client/Server: Both, e.g. 9001); the Bridge finds it by itself |
 
 ### Updating the Bridge
 
-Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it replaces the running version and keeps its connection.
+Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it replaces the running version and keeps its connection. The dashboard (Settings > Tally connection) shows *update to …* next to every PC with an older Bridge, and the Bridge page on that PC says *Update available*. Each PC's log is `%LOCALAPPDATA%TallyWhatsAppBridgeridge.log` (connects, disconnects with the reason, retries).
 
 ---
 

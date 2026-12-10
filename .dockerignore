@@ -13,6 +13,8 @@ README.md
 scripts/*
 # the dashboard password reset tool runs inside the container: docker exec -it tally-whatsapp-connector node scripts/reset-password.js
 !scripts/reset-password.js
+# "Cannot reach WhatsApp": docker exec tally-whatsapp-connector node scripts/check-whatsapp.js
+!scripts/check-whatsapp.js
 
 # the Tally Bridge .exe is built inside the image (Dockerfile stage "bridge")
 !scripts/build-bridge.js

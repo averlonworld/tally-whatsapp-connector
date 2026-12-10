@@ -24,7 +24,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '1.1.0'; // raise with every change: a newer .exe takes over from the running one
+const VERSION = '1.2.0'; // raise with every change: a newer .exe takes over from the running one
 const PORT = Number(process.env.BRIDGE_PORT || 3500);
 // shared server (many Windows logins): see the top of this file. BRIDGE_SHARED=1/0 forces it; BRIDGE_TEST=1 lets tests
 // say which "login" a call comes from (x-test-session header), as one PC has only one login to test with
@@ -238,22 +238,50 @@ async function checkTally() {
 
 /* ------------------------------------------------------------------ connection to the connector */
 let ws = null; let backoff = 1000; let retryTimer = null;
+// A connection attempt can hang for ever (PC woke from sleep, Wi-Fi changed during the handshake), and a connection can
+// die without a close (half-open after sleep). So: a time limit to connect, and a heartbeat once connected.
+const CONNECT_MS = Number(process.env.BRIDGE_CONNECT_MS || 20000); const PING_MS = Number(process.env.BRIDGE_PING_MS || 25000); const SILENT_MS = Number(process.env.BRIDGE_SILENT_MS || 70000); // env: tests only
+let connectTimer = null; let lastHeard = 0; let heartbeat = false;
 function sendWs(m) { if (ws && ws.readyState === 1) { ws.send(JSON.stringify(m)); return true; } return false; }
+/** give up on this socket (no close event will come in time) and try again */
+function abandon(why) {
+  clearTimeout(connectTimer);
+  const s = ws; ws = null;
+  if (s) { s.onopen = s.onmessage = s.onclose = s.onerror = null; try { s.close(); } catch { /* */ } }
+  if (removing) return;
+  log(why);
+  state.server = 'offline'; state.serverMsg = why;
+  retry();
+}
+setInterval(() => {
+  if (ws && ws.readyState === 1 && heartbeat) {
+    if (Date.now() - lastHeard > SILENT_MS) return abandon(`No answer from ${new URL(cfg.server).host} for ${Math.round(SILENT_MS / 1000)} s: connecting again`);
+    sendWs({ t: 'ping' });
+  }
+}, PING_MS).unref();
 function connect() {
-  clearTimeout(retryTimer);
+  clearTimeout(retryTimer); clearTimeout(connectTimer);
   if (!cfg.token || !cfg.server) { state.server = 'not set up'; return; }
-  if (ws) { try { ws.onclose = null; ws.close(); } catch { /* */ } ws = null; }
+  if (ws) { const s = ws; ws = null; s.onopen = s.onmessage = s.onclose = s.onerror = null; try { s.close(); } catch { /* */ } }
+  heartbeat = false;
   const u = new URL('/bridge/ws', cfg.server);
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   state.server = 'connecting';
   let sock;
   try { sock = new WebSocket(u); } catch (e) { state.serverMsg = e.message; retry(); return; }
   ws = sock;
+  connectTimer = setTimeout(() => { if (ws === sock && state.server !== 'online') abandon(`Could not connect to ${u.host} within ${CONNECT_MS / 1000} s: trying again`); }, CONNECT_MS);
   sock.onopen = () => sock.send(JSON.stringify({ t: 'hello', token: cfg.token, name: cfg.name, version: VERSION, host: os.hostname() }));
   sock.onmessage = async (ev) => {
     let m;
     try { m = JSON.parse(typeof ev.data === 'string' ? ev.data : Buffer.from(await ev.data.arrayBuffer()).toString()); } catch { return; }
+    if (ws !== sock) return;
+    lastHeard = Date.now();
+    if (m.t === 'pong') return;
     if (m.t === 'welcome') {
+      clearTimeout(connectTimer);
+      heartbeat = !!m.heartbeat; // connectors before 1.2 do not answer pings
+      state.latest = m.latest || ''; // newest Bridge the connector offers
       state.server = 'online'; state.serverMsg = ''; state.business = m.business || ''; state.since = new Date().toISOString(); backoff = 1000;
       if (m.name && m.name !== cfg.name) { cfg.name = m.name; saveCfg(); }
       log(`Connected to ${cfg.server}`);
@@ -267,8 +295,9 @@ function connect() {
   sock.onerror = () => { /* close follows */ };
   sock.onclose = (ev) => {
     if (ws !== sock) return;
-    ws = null;
+    ws = null; clearTimeout(connectTimer);
     if (removing) return;
+    log(`Connection to ${u.host} closed (${ev.code}${ev.reason ? ' ' + ev.reason : ''})`);
     if (ev.code === 4001) {
       log('This PC was removed in the dashboard');
       state.server = 'removed'; state.serverMsg = 'This PC was removed in the dashboard. Enter a new connection code.';
@@ -546,6 +575,7 @@ details{margin-top:10px}summary{cursor:pointer;color:#5f6f67}
 </style></head><body><div class="wrap"><h1>Tally WhatsApp Bridge</h1><div class="mut">Connects Tally on this PC to your WhatsApp Connector online. <span id="ver"></span></div><div id="app"></div></div>
 <script>
 const $ = (s) => document.querySelector(s);
+const newer = ${newer.toString()};
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 async function post(p, body) { const r = await fetch(p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || 'Failed'); return d; }
 let st = null, editing = false;
@@ -567,6 +597,7 @@ function view() {
   $('#app').innerHTML = '<div class="card"><div class="row"><span class="dot ' + s1[0] + '"></span><div><b>WhatsApp Connector</b><div class="hint">' + s1[1] + '</div></div></div>' +
     '<div class="row"><span class="dot ' + s2[0] + '"></span><div><b>Tally</b><div class="hint">' + s2[1] + ' <span class="mut">(' + esc(st.tallyUrl) + ')</span></div></div></div>' +
     '<div class="row"><span class="dot ok"></span><div><b>Tally add-on</b><div class="hint">Keep F12 on host <code>localhost</code>, port <code>3500</code>: this Bridge answers there.</div></div></div>' +
+    (st.latest && newer(st.latest, st.version) ? '<div class="row"><span class="dot wait"></span><div><b>Update available</b><div class="hint">Version ' + esc(st.latest) + ' of this app is available. Download it from the dashboard (<b>Settings &gt; Tally connection &gt; Download the Bridge app</b>) and open it: it replaces this one and keeps the connection.</div></div></div>' : '') +
     (st.shared ? '<div class="row"><span class="dot ok"></span><div><b>Shared server</b><div class="hint">This Bridge works only for your Windows login (<code>' + esc(st.user) + '</code>, session ' + esc(st.session) + ') and reads only the Tally open in your login. Everyone else who uses Tally on this server runs their own Bridge in their own login.</div></div></div>' : '') +
     '<div class="row"><span class="dot ' + (st.installed ? 'ok' : 'wait') + '"></span><div><b>' + esc(st.name) + '</b><div class="hint">' + (st.installed ? 'Starts with Windows. You can close this page.' : 'Test copy: does not start with Windows.') + '</div></div></div>' +
     '<button id="dash">Open the dashboard</button><button class="sec" id="re">Change connection</button><button class="red" id="rm">Remove from this PC</button></div>';

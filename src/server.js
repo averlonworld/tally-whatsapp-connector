@@ -98,8 +98,11 @@ inbox.setIO(io);
 
 // A dropped WhatsApp/Tally connection (e.g. a network timeout inside the WhatsApp library) must never stop the
 // connector: log it and keep running. The WhatsApp session reconnects on its own.
-process.on('unhandledRejection', (e) => console.error('Background error (connector keeps running):', e?.message || e));
-process.on('uncaughtException', (e) => console.error('Unexpected error (connector keeps running):', e?.message || e));
+// where it came from (a few stack lines), e.g. a WhatsApp reply the library does not handle (bad-request)
+const NL = String.fromCharCode(10);
+const where = (e) => (e?.stack ? NL + '  ' + String(e.stack).split(NL).slice(1, 4).map((l) => l.trim()).join(NL + '  ') : '') + (e?.data?.attrs ? NL + '  ' + JSON.stringify(e.data.attrs) : '');
+process.on('unhandledRejection', (e) => console.error('Background error (connector keeps running):', (e?.message || e) + where(e)));
+process.on('uncaughtException', (e) => console.error('Unexpected error (connector keeps running):', (e?.message || e) + where(e)));
 
 server.listen(config.port, () => {
   console.log(`\n  Tally WhatsApp Connector is running → http://localhost:${config.port}\n`);

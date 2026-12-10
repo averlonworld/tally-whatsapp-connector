@@ -30,6 +30,13 @@ let seq = 0;
 
 const offlineError = () => new Error('Tally Bridge is offline: start "Tally WhatsApp Bridge" on the Tally PC (it starts with Windows) and check its internet connection.');
 
+/** Version of the Bridge app this server offers for download (bridge-dist/version.json, written when it is built) */
+const path = require('path'); const fs = require('fs');
+function latestVersion() {
+  try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'bridge-dist', 'version.json'), 'utf8')).version || ''); }
+  catch { try { return (fs.readFileSync(path.join(__dirname, '..', 'bridge', 'bridge.js'), 'utf8').match(/const VERSION = '([\d.]+)'/) || [])[1] || ''; } catch { return ''; } }
+}
+
 /* ------------------------------------------------------------------ pairing */
 function newCode() {
   const now = Date.now();
@@ -153,12 +160,14 @@ function onConnection(ws, req) {
       db.prepare("UPDATE bridge_devices SET last_seen=datetime('now'), last_ip=?, version=?, host=? WHERE id=?")
         .run(ip, String(m.version || '').slice(0, 20), String(m.host || '').slice(0, 60), d.id);
       const biz = require('./settings').get('business')?.name || '';
-      ws.send(JSON.stringify({ t: 'welcome', id: d.id, name: d.name, business: biz }));
+      // heartbeat: Bridge 1.2+ pings and reconnects when the answers stop; latest: the Bridge this server offers
+      ws.send(JSON.stringify({ t: 'welcome', id: d.id, name: d.name, business: biz, heartbeat: true, latest: latestVersion() }));
       console.log(`Tally Bridge connected: ${d.name} (${ip})`);
       return;
     }
     const c = live.get(dev.id);
     if (!c || c.ws !== ws) return;
+    if (m.t === 'ping') { try { ws.send('{"t":"pong"}'); } catch { /* closing */ } return; }
     if (m.t === 'res') {
       const p = c.pending.get(m.id);
       if (!p) return;
@@ -183,4 +192,4 @@ function onConnection(ws, req) {
   ws.on('error', () => { /* close follows */ });
 }
 
-module.exports = { attach, newCode, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };
+module.exports = { latestVersion, attach, newCode, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };

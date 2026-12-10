@@ -52,6 +52,8 @@ async function main() {
     fs.writeSync(fd, s, 0, 2, subsystemAt);
   } finally { fs.closeSync(fd); }
   fs.rmSync(tmp, { recursive: true, force: true });
+  const version = (fs.readFileSync(path.join(root, 'bridge', 'bridge.js'), 'utf8').match(/const VERSION = '([\d.]+)'/) || [])[1] || '';
+  fs.writeFileSync(path.join(path.dirname(out), 'version.json'), JSON.stringify({ version })); // the connector tells Bridges about updates
   console.log(`Built ${out} (${(fs.statSync(out).size / 1048576).toFixed(1)} MB)`);
 }
 main().catch((e) => { console.error('Build failed:', e.message); process.exit(1); });

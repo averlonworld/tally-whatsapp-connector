@@ -506,6 +506,7 @@ async function checkWhatsApp() {
     `<div style="display:grid;gap:8px">${r.steps.map((s) => `<div style="display:flex;gap:8px;align-items:flex-start"><span class="pill ${s.ok ? 'ok' : (s.name.includes('GitHub') ? 'warn' : 'bad')}" style="flex:none">${s.ok ? 'OK' : 'Failed'}</span><div><div style="font-weight:600">${esc(s.name)}</div><div class="mut" style="font-size:12.5px;word-break:break-word">${esc(s.detail || '')}</div></div></div>`).join('')}</div>
     <p style="margin-bottom:0">${esc(r.summary)}${r.ok ? ' The card retries by itself; if it still shows Offline, send a screenshot of this window and of the card to your support.' : ''}</p>` });
 }
+const verNewer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
 function showTdlHelp() {
   modal({ title: 'Install the Tally add-on', wide: false, body: `<ol style="padding-left:18px;line-height:1.9;margin-top:0">
     <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code>.
@@ -1673,7 +1674,7 @@ async function paneBridge() {
       <span class="pill ${x.online ? 'ok' : 'bad'}">${x.online ? '● Online' : '○ Offline'}</span>
       <div class="grow" style="min-width:180px"><b>${esc(x.name)}</b><div class="hint" style="margin:0">${x.online
         ? (x.tally ? (x.tally.ok ? 'Tally is running on this PC' : `Tally: ${esc(x.tally.msg || 'not reachable')}`) : 'Checking Tally…')
-        : `Last seen ${x.last_seen ? esc(ago(x.last_seen)) : 'never'}`}${x.version ? ` · Bridge ${esc(x.version)}` : ''}</div></div>
+        : `Last seen ${x.last_seen ? esc(ago(x.last_seen)) : 'never'}`}${x.version ? ` · Bridge ${esc(x.version)}` : ''}${x.version && d.latest && verNewer(d.latest, x.version) ? ` · <b style="color:var(--amber, #b7791f)">update to ${esc(d.latest)}: download the Bridge app below and open it on that PC</b>` : ''}</div></div>
       <button class="ghost sm" data-ren="${x.id}">Rename</button><button class="ghost sm" data-del="${x.id}">Remove</button></div>`;
   box.innerHTML = `<div style="display:flex;align-items:start;gap:12px;flex-wrap:wrap"><div class="grow" style="min-width:260px"><h3 style="margin-top:0">Tally Bridge</h3>
       <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. Install the small <b>Tally WhatsApp Bridge</b> app on the Tally PC: no Node.js, no router or firewall changes. The Tally add-on stays as it is (F12: host <b>localhost</b>, port <b>3500</b>).</p></div>
