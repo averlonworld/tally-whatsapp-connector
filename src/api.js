@@ -52,6 +52,8 @@ const mayManage = (req, res, next) => {
   if (!accounts.canManage(req.user, id)) return res.status(403).json({ error: 'Only an admin (or the owner of this number) can do this' });
   req.accountId = id; next();
 };
+// "Check connection": can this server reach WhatsApp? (a throwaway session; nothing is linked or sent)
+r.post('/wa/check', auth.requireAdmin, wrap(async (req, res) => res.json(await require('./wacheck').run())));
 r.post('/wa/pair', mayManage, wrap(async (req, res) => res.json({ code: await wa.pair(req.body.phone, req.accountId) })));
 r.post('/wa/logout', mayManage, wrap(async (req, res) => {
   await wa.logout(req.accountId);

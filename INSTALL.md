@@ -101,7 +101,7 @@ docker exec tally-whatsapp-connector node -e "fetch('http://lms-backend:4000/api
 
 ### "Cannot reach WhatsApp"
 
-If the WhatsApp card stays *Offline: Cannot reach WhatsApp (…)*, check whether the container can reach WhatsApp:
+If the WhatsApp card stays *Offline: Cannot reach WhatsApp (…)*, an admin presses **Check connection** on that card: it shows each step below with OK or Failed. Or check from the server:
 
 ```bash
 docker exec tally-whatsapp-connector node scripts/check-whatsapp.js

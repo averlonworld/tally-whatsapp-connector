@@ -478,9 +478,22 @@ function renderWACard() {
     };
   } else {
     el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
-      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying… If this stays, the computer or server running the connector cannot reach web.whatsapp.com: check its internet or firewall.' : 'Preparing QR code…'}</span></div>`;
+      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : 'Preparing QR code…'}</span></div>
+      ${s.error && isAdmin() ? '<p class="hint">If this stays, press <b>Check connection</b> to see whether the connector can reach WhatsApp. <button class="sec sm" id="waCheck" style="margin-left:6px">' + ic('refresh') + ' Check connection</button></p>' : ''}`;
+    $('#waCheck')?.addEventListener('click', checkWhatsApp);
   }
   if (showMore) el.insertAdjacentHTML('beforeend', more);
+}
+/** "Check connection": the server tries DNS, web.whatsapp.com and a throwaway session (takes up to ~40 s) */
+async function checkWhatsApp() {
+  const m = modal({ title: 'Checking the connection to WhatsApp', body: '<div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">This takes up to a minute…</span></div>' });
+  let r;
+  try { r = await api('/wa/check', { method: 'POST' }); }
+  catch (e) { m.close?.(); toast(e.message, 'err'); return; }
+  m.close?.();
+  modal({ title: r.ok ? 'WhatsApp can be reached' : 'WhatsApp cannot be reached', body:
+    `<div style="display:grid;gap:8px">${r.steps.map((s) => `<div style="display:flex;gap:8px;align-items:flex-start"><span class="pill ${s.ok ? 'ok' : (s.name.includes('GitHub') ? 'warn' : 'bad')}" style="flex:none">${s.ok ? 'OK' : 'Failed'}</span><div><div style="font-weight:600">${esc(s.name)}</div><div class="mut" style="font-size:12.5px;word-break:break-word">${esc(s.detail || '')}</div></div></div>`).join('')}</div>
+    <p style="margin-bottom:0">${esc(r.summary)}${r.ok ? ' The card retries by itself; if it still shows Offline, send a screenshot of this window and of the card to your support.' : ''}</p>` });
 }
 function showTdlHelp() {
   modal({ title: 'Install the Tally add-on', wide: false, body: `<ol style="padding-left:18px;line-height:1.9;margin-top:0">
