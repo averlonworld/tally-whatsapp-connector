@@ -135,6 +135,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `LICENTIC_PRODUCT` | Optional. The connector's Licentic product code (`TALLY-WHATSAPP-CONNECTOR_UFPP`) is built in; set this only to use another product (for example in a Licentic sandbox). Billing is by subscription only |
 | `LICENTIC_PRODUCT_NAME` | Product name as it appears on the customer's licence (used to pick the right licence; optional) |
 | `LICENTIC_URL` | Licentic address (default `https://dashboard.licentic.org`) |
+| `LICENTIC_API_URL` | Address the server calls for Licentic's API, if different (Docker on the Licentic server: `http://lms-backend:4000`); falls back to `LICENTIC_URL` if unreachable |
 | `LICENTIC_FREE_PLAN` | Leave empty: there is no free plan. Set a Licentic plan name only to show a *Start free plan* form |
 | `LICENTIC_NUMBER_PRICE` | Price of one WhatsApp number per year shown in requests when Licentic's plan price cannot be read (default 2400; the payment link you send is what counts) |
 | `LICENTIC_USER_PRICE` | Price of one extra user per year shown in requests (default 500) |

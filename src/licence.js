@@ -29,7 +29,10 @@
 const settings = require('./settings');
 const inbox = require('./inbox');
 
-const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, '');
+const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, ''); // public address: links for people
+// Address the server itself calls (API only). On a server that also runs Licentic, its API container directly
+// (e.g. http://lms-backend:4000 on the shared Docker network): the server's own public IP times out from a container.
+const API_ = (process.env.LICENTIC_API_URL || URL_).replace(/\/+$/, '');
 // This connector's product in Licentic (code from its Products page). Built in, so every install checks the right
 // product without extra setup; LICENTIC_PRODUCT in .env overrides it (e.g. a test product in a Licentic sandbox).
 const DEFAULT_PRODUCT = 'TALLY-WHATSAPP-CONNECTOR_UFPP';
@@ -52,11 +55,19 @@ const configured = () => !!PRODUCT;
 const load = () => { try { return JSON.parse(settings.raw(KEY) || '{}'); } catch { return {}; } };
 const store = (s) => { settings.setRaw(KEY, JSON.stringify(s)); return s; };
 
+/** One request to Licentic: the API address first; if it cannot be reached at all, once more on the public address */
 async function call(method, path, body, token) {
+  try { return await callAt(API_, method, path, body, token); } catch (e) {
+    if (API_ === URL_ || e.status) throw e;
+    console.warn(`[licence] ${API_} unreachable (${e.message}); trying ${URL_}`);
+    return callAt(URL_, method, path, body, token);
+  }
+}
+async function callAt(base, method, path, body, token) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 15000);
   try {
-    const res = await fetch(URL_ + path, {
+    const res = await fetch(base + path, {
       method, signal: ctrl.signal,
       headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: body ? JSON.stringify(body) : undefined,

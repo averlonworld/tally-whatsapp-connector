@@ -89,13 +89,15 @@ Each client is its own container with its own data volume and address. In the re
 
 ### Reaching Licentic from the container
 
-Licentic (`dashboard.licentic.org`) runs on the same server as the connector. From inside a container the server's own public IP does not answer, so the Subscription page showed *Cannot reach Licentic (UND_ERR_CONNECT_TIMEOUT)*. `docker-compose.yaml` therefore maps `dashboard.licentic.org` to the host (`host-gateway`), where the central Nginx answers on port 443 with the real certificate. Check it after `docker compose up -d`:
+Licentic (`dashboard.licentic.org`) runs on the same server as the connector. From inside a container the server's own public IP does not answer, so the Subscription page showed *Cannot reach Licentic (UND_ERR_CONNECT_TIMEOUT)* and after 72 hours *Not active* (WhatsApp paused).
+
+So the connector talks to Licentic's API container directly over the shared `prod-network`: `docker-compose.yaml` sets `LICENTIC_API_URL=http://lms-backend:4000`. Links shown to people (Buy, portal) still use `LICENTIC_URL`. If the API address cannot be reached at all, the connector tries the public address once more (mapped to the host by `extra_hosts`). Check it after `docker compose up -d`:
 
 ```bash
-docker exec tally-whatsapp-connector node -e "fetch('https://dashboard.licentic.org/api/public/pricing/TALLY-WHATSAPP-CONNECTOR_UFPP').then(r=>console.log('OK',r.status)).catch(e=>console.log('FAIL',e.cause||e))"
+docker exec tally-whatsapp-connector node -e "fetch('http://lms-backend:4000/api/public/pricing/TALLY-WHATSAPP-CONNECTOR_UFPP').then(r=>console.log('OK',r.status)).catch(e=>console.log('FAIL',e.cause||e))"
 ```
 
-`OK 200` is right. If Licentic moves to another server, set `LICENTIC_HOST_IP=<its public IP>` in the env file and recreate the container. If the host's firewall blocks containers from port 443 of the host, instead give the central Nginx container the network alias `dashboard.licentic.org` on `prod-network` (and remove this mapping).
+`OK 200` is right. `FAIL ... ENOTFOUND` means the containers don't share a network: check that `lms-backend` is on `prod-network` (`docker network inspect prod-network`). If Licentic moves to another server, put `LICENTIC_API_URL=` (empty) and `LICENTIC_HOST_IP=<its public IP>` in the `.env` next to `docker-compose.yaml` and recreate the container.
 
 ### Backups
 

@@ -39,6 +39,9 @@ services:
       TALLY_URL: ${TALLY_URL:-http://host.docker.internal:9000}
       TALLY_MOCK: ${TALLY_MOCK:-false}
       LICENTIC_URL: ${LICENTIC_URL:-https://dashboard.licentic.org}
+      # Licentic's API container on the shared prod-network (same server): the public address times out from a
+      # container. Links for people keep LICENTIC_URL. LICENTIC_API_URL= (empty) in the .env next to this file = use LICENTIC_URL.
+      LICENTIC_API_URL: ${LICENTIC_API_URL-http://lms-backend:4000}
     volumes:
       - tally_whatsapp_data:/app/data
     extra_hosts:
