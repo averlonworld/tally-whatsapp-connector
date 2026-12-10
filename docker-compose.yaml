@@ -43,6 +43,10 @@ services:
       - tally_whatsapp_data:/app/data
     extra_hosts:
       - "host.docker.internal:host-gateway"
+      # Licentic runs on this same server: from inside a container the server's own public IP times out
+      # (UND_ERR_CONNECT_TIMEOUT, "Cannot reach Licentic"), so reach it through the host instead. If Licentic
+      # moves to another server, set LICENTIC_HOST_IP=<its public IP> in the env file.
+      - "dashboard.licentic.org:${LICENTIC_HOST_IP:-host-gateway}"
     healthcheck:
       test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3500/').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval: 30s

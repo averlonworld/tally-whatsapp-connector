@@ -87,6 +87,16 @@ Each client is its own container with its own data volume and address. In the re
 3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
 4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` (or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file) and choose a new password at once. Until that is done the server answers nothing else for that sign-in.
 
+### Reaching Licentic from the container
+
+Licentic (`dashboard.licentic.org`) runs on the same server as the connector. From inside a container the server's own public IP does not answer, so the Subscription page showed *Cannot reach Licentic (UND_ERR_CONNECT_TIMEOUT)*. `docker-compose.yaml` therefore maps `dashboard.licentic.org` to the host (`host-gateway`), where the central Nginx answers on port 443 with the real certificate. Check it after `docker compose up -d`:
+
+```bash
+docker exec tally-whatsapp-connector node -e "fetch('https://dashboard.licentic.org/api/public/pricing/TALLY-WHATSAPP-CONNECTOR_UFPP').then(r=>console.log('OK',r.status)).catch(e=>console.log('FAIL',e.cause||e))"
+```
+
+`OK 200` is right. If Licentic moves to another server, set `LICENTIC_HOST_IP=<its public IP>` in the env file and recreate the container. If the host's firewall blocks containers from port 443 of the host, instead give the central Nginx container the network alias `dashboard.licentic.org` on `prod-network` (and remove this mapping).
+
 ### Backups
 
 - **Built in:** every day the connector copies its database (chats, contacts, settings, team, queued sends) to `data/backups/connector-YYYY-MM-DD.db` while it runs, and keeps the last 7 days (`BACKUP_DAYS` in the client's file; `0` = off).
