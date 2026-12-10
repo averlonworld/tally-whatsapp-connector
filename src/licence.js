@@ -293,14 +293,15 @@ async function plans() {
   if (!configured()) return [];
   const r = await call('GET', `/api/public/pricing/${encodeURIComponent(PRODUCT)}`);
   // A fixed-length plan (fixedDays) has one price for its whole term: Licentic's checkout offers only its "monthly" cycle, labelled
-  // with the term, so that is the price shown and the checkout link carries no cycle (a cycle=yearly link would charge 12 terms).
+  // with the term, so that is the price shown and the checkout link names that cycle (cycle=monthly; yearly would charge 12 terms).
   return (r.plans || r.data?.plans || []).filter((p) => p.available !== false).map((p) => {
     const cycles = p.cycles || p.billing || {};
     const fixedDays = Number(p.fixedDays) || 0;
     const link = p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}` : '');
     return { name: p.name || p.plan, price: p.unitPrice, users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
       features: p.features || [], fixedDays, term: fixedDays ? cycles.monthly || null : null, cycles: fixedDays ? {} : cycles,
-      checkoutUrl: !link || fixedDays || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=yearly` };
+      // fixed-length plan: name its only cycle (its whole term), else Licentic's checkout page may fall back to yearly = 12 terms
+      checkoutUrl: !link || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=${fixedDays ? 'monthly' : 'yearly'}` };
   });
 }
 
