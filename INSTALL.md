@@ -76,7 +76,7 @@ Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it rep
 
 ## Workspaces: one address for every customer (recommended for selling)
 
-Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`) in the `.env` next to `docker-compose.yaml`, then `docker compose up -d --build`. The address then opens the **portal**:
+Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`) in the env file the container uses (the `.env` next to `docker-compose.yaml`, or the file named by `ENV_FILE`), then `docker compose up -d --build`. Check: `/healthz` answers with `"gateway":true`, and the log shows `Tally WhatsApp Connector (workspaces)`. The address then opens the **portal**:
 
 - **Buyer or admin:** signs in with their Licentic account (email, password, and code if Licentic asks for one). The portal lists their licences of this product. **Create a workspace** (company name, licence) makes the company's own connector and opens its dashboard, signed in as admin. No account has to be made by hand.
 - **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, one user included; extra users ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.

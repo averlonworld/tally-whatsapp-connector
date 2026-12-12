@@ -38,8 +38,6 @@ services:
       PORT: "3500"
       # automation times and "today" follow this time zone (set TZ in the client's env file for another zone)
       TZ: ${TZ:-Asia/Kolkata}
-      # true = one address for every customer: the portal (/portal) and a workspace per company (see INSTALL.md, Workspaces)
-      MULTI_WORKSPACE: ${MULTI_WORKSPACE:-false}
       TALLY_URL: ${TALLY_URL:-http://host.docker.internal:9000}
       TALLY_MOCK: ${TALLY_MOCK:-false}
       LICENTIC_URL: ${LICENTIC_URL:-https://dashboard.licentic.org}
