@@ -41,7 +41,23 @@ function fakeLicentic() {
       const status = licence.status || 'active';
       const key = who === 'other@foo.in' ? 'LIC-OTHER-9999-QQQQ' : 'LIC-ABCD-1234-WXYZ';
       const lic = { licenseKey: key, product: 'Tally WhatsApp Connector', licenseType: 'Yearly', status, endDate: end, maxLimits: licence.limits };
-      const full = { licenseKey: key, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status, endDate: end, maxLimits: licence.limits };
+      const full = { _id: 'DOC-' + key, licenseKey: key, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status, endDate: end, maxLimits: licence.limits };
+      // Licentic "Add more": the plan's numbers, and Users when the plan has that add-on; paying raises the limit
+      const L = licence.limits || {};
+      if (req.url === '/api/renewal/extras/DOC-' + key && req.method === 'GET') return send(200, { status: 'active', endDate: end, items: [
+        { slug: 'user-limit', label: 'WhatsApp numbers', unitPrice: 2400, included: 1, current: L['user-limit'] || 1, oneMore: { total: 2832 } },
+        ...(licence.usersAddOn ? [{ slug: 'dashboard-users', label: 'Users', unitPrice: 500, included: 1, current: L['dashboard-users'] || 1, oneMore: { total: 590 } }] : [])] });
+      if (req.url === '/api/renewal/extras/order' && req.method === 'POST') {
+        if (b.licenseId !== 'DOC-' + key) return send(404, { message: 'License not found' });
+        if (b.slug === 'dashboard-users' && !licence.usersAddOn) return send(400, { message: 'This plan has nothing like that to add' });
+        licence.pending = { slug: b.slug, add: b.add };
+        return send(200, { orderId: 'order_TEST000001', key: 'rzp_test_abc123', amount: 590 * b.add, amountInPaise: 59000 * b.add, currency: 'INR', licenseDetails: { product: 'Tally WhatsApp Connector' } });
+      }
+      if (req.url === '/api/renewal/extras/verify-payment' && req.method === 'POST') {
+        if (b.razorpay_order_id !== 'order_TEST000001' || !licence.pending) return send(400, { message: 'Invalid payment signature' });
+        L[licence.pending.slug] = (L[licence.pending.slug] || 1) + licence.pending.add; licence.limits = L; licence.pending = null;
+        return send(200, { applied: true });
+      }
       if (req.url === '/api/renewal/my-licenses') return send(200, { licenses: { active: has && !licence.assigned ? [lic] : [], expiringSoon: [], expired: [] } });
       if (req.url === '/api/license/own-licenses') return send(200, { licenses: has ? [full] : [] });
       send(404, { message: 'not found' });
@@ -135,9 +151,22 @@ async function main() {
     await stopConnector(dir);
 
     console.log('\n# Bought at checkout: 2 numbers + Users add-on 3 (1 included + 2 extra)');
-    dir = await startConnector(licPort, { limits: { 'user-limit': 2, 'dashboard-users': 3 } });
+    dir = await startConnector(licPort, { limits: { 'user-limit': 2, 'dashboard-users': 3 }, usersAddOn: true });
     st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
     check('2 numbers, 4 users (2 included + 2 extra)', st.numbers === 2 && st.users === 4, st);
+    {
+      // buying 2 more users inside the dashboard (Licentic Add more + Razorpay), no seller involved
+      const OT = (await login('owner@acme.in', 'Secret123')).token;
+      let x = await api('GET', '/license/extras', null, OT);
+      check('Add more lists Users and WhatsApp numbers with prices', x.items?.some((i) => i.kind === 'users' && i.oneMore?.total === 590) && x.items?.some((i) => i.kind === 'numbers'), x);
+      const order = await api('POST', '/license/extras/order', { slug: 'dashboard-users', add: 2 }, OT);
+      check('a payment order is made for 2 users', order.orderId === 'order_TEST000001' && order.key && order.amountInPaise === 118000, order);
+      check('bad quantities refused', /how many/.test((await api('POST', '/license/extras/order', { slug: 'dashboard-users', add: 0 }, OT)).error || ''));
+      const v = await api('POST', '/license/extras/verify', { razorpay_order_id: 'order_TEST000001', razorpay_payment_id: 'pay_TEST000001', razorpay_signature: 'sigTEST000001' }, OT);
+      check('the payment is confirmed', v.ok === true, v);
+      st = await api('POST', '/license/check', null, OT);
+      check('the new users count at once: 2 + 4 extra = 6', st.users === 6, st);
+    }
     await stopConnector(dir);
 
     console.log('\n# Limits as a list, status in capitals');

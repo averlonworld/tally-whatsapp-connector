@@ -315,7 +315,7 @@ function verify(token) {
 // a user who must set their own password (default admin123, or a password an admin gave them) may do only that
 const MUST_CHANGE_OK = new Set(['POST /auth/change-password', 'GET /me']);
 // an admin beyond the paid users may only fix that: the plan, the team (disable a member to take their place), support
-const OVER_PLAN_OK = [/^GET \/me$/, /^POST \/auth\/change-password$/, /^(GET|POST) \/license(\/[a-z]+)?$/, /^GET \/users$/, /^PATCH \/users\/\d+$/,
+const OVER_PLAN_OK = [/^GET \/me$/, /^POST \/auth\/change-password$/, /^(GET|POST) \/license(\/[a-z]+)?$/, /^(GET|POST) \/license\/extras(\/(order|verify))?$/, /^GET \/users$/, /^PATCH \/users\/\d+$/,
   /^(GET|POST) \/support\/tickets(\/\d+\/(reply|retry))?$/, /^(GET|POST) \/notifications(\/read)?$/];
 function requireAuth(req, res, next) {
   const h = req.headers.authorization || '';

@@ -525,7 +525,8 @@ r.get('/sent', (req, res) => {
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
     // vouchers by their type and number ("Sales 4", "Receipt 5"), like Tally shows them
     WHAT: m.doc_type ? (m.doc_type === 'voucher' ? `${m.doc_vtype || LABEL.voucher}${m.doc_ref ? ' ' + m.doc_ref : ''}` : LABEL[m.doc_type] || m.doc_type) : cut(m.body, 40),
-    STATUS: STATUS[m.status] || m.status, NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
+    // a failed message says why (e.g. "not on WhatsApp"); others say where they came from
+    STATUS: STATUS[m.status] || m.status, NOTE: m.status === 'failed' && m.error ? cut(m.error, 80) : m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
   }));
   const rows = [...jobs, ...msgs].sort((a, b) => (b.at || 0) - (a.at || 0)).map(({ at, ...x }) => x);
   sendRows(res, rows.length ? rows : [{ TIME: '', PARTY: 'Nothing sent yet', WHAT: '', STATUS: '', COST: '', NOTE: '' }]);

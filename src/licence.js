@@ -33,6 +33,7 @@ const inbox = require('./inbox');
 const {
   URL_, PRODUCT, FREE_PLAN, INCLUDED_NUMBERS, INCLUDED_USERS, USERS_PER_NUMBER, NUMBER_PRICE, USER_PRICE, TENANT,
   normStatus, isActiveState, call, fetchLicences, usable, numbersOf, usersOf, limitsOf, matchesProduct, plans, customerLogin, lower,
+  NUMBER_SLUGS, USER_SLUGS,
 } = require('./licentic-api');
 
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
@@ -276,12 +277,46 @@ async function submitTicket({ fullName, email, phoneNumber, companyName, inquiry
 /** Call Licentic as the signed-in customer (renews the sign-in once when it has expired) */
 async function asCustomer(method, path, body) {
   let s = load();
-  if (!s.token && !s.refreshToken) throw Object.assign(new Error('Sign in to Licentic on the Subscription page to see replies.'), { code: 'NO_SIGNIN' });
+  if (!s.token && !s.refreshToken) throw Object.assign(new Error('Sign in to Licentic on the Subscription page first.'), { code: 'NO_SIGNIN' });
   try { return await call(method, path, body, s.token); } catch (e) {
     if (e.status !== 401) throw e;
     s = await refresh(s);
     return call(method, path, body, s.token);
   }
+}
+
+/* ---- Buying more on this licence from inside the connector: Licentic's "Add more" (users, WhatsApp numbers), paid
+   with Razorpay Checkout in the dashboard. Licentic prices it for the days left; its Razorpay webhook raises the
+   licence's limit, which the next check reads. Done as the licence owner's Licentic sign-in kept by this connector. */
+async function licenceDocId() {
+  const s = load();
+  if (!s.licenseKey) throw Object.assign(new Error('No plan is linked yet. Sign in to Licentic on the Subscription page.'), { status: 400 });
+  if (s.licenseDocId && s.licenseDocKey === s.licenseKey) return s.licenseDocId;
+  const own = await asCustomer('GET', '/api/license/own-licenses');
+  const l = (own.licenses || own.data?.licenses || []).find((x) => x.licenseKey === s.licenseKey);
+  if (!l?._id) throw Object.assign(new Error('This licence was not found on the Licentic account signed in here.'), { status: 404 });
+  store({ ...load(), licenseDocId: String(l._id), licenseDocKey: s.licenseKey });
+  return String(l._id);
+}
+const kindOf = (slug) => (USER_SLUGS.includes(slug) ? 'users' : NUMBER_SLUGS.includes(slug) ? 'numbers' : 'other');
+/** What can be added to this licence now, each with today's price of one more (incl. GST, for the days left) */
+async function extras() {
+  const r = await asCustomer('GET', `/api/renewal/extras/${encodeURIComponent(await licenceDocId())}`);
+  const items = (r.items || r.data?.items || []).map((i) => ({ slug: i.slug, label: i.label, kind: kindOf(i.slug), unitPrice: i.unitPrice, included: i.included, current: i.current, oneMore: i.oneMore || null }));
+  return { items, status: r.status, endDate: r.endDate, endText: fmt(r.endDate), portal: URL_, email: load().email || '', name: load().name || '' };
+}
+/** Licentic makes the Razorpay order for `add` more of `slug`; the dashboard opens Razorpay Checkout with it */
+async function orderExtra(slug, add) {
+  const r = await asCustomer('POST', '/api/renewal/extras/order', { licenseId: await licenceDocId(), slug, add });
+  console.log(`[licence] payment started: ${add} more ${slug} (₹${r.amount})`);
+  return { orderId: r.orderId, key: r.key, amountInPaise: r.amountInPaise, currency: r.currency || 'INR', amount: r.amount, item: r.item, pricing: r.pricing, product: r.licenseDetails?.product || 'Tally WhatsApp Connector' };
+}
+/** Razorpay's answer after paying: Licentic checks its signature; the limit rises when Razorpay's webhook arrives */
+async function verifyExtra({ razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
+  const r = await asCustomer('POST', '/api/renewal/extras/verify-payment', { razorpay_order_id, razorpay_payment_id, razorpay_signature });
+  console.log(`[licence] payment ${razorpay_payment_id} confirmed; reading the new limits`);
+  for (const ms of [3000, 10000, 30000, 90000]) setTimeout(() => check({ force: true }).catch(() => {}), ms).unref();
+  return { ok: true, applied: !!r.applied };
 }
 
 /** Licentic help desk conversation -> replies (its first customer message is the ticket text itself) */
@@ -340,4 +375,4 @@ function start() {
 }
 
 module.exports = { numberLimit, userLimit, assertUserSeat, paidUsers, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive,
-  verifyCustomer, adopt, owner, envOwners, linkedKey, usable, portal: () => URL_, _test: { usersOf, numbersOf, limitsOf, matchesProduct } };
+  verifyCustomer, adopt, owner, envOwners, linkedKey, usable, extras, orderExtra, verifyExtra, portal: () => URL_, _test: { usersOf, numbersOf, limitsOf, matchesProduct } };

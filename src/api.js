@@ -317,7 +317,7 @@ r.get('/history', (req, res) => {
   if (status) { where.push('m.status=?'); args.push(status); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ? OR m.doc_vtype LIKE ?)'); args.push(...Array(5).fill(`%${q}%`)); }
   res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_vtype, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
-    m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
+    m.conversation_id, m.error, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Math.min(Math.max(Number(limit) || 200, 1), 5000)));
 });
@@ -415,6 +415,18 @@ r.post('/license/register', auth.requireAdmin, wrap(async (req, res) => {
 }));
 r.post('/license/logout', auth.requireAdmin, wrap(async (req, res) => res.json(await licence.logout())));
 r.get('/license/plans', wrap(async (req, res) => res.json(await licence.plans())));
+// buy more users / WhatsApp numbers on this licence without leaving the dashboard (Licentic "Add more" + Razorpay Checkout)
+r.get('/license/extras', auth.requireAdmin, wrap(async (req, res) => res.json(await licence.extras())));
+r.post('/license/extras/order', auth.requireAdmin, wrap(async (req, res) => {
+  const slug = String(req.body.slug || ''); const add = Math.floor(Number(req.body.add));
+  if (!/^[a-z0-9_-]{1,60}$/.test(slug) || !(add >= 1 && add <= 100)) throw new Error('Choose what to add and how many (1 to 100).');
+  res.json(await licence.orderExtra(slug, add));
+}));
+r.post('/license/extras/verify', auth.requireAdmin, wrap(async (req, res) => {
+  const p = req.body || {}; const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9_]{6,100}$/.test(v);
+  if (!ok(p.razorpay_order_id) || !ok(p.razorpay_payment_id) || !ok(p.razorpay_signature)) throw new Error('The payment answer is incomplete.');
+  res.json(await licence.verifyExtra(p));
+}));
 
 // ---- Support tickets (go to Licentic's Customer Support, source TALLY) ----
 const TICKET_TYPES = ['TECHNICAL_SUPPORT', 'BUG_REPORT', 'BILLING_QUESTION', 'FEATURE_REQUEST', 'SALES_INQUIRY', 'DEMO_REQUEST', 'ENTERPRISE_CUSTOM_PLAN', 'OTHER'];

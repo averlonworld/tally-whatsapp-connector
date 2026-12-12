@@ -419,7 +419,8 @@ async function sendNow(s, opts) {
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' }, msg);
     return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
-    db.prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
+    db.prepare("UPDATE messages SET status='failed', error=? WHERE id=?").run(String(e?.message || e).slice(0, 300), msg.id);
+    console.warn(`[whatsapp] not sent to ${jid.split('@')[0]}: ${e?.message || e}`);
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' }, msg);
     throw e;
   }
