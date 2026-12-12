@@ -96,7 +96,7 @@ function realPhone(lidJid, phone) {
 function learnContacts(list) {
   let n = 0;
   for (const c of list || []) {
-    const ids = [c?.id, c?.lid, c?.jid].filter(Boolean);
+    const ids = [c?.id, c?.lid, c?.jid, c?.phoneNumber].filter(Boolean); // (phoneNumber: Baileys 7)
     const lid = ids.find((x) => /@lid$/.test(x)); const pn = ids.find((x) => /@s\.whatsapp\.net$/.test(x));
     if (!lid) continue;
     if (pn) { realPhone(lid, pn.split('@')[0]); n++; }

@@ -144,6 +144,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `MULTI_WORKSPACE` | `true`: one address for every customer company. The portal (`/portal`) signs buyers in with Licentic, shows the plans and creates a workspace (a connector of its own) per licence. See INSTALL.md, *Workspaces* |
 | `WORKSPACE_DOMAIN` | With wildcard DNS and certificate: workspaces also at `<name>.<WORKSPACE_DOMAIN>` (empty: `<address>/w/<name>`) |
 | `LICENTIC_ADD_USERS_URL`, `LICENTIC_ADD_NUMBERS_URL` | Exact Licentic pages opened by *Buy more users* and *Add WhatsApp numbers* (default: the Licentic portal) |
+| `WA_BAILEYS` | WhatsApp library: empty = Baileys 6.7; `7` = Baileys 7 (the maintained line). Try `7` if sending fails with "bad-request". Both use the same saved sessions, so switching needs no new QR scan |
 | `TZ` | Time zone for automation times (reminders, daily send, summaries) and *today* counts. Docker default `Asia/Kolkata`; on Windows the PC's own zone |
 | `DATA_DIR` | Folder for the database, WhatsApp sessions and backups (default `data/` in the install folder) |
 | `LICENTIC_USER_PRICE` | Price of one extra user per year shown when the plan has no *Users* add-on in Licentic (default 500) |

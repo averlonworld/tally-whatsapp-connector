@@ -146,7 +146,7 @@ async function startAccount(id) {
     accounts.setPhone(s.id, s.sock.user.id.split(':')[0]);
     return;
   }
-  baileys = baileys || require('@whiskeysockets/baileys');
+  baileys = baileys || require('./walib').load(); // Baileys 6.7, or 7 with WA_BAILEYS=7
   const makeWASocket = baileys.default || baileys.makeWASocket;
   const { useMultiFileAuthState, DisconnectReason } = baileys;
   const { state: auth, saveCreds } = await useMultiFileAuthState(s.authDir);
@@ -162,11 +162,12 @@ async function startAccount(id) {
   s.sock = sock;
   const live = () => gen === s.gen;
   let openedAt = 0; // how long this connection stayed up tells a refused session from a connection cut later
+  let qrShown = false; // a 408 is an unscanned QR code only when one was shown (no network also gives 408)
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (!live()) return;
-    if (qr) setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr), error: null, qrExpired: false });
+    if (qr) { qrShown = true; setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr), error: null, qrExpired: false }); }
     if (connection === 'open') {
       openedAt = Date.now();
       setState(s, { status: 'connected', qr: null, error: null, fails: 0, restarts: 0, qrCycles: 0, qrExpired: false, notice: null, linked: true, me: { id: sock.user?.id, name: sock.user?.name } });
@@ -186,7 +187,7 @@ async function startAccount(id) {
 
       // The QR code was not scanned in time (WhatsApp ends it after about a minute): not a fault. Show a new code at
       // once; after 3 unscanned codes stop and wait for "Show a new QR code" (no endless reconnecting, no long waits)
-      if (code === DisconnectReason.timedOut && !openedAt && !auth.creds?.me) {
+      if (code === DisconnectReason.timedOut && qrShown && !openedAt && !auth.creds?.me) {
         const qrCycles = (s.state.qrCycles || 0) + 1;
         if (s.id === accounts.defaultId() && qrCycles < 3) { setState(s, { status: 'connecting', qr: null, error: null, qrCycles }); return again(800); }
         s.sock = null;
@@ -245,6 +246,8 @@ async function startAccount(id) {
   // handled: chats and messages kept by the connector are never removed because of what happens on WhatsApp.
 
   // recent chats WhatsApp shares right after linking
+  // Baileys 7: each hidden id <-> phone number pair WhatsApp tells it
+  sock.ev.on('lid-mapping.update', (x) => { if (live()) for (const m of [].concat(x || [])) if (/@lid$/.test(m?.lid || '') && m?.pn) inbox.realPhone(m.lid, String(m.pn).split('@')[0]); });
   // the phone's contacts: real numbers behind hidden ids ("...@lid") and saved names
   sock.ev.on('contacts.upsert', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
   sock.ev.on('contacts.update', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
@@ -293,7 +296,9 @@ function renameGroup(s, jid, subject) {
 function handleMessage(s, m, { live }) {
   const jid = m.key?.remoteJid;
   // WhatsApp shows some people by a hidden id ("...@lid"); when it also tells the real number, keep it for the Inbox
-  if (jid && /@lid$/.test(jid) && /@s\.whatsapp\.net$/.test(m.key?.senderPn || '')) setImmediate(() => inbox.realPhone(jid, m.key.senderPn.split('@')[0])); // after the chat is saved
+  // (Baileys 6.7 names it senderPn, Baileys 7 remoteJidAlt)
+  const pnJid = [m.key?.senderPn, m.key?.remoteJidAlt].find((x) => /@s\.whatsapp\.net$/.test(x || ''));
+  if (jid && /@lid$/.test(jid) && pnJid) setImmediate(() => inbox.realPhone(jid, pnJid.split('@')[0])); // after the chat is saved
   if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
   const { text, kind, fileName } = parse(m);
   if (!text && kind === 'text') return; // reactions, receipts, protocol messages
@@ -467,8 +472,10 @@ async function sendNow(s, opts) {
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' }, msg);
     return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
-    db.prepare("UPDATE messages SET status='failed', error=? WHERE id=?").run(String(e?.message || e).slice(0, 300), msg.id);
-    console.warn(`[whatsapp] not sent to ${jid.split('@')[0]}: ${e?.message || e}`);
+    // WhatsApp's own refusal ("bad-request", "not-acceptable"...) carries the node it refused: log it to find the cause
+    const detail = e?.data ? (() => { try { return JSON.stringify(e.data.attrs || e.data).slice(0, 400); } catch { return ''; } })() : '';
+    db.prepare("UPDATE messages SET status='failed', error=? WHERE id=?").run(`${String(e?.message || e)}${e?.output?.statusCode ? ` (${e.output.statusCode})` : ''}`.slice(0, 300), msg.id);
+    console.warn(`[whatsapp] not sent to ${jid.split('@')[0]} (${kind}): ${e?.message || e}${e?.output?.statusCode ? ` · ${e.output.statusCode}` : ''}${detail ? ` · ${detail}` : ''}${e?.stack ? ` · at ${String(e.stack).split('\n')[1]?.trim()}` : ''}`);
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' }, msg);
     throw e;
   }

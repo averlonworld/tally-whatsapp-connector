@@ -34,7 +34,8 @@ const fake = {
   },
 };
 fake.default = fake.makeWASocket;
-require.cache[require.resolve('@whiskeysockets/baileys')] = { id: 'fake-baileys', filename: 'fake', loaded: true, exports: fake };
+// the same fake for Baileys 6.7 and 7 (WA_BAILEYS=7 runs this test against the Baileys 7 code paths)
+for (const name of ['@whiskeysockets/baileys', 'baileys7']) require.cache[require.resolve(name)] = { id: 'fake-' + name, filename: 'fake', loaded: true, exports: fake };
 const close = (sock, code, message) => sock.ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: { output: { statusCode: code }, message } } });
 
 (async () => {
@@ -57,6 +58,17 @@ const close = (sock, code, message) => sock.ev.emit('connection.update', { conne
     st = wa.getState(1);
     check('"Show a new QR code" shows one straight away', sockets.length === 4 && st.status === 'qr' && !st.qrExpired, st);
     check('the WhatsApp version was looked up once, not before every attempt', lookups === 1, lookups);
+
+    console.log('\n# WhatsApp cannot be reached (no internet: also 408, but no QR code was shown)');
+    let before0 = sockets.length;
+    script = (sock) => close(sock, 408, 'WebSocket Error (getaddrinfo ENOTFOUND web.whatsapp.com)');
+    wa.startAccount(1);
+    await sleep(2500);
+    st = wa.getState(1);
+    check('a network failure is shown as such and retried (not taken for an expired QR code)', !st.qrExpired && /ENOTFOUND/.test(st.error || '') && sockets.length > before0, st);
+    script = (sock) => sock.ev.emit('connection.update', { qr: 'QR-back' });
+    await sleep(6500);
+    check('when the network is back, a QR code appears by itself', wa.getState(1).status === 'qr', wa.getState(1));
 
     console.log('\n# WhatsApp keeps answering "restart required" (515) for a saved session');
     fs.mkdirSync(auth, { recursive: true }); fs.writeFileSync(path.join(auth, 'creds.json'), '{}'); // a linked number
@@ -99,6 +111,10 @@ const close = (sock, code, message) => sock.ev.emit('connection.update', { conne
     live.ev.emit('contacts.upsert', [{ id: '111222333444555@lid', jid: '919811111111@s.whatsapp.net', name: 'Ravi Traders' }, { id: '919822222222@s.whatsapp.net' }]);
     const c2 = require('../src/db').prepare("SELECT phone, name FROM contacts WHERE jid='111222333444555@lid'").get();
     check("the phone's contact list gives the real number and saved name of a hidden contact", c2?.phone === '919811111111' && c2?.name === 'Ravi Traders', c2);
+    inbox.upsertContact('999888777666555@lid', {}, 1);
+    live.ev.emit('lid-mapping.update', { lid: '999888777666555@lid', pn: '919833333333@s.whatsapp.net' });
+    const c3 = require('../src/db').prepare("SELECT phone FROM contacts WHERE jid='999888777666555@lid'").get();
+    check('Baileys 7 hidden-id mappings give the real number', c3?.phone === '919833333333', c3);
   } catch (e) { console.error(e); fail++; }
   console.log(`\n${pass} passed, ${fail} failed`);
   try { fs.rmSync(DIR, { recursive: true, force: true }); } catch { /* */ }
