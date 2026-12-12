@@ -111,15 +111,28 @@ async function start() {
  * from Baileys' list on GitHub, else from web.whatsapp.com itself, else the last one that worked (kept in data/).
  */
 const VERSION_FILE = path.join(config.dataDir, 'wa-version.json');
+// looked up at most every 6 hours: every connection attempt (each QR code, each reconnect) used to wait for two lookups
+// of up to 10 s each, which made linking and reconnecting slow on a slow network
+let versionCache = null; // { v, at }
+let versionLookup = null;
 async function waVersion(b) {
+  if (versionCache && Date.now() - versionCache.at < 6 * 3600000) return versionCache.v;
+  // a version known from before: use it now, refresh in the background
+  if (!versionCache) { try { const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')); if (Array.isArray(v) && v.length === 3) { versionCache = { v, at: 0 }; versionLookup ||= lookupVersion(b).finally(() => { versionLookup = null; }); return v; } } catch { /* none yet */ } }
+  if (versionCache) { versionLookup ||= lookupVersion(b).finally(() => { versionLookup = null; }); return versionCache.v; }
+  versionLookup ||= lookupVersion(b).finally(() => { versionLookup = null; });
+  return versionLookup;
+}
+async function lookupVersion(b) {
   for (const fetchIt of [b.fetchLatestBaileysVersion, b.fetchLatestWaWebVersion]) {
     try {
       const r = fetchIt && await fetchIt({ timeout: 10000 });
-      if (r?.isLatest && Array.isArray(r.version)) { try { fs.writeFileSync(VERSION_FILE, JSON.stringify(r.version)); } catch { /* read-only */ } return r.version; }
+      if (r?.isLatest && Array.isArray(r.version)) { try { fs.writeFileSync(VERSION_FILE, JSON.stringify(r.version)); } catch { /* read-only */ } versionCache = { v: r.version, at: Date.now() }; return r.version; }
       if (r?.error) console.warn('[whatsapp] version lookup failed:', r.error.message || r.error);
     } catch (e) { console.warn('[whatsapp] version lookup failed:', e.message); }
   }
-  try { const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')); if (Array.isArray(v) && v.length === 3) return v; } catch { /* none yet */ }
+  try { const v = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')); if (Array.isArray(v) && v.length === 3) { versionCache = { v, at: Date.now() - 5 * 3600000 }; return v; } } catch { /* none yet */ }
+  versionCache = { v: undefined, at: Date.now() - 5 * 3600000 }; // try again in an hour; Baileys' own meanwhile
   return undefined; // Baileys' own
 }
 
@@ -133,7 +146,7 @@ async function startAccount(id) {
     accounts.setPhone(s.id, s.sock.user.id.split(':')[0]);
     return;
   }
-  baileys = baileys || require('@whiskeysockets/baileys');
+  baileys = baileys || require('./walib').load(); // Baileys 6.7, or 7 with WA_BAILEYS=7
   const makeWASocket = baileys.default || baileys.makeWASocket;
   const { useMultiFileAuthState, DisconnectReason } = baileys;
   const { state: auth, saveCreds } = await useMultiFileAuthState(s.authDir);
@@ -149,14 +162,15 @@ async function startAccount(id) {
   s.sock = sock;
   const live = () => gen === s.gen;
   let openedAt = 0; // how long this connection stayed up tells a refused session from a connection cut later
+  let qrShown = false; // a 408 is an unscanned QR code only when one was shown (no network also gives 408)
   sock.ev.on('creds.update', saveCreds);
 
   sock.ev.on('connection.update', async ({ connection, lastDisconnect, qr }) => {
     if (!live()) return;
-    if (qr) setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr) });
+    if (qr) { qrShown = true; setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr), error: null, qrExpired: false }); }
     if (connection === 'open') {
       openedAt = Date.now();
-      setState(s, { status: 'connected', qr: null, error: null, fails: 0, linked: true, me: { id: sock.user?.id, name: sock.user?.name } });
+      setState(s, { status: 'connected', qr: null, error: null, fails: 0, restarts: 0, qrCycles: 0, qrExpired: false, notice: null, linked: true, me: { id: sock.user?.id, name: sock.user?.name } });
       accounts.setPhone(s.id, String(sock.user?.id || '').split(/[:@]/)[0]);
       console.log(`WhatsApp (${accounts.get(s.id)?.name || s.id}) connected as`, sock.user?.id);
       if (s.id === accounts.defaultId()) setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
@@ -168,14 +182,40 @@ async function startAccount(id) {
       const upFor = openedAt ? Math.round((Date.now() - openedAt) / 1000) : 0;
       const msg = lastDisconnect?.error?.message ? lastDisconnect.error.message + (code ? ' · ' + code : '') + (upFor ? ` · after ${upFor < 120 ? upFor + ' s' : Math.round(upFor / 60) + ' min'} connected` : ' · before connecting') : null;
       if (msg) console.warn(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: connection closed: ${msg}`);
-      const fails = (s.state.fails || 0) + 1;
-      setState(s, { status: 'disconnected', qr: null, me: null, error: msg, fails, linked: !!auth.creds?.me });
-      if (loggedOut) fs.rmSync(s.authDir, { recursive: true, force: true });
       if (!accounts.exists(s.id)) return; // number removed
+      const again = (ms) => setTimeout(() => { if (live()) startAccount(s.id).catch(console.error); }, ms);
+
+      // The QR code was not scanned in time (WhatsApp ends it after about a minute): not a fault. Show a new code at
+      // once; after 3 unscanned codes stop and wait for "Show a new QR code" (no endless reconnecting, no long waits)
+      if (code === DisconnectReason.timedOut && qrShown && !openedAt && !auth.creds?.me) {
+        const qrCycles = (s.state.qrCycles || 0) + 1;
+        if (s.id === accounts.defaultId() && qrCycles < 3) { setState(s, { status: 'connecting', qr: null, error: null, qrCycles }); return again(800); }
+        s.sock = null;
+        return setState(s, { status: 'disconnected', qr: null, me: null, error: null, qrExpired: true, qrCycles, fails: 0 });
+      }
+
+      // "Restart required" (515): WhatsApp asks for it once right after a phone links. Reconnect at once. Many in a row
+      // without ever connecting means the saved session is broken: start a fresh session (new QR code; chats are kept)
+      if (code === DisconnectReason.restartRequired && !openedAt) {
+        const restarts = (s.state.restarts || 0) + 1;
+        if (restarts >= 4 && auth.creds?.me) {
+          console.warn(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: WhatsApp refused the saved session ${restarts} times; starting a fresh session (scan the new QR code)`);
+          fs.rmSync(s.authDir, { recursive: true, force: true });
+          setState(s, { status: 'connecting', qr: null, me: null, error: null, restarts: 0, fails: 0, linked: false, qrCycles: 0,
+            notice: 'The saved WhatsApp session stopped working, so a new QR code is shown. On the phone, remove the old "Tally Connector" from Linked devices, then scan it. Chats are kept.' });
+          return again(1000);
+        }
+        setState(s, { status: 'connecting', qr: null, error: null, restarts });
+        return again(500);
+      }
+
+      const fails = (s.state.fails || 0) + 1;
+      setState(s, { status: 'disconnected', qr: null, me: null, error: msg, fails, restarts: 0, linked: !!auth.creds?.me });
+      if (loggedOut) fs.rmSync(s.authDir, { recursive: true, force: true });
       // an extra number whose QR code was not scanned in time: stop until someone presses "Link this number" again
       // (after a successful scan WhatsApp also closes once, to restart: by then the session has its account, creds.me)
       if (s.id !== accounts.defaultId() && !auth.creds?.me) { s.sock = null; setState(s, { status: 'disconnected', qr: null, error: null }); return; }
-      setTimeout(() => { if (live()) startAccount(s.id).catch(console.error); }, loggedOut ? 1000 : Math.min(3000 * fails, 60000));
+      again(loggedOut ? 1000 : Math.min(3000 * fails, 30000));
     }
   });
 
@@ -206,8 +246,14 @@ async function startAccount(id) {
   // handled: chats and messages kept by the connector are never removed because of what happens on WhatsApp.
 
   // recent chats WhatsApp shares right after linking
-  sock.ev.on('messaging-history.set', ({ chats = [], messages = [] }) => {
+  // Baileys 7: each hidden id <-> phone number pair WhatsApp tells it
+  sock.ev.on('lid-mapping.update', (x) => { if (live()) for (const m of [].concat(x || [])) if (/@lid$/.test(m?.lid || '') && m?.pn) inbox.realPhone(m.lid, String(m.pn).split('@')[0]); });
+  // the phone's contacts: real numbers behind hidden ids ("...@lid") and saved names
+  sock.ev.on('contacts.upsert', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
+  sock.ev.on('contacts.update', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
+  sock.ev.on('messaging-history.set', ({ chats = [], messages = [], contacts = [] }) => {
     if (!live()) return;
+    try { const n = inbox.learnContacts(contacts); if (n) console.log(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: real numbers of ${n} hidden contact(s) from the phone`); } catch (e) { console.error('[whatsapp] contacts', e.message); }
     try { importHistory(s, chats, messages); } catch (e) { console.error('[whatsapp] history', e.message); }
   });
   sock.ev.on('groups.update', (list) => {
@@ -249,6 +295,10 @@ function renameGroup(s, jid, subject) {
 
 function handleMessage(s, m, { live }) {
   const jid = m.key?.remoteJid;
+  // WhatsApp shows some people by a hidden id ("...@lid"); when it also tells the real number, keep it for the Inbox
+  // (Baileys 6.7 names it senderPn, Baileys 7 remoteJidAlt)
+  const pnJid = [m.key?.senderPn, m.key?.remoteJidAlt].find((x) => /@s\.whatsapp\.net$/.test(x || ''));
+  if (jid && /@lid$/.test(jid) && pnJid) setImmediate(() => inbox.realPhone(jid, pnJid.split('@')[0])); // after the chat is saved
   if (!jid || jid === 'status@broadcast' || jid.endsWith('@broadcast') || jid.endsWith('@newsletter')) return;
   const { text, kind, fileName } = parse(m);
   if (!text && kind === 'text') return; // reactions, receipts, protocol messages
@@ -339,7 +389,7 @@ function link(accountId) {
   const why = pausedReason(s.id);
   if (why) throw new Error(why);
   if (s.state.status === 'connected') return publicState(s, true);
-  if (!s.sock || s.state.status === 'disconnected') startAccount(s.id).catch((e) => console.error('WhatsApp start failed:', e.message));
+  if (!s.sock || s.state.status === 'disconnected') { s.state.qrCycles = 0; s.state.qrExpired = false; startAccount(s.id).catch((e) => console.error('WhatsApp start failed:', e.message)); }
   return publicState(s, true);
 }
 
@@ -362,6 +412,9 @@ async function removeAccount(accountId) {
 
 async function checkNumber(s, jid) {
   if (inbox.isGroup(jid)) return true;
+  // a hidden number (WhatsApp's own id, "...@lid", e.g. a chat that came from the phone): it is on WhatsApp by definition,
+  // and the lookup below only understands phone numbers (it answered "not on WhatsApp")
+  if (/@(lid|newsletter|broadcast)$/.test(jid)) return true;
   try { const [r] = await s.sock.onWhatsApp(jid); return !!r?.exists; } catch { return true; }
 }
 
@@ -419,7 +472,10 @@ async function sendNow(s, opts) {
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'sent' }, msg);
     return { ...msg, wa_id: res.key.id, status: 'sent' };
   } catch (e) {
-    db.prepare("UPDATE messages SET status='failed' WHERE id=?").run(msg.id);
+    // WhatsApp's own refusal ("bad-request", "not-acceptable"...) carries the node it refused: log it to find the cause
+    const detail = e?.data ? (() => { try { return JSON.stringify(e.data.attrs || e.data).slice(0, 400); } catch { return ''; } })() : '';
+    db.prepare("UPDATE messages SET status='failed', error=? WHERE id=?").run(`${String(e?.message || e)}${e?.output?.statusCode ? ` (${e.output.statusCode})` : ''}`.slice(0, 300), msg.id);
+    console.warn(`[whatsapp] not sent to ${jid.split('@')[0]} (${kind}): ${e?.message || e}${e?.output?.statusCode ? ` · ${e.output.statusCode}` : ''}${detail ? ` · ${detail}` : ''}${e?.stack ? ` · at ${String(e.stack).split('\n')[1]?.trim()}` : ''}`);
     inbox.emitConv(msg.conversation_id, 'status', { id: msg.id, conversation_id: msg.conversation_id, status: 'failed' }, msg);
     throw e;
   }
@@ -443,8 +499,17 @@ function states(user) {
   return vis.map((v) => publicState(session(v.id), v.manage));
 }
 
+/** Shutting down: close every socket without logging out (the numbers stay linked for the next start) */
+function stopAll() {
+  for (const s of sessions.values()) {
+    s.gen++; // events of the old sockets are ignored from now on
+    const sock = s.sock; s.sock = null;
+    try { sock?.ev?.removeAllListeners?.(); sock?.end?.(undefined); } catch { /* already closed */ }
+  }
+}
+
 module.exports = {
-  start, startAccount, suspend, resume, syncSeats, isSuspended: (id) => session(id).suspended, logout, removeAccount, pair, link, send, realOnly,
+  start, startAccount, stopAll, suspend, resume, syncSeats, isSuspended: (id) => session(id).suspended, logout, removeAccount, pair, link, send, realOnly,
   checkLimit, limitStatus, demoIncoming, states, pausedReason,
   getState: (id) => publicState(session(id), true), isConnected: (id) => session(id).state.status === 'connected',
 };

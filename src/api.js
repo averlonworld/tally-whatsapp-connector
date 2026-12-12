@@ -13,13 +13,26 @@ const accounts = require('./accounts');
 const r = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
-r.post('/auth/login', (req, res) => {
-  try { res.json(auth.login(req.body?.email, req.body?.password, req.ip)); }
+// the email and password of a dashboard user, or of the Licentic account the licence was issued to (+ code when Licentic asks)
+r.post('/auth/login', async (req, res) => {
+  try { res.json(await auth.login(req.body?.email, req.body?.password, req.ip, { code: req.body?.code, mfaToken: req.body?.mfaToken })); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 
 // Forgot password (email link). The link's address comes from APP_URL, or else the address the page was opened on.
-r.get('/auth/options', (req, res) => res.json({ emailReset: auth.emailReady() }));
+// sign-in handed over by the workspace portal (gateway.js); the token travels in the address fragment
+r.post('/auth/handoff', async (req, res) => {
+  try { res.json(await auth.handoff(req.body?.token, req.ip)); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
+r.get('/auth/options', (req, res) => {
+  const lic = require('./licence');
+  // licence: the licence owner can sign in with their Licentic account; firstRun: nobody has set up this connector yet
+  res.json({ emailReset: auth.emailReady(), licence: lic.configured(), firstRun: lic.configured() && !lic.owner() && auth.freshInstall(),
+    // the owner named for this connector (LICENCE_OWNER), masked, so the welcome card can say who signs in first
+    // a workspace of the portal: its name, and where the portal is (switch workspace, buy, create another)
+    workspace: process.env.WORKSPACE ? { slug: process.env.WORKSPACE, name: process.env.WORKSPACE_NAME || process.env.WORKSPACE, portal: '/portal' } : null,
+    ownerHint: !lic.owner() && lic.envOwners().length ? lic.envOwners()[0].replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2') : '', portal: lic.portal() });
+});
 r.post('/auth/forgot', async (req, res) => {
   try {
     await auth.requestReset(req.body?.email, req.ip, process.env.APP_URL || `${req.protocol}://${req.get('host')}`);
@@ -160,11 +173,17 @@ r.get('/documents/draft', wrap(async (req, res) => {
   const doc = await share.build({ ...req.query, includePayment: req.query.includePayment !== 'false' });
   res.json({ fileName: doc.fileName, text: doc.text, phone: doc.party?.phone || '', party: doc.partyName || '', extraPhones: share.savedExtra(doc.partyName) });
 }));
-r.post('/share', wrap(async (req, res) => res.json(await share.share(req.body, req.user.id))));
+/** A WhatsApp number named in a request must be one this user may use (else someone's own number could be used) */
+function assertNumber(user, accountId) {
+  if (!accountId) return; // none: the company's number, as from Tally
+  if (!accounts.exists(accountId)) throw new Error('That WhatsApp number does not exist any more.');
+  if (user.role !== 'admin' && !accounts.levelFor(user, Number(accountId))) throw new Error('You do not have access to this WhatsApp number');
+}
+r.post('/share', wrap(async (req, res) => { assertNumber(req.user, req.body.accountId); res.json(await share.share(req.body, req.user.id)); }));
 r.post('/share/bulk', wrap(async (req, res) => {
   const results = [];
-  for (const item of req.body.items || []) {
-    try { results.push({ ok: true, item, msg: await share.share(item, req.user.id) }); }
+  for (const item of (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 500)) {
+    try { assertNumber(req.user, item?.accountId); results.push({ ok: true, item, msg: await share.share(item, req.user.id) }); }
     catch (e) { results.push({ ok: false, item, error: e.message }); }
   }
   res.json(results);
@@ -219,7 +238,8 @@ r.get('/conversations/:id/messages', (req, res) => {
     WHERE m.conversation_id=? AND ${mv.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT ?) ORDER BY created_at, id`).all(req.params.id, ...mv.args, limit));
 });
 r.post('/conversations/:id/assign', (req, res) => {
-  const uid = req.body.userId || null;
+  const uid = req.body.userId ? Number(req.body.userId) : null;
+  if (uid && !db.prepare('SELECT 1 FROM users WHERE id=? AND active=1').get(uid)) return res.status(400).json({ error: 'That team member does not exist or is disabled.' });
   db.prepare('UPDATE conversations SET assigned_to=? WHERE id=?').run(uid, req.params.id);
   if (uid) inbox.notify(uid, 'Chat assigned to you', `${req.user.name} assigned you a conversation`);
   inbox.emitTo(['admins', ...accountRooms(req.params.id), ...(uid ? [`user:${uid}`] : [])], 'conversation', { id: Number(req.params.id) });
@@ -281,6 +301,8 @@ r.post('/messages/send', wrap(async (req, res) => {
     const cv = db.prepare('SELECT c.jid, cv.account_id FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.body.conversationId);
     jid = cv?.jid; accountId = cv?.account_id || accountId;
   } else if (!accounts.levelFor(req.user, accountId)) throw new Error('You do not have access to this WhatsApp number');
+  if (!String(req.body.text || '').trim()) throw new Error('Write a message first');
+  if (String(req.body.text).length > 20000) throw new Error('The message is too long (at most 20,000 characters).');
   res.json(await wa.send({ accountId, jid, phone: req.body.phone, text: req.body.text, userId: req.user.id, contactName: req.body.name }));
 }));
 // ---- History (everything sent) ----
@@ -295,21 +317,24 @@ r.get('/history', (req, res) => {
   if (status) { where.push('m.status=?'); args.push(status); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ? OR m.doc_vtype LIKE ?)'); args.push(...Array(5).fill(`%${q}%`)); }
   res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_vtype, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
-    m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
+    m.conversation_id, m.error, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, c.jid, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
-    WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
+    WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Math.min(Math.max(Number(limit) || 200, 1), 5000)));
 });
 r.post('/history/:id/resend', wrap(async (req, res) => {
   const m = db.prepare('SELECT m.meta, c.phone, cv.id conv FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE m.id=?').get(req.params.id);
   if (m && !accounts.canConv(req.user, m.conv)) throw new Error('You do not have access to this chat');
   if (!m?.meta || JSON.parse(m.meta).source === 'phone') throw new Error('This message cannot be resent');
-  res.json(await share.share({ ...JSON.parse(m.meta), phone: m.phone }, req.user.id));
+  const meta = JSON.parse(m.meta);
+  assertNumber(req.user, meta.accountId);
+  res.json(await share.share({ ...meta, phone: m.phone }, req.user.id));
 }));
 
 // ---- Contact profile (Tally info beside the chat) ----
 function last10(p) { return String(p || '').replace(/[^0-9]/g, '').slice(-10); }
 // WhatsApp hides some numbers behind an internal id (jid ending @lid, e.g. 151440697860134@lid): that is not a phone number
-const realPhone = (c) => (c && /@s\.whatsapp\.net$/.test(c.jid || '') ? c.phone : null);
+// (when WhatsApp told the real number behind a hidden id, that number is kept in phone and used)
+const realPhone = (c) => (c && (/@s\.whatsapp\.net$/.test(c.jid || '') || (/@lid$/.test(c.jid || '') && c.phone && !String(c.jid).startsWith(c.phone + '@'))) ? c.phone : null);
 r.get('/conversations/:id/profile', wrap(async (req, res) => {
   const c = db.prepare('SELECT c.* FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
   if (!c) throw new Error('Not found');
@@ -333,6 +358,16 @@ r.get('/conversations/:id/profile', wrap(async (req, res) => {
     WHERE m.conversation_id=? AND ${mv.sql}`).get(req.params.id, ...mv.args);
   res.json({ contact: c, ledger, vouchers, outstanding, stats, tallyError });
 }));
+// the real number of a chat whose number WhatsApp hides (contact jid "...@lid"): typed by an admin, e.g. from the customer
+r.post('/conversations/:id/phone', auth.requireAdmin, (req, res) => {
+  const c = db.prepare('SELECT c.id, c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found' });
+  if (!/@lid$/.test(c.jid)) return res.status(400).json({ error: 'This chat already shows its real number.' });
+  let d = String(req.body.phone || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d;
+  if (!/^\d{10,15}$/.test(d)) return res.status(400).json({ error: 'Enter the mobile number with country code, e.g. 919876543210.' });
+  inbox.realPhone(c.jid, d);
+  res.json({ ok: true, phone: d });
+});
 r.post('/conversations/:id/link', (req, res) => {
   const c = db.prepare('SELECT cv.contact_id, c.phone, c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
   if (!c) return res.status(404).json({ error: 'Not found' });
@@ -391,6 +426,18 @@ r.post('/license/register', auth.requireAdmin, wrap(async (req, res) => {
 }));
 r.post('/license/logout', auth.requireAdmin, wrap(async (req, res) => res.json(await licence.logout())));
 r.get('/license/plans', wrap(async (req, res) => res.json(await licence.plans())));
+// buy more users / WhatsApp numbers on this licence without leaving the dashboard (Licentic "Add more" + Razorpay Checkout)
+r.get('/license/extras', auth.requireAdmin, wrap(async (req, res) => res.json(await licence.extras())));
+r.post('/license/extras/order', auth.requireAdmin, wrap(async (req, res) => {
+  const slug = String(req.body.slug || ''); const add = Math.floor(Number(req.body.add));
+  if (!/^[a-z0-9_-]{1,60}$/.test(slug) || !(add >= 1 && add <= 100)) throw new Error('Choose what to add and how many (1 to 100).');
+  res.json(await licence.orderExtra(slug, add));
+}));
+r.post('/license/extras/verify', auth.requireAdmin, wrap(async (req, res) => {
+  const p = req.body || {}; const ok = (v) => typeof v === 'string' && /^[A-Za-z0-9_]{6,100}$/.test(v);
+  if (!ok(p.razorpay_order_id) || !ok(p.razorpay_payment_id) || !ok(p.razorpay_signature)) throw new Error('The payment answer is incomplete.');
+  res.json(await licence.verifyExtra(p));
+}));
 
 // ---- Support tickets (go to Licentic's Customer Support, source TALLY) ----
 const TICKET_TYPES = ['TECHNICAL_SUPPORT', 'BUG_REPORT', 'BILLING_QUESTION', 'FEATURE_REQUEST', 'SALES_INQUIRY', 'DEMO_REQUEST', 'ENTERPRISE_CUSTOM_PLAN', 'OTHER'];
@@ -480,7 +527,7 @@ r.get('/automation/summary-preview', wrap(async (req, res) => res.json({ text: a
 r.post('/automation/owner-summary', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runOwnerSummary({ force: true }))));
 r.post('/automation/monthly', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runMonthlyStatements({ force: true }))));
 // send all of a day's vouchers (not sent yet) now; body: { date?, types? }
-r.post('/automation/send-day', wrap(async (req, res) => {
+r.post('/automation/send-day', auth.requireAdmin, wrap(async (req, res) => {
   const bulk = require('./bulk');
   const out = await bulk.queueDay({ date: req.body.date || undefined, types: req.body.types || settings.get('automation').dailySendTypes, pay: settings.get('automation').includePayment });
   res.json({ ...out, message: bulk.summary(out) });
@@ -547,8 +594,9 @@ r.get('/stats', (req, res) => {
   const v = (sql) => db.prepare(sql.replace('$VIS', vis.sql)).get(...vis.args).n;
   const mv = accounts.msgWhere(req.user); const tIds = accounts.tallyOnly(req.user);
   res.json({
-    sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
-    docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND date(created_at)=date('now')"),
+    // times are stored in UTC: "today" is the local day (TZ), not the UTC day
+    sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND created_at >= datetime('now','localtime','start of day','utc')"),
+    docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND created_at >= datetime('now','localtime','start of day','utc')"),
     openChats: v("SELECT COUNT(*) n FROM conversations cv WHERE cv.status='open' AND $VIS"),
     unread: v(`SELECT COALESCE(SUM(${tIds.length ? `CASE WHEN cv.account_id IN (${tIds.join(',')}) AND NOT ${accounts.HAS_TALLY('cv')} THEN 0 ELSE cv.unread END` : 'cv.unread'}),0) n FROM conversations cv WHERE $VIS`),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),
@@ -586,33 +634,48 @@ r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.
   (SELECT COUNT(*) FROM conversations WHERE assigned_to=u.id AND status='open') open_chats,
   (SELECT COUNT(*) FROM messages WHERE sent_by=u.id) sent FROM users u ORDER BY u.id`).all()
   .map((u) => ({ ...u, overPlan: !!(u.active && licence.userLimit(u.id)) })))); // beyond the paid users: cannot sign in
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const activeAdmins = () => db.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").get().n;
 r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
-  const { name, email, password, role } = req.body;
-  if (!name || !email || !password) throw new Error('Name, email and password required');
+  const name = String(req.body.name || '').trim().slice(0, 80); const email = String(req.body.email || '').trim().toLowerCase();
+  const { password, role } = req.body;
+  if (!name || !email || !password) throw new Error('Enter the name, email and a first password.');
+  if (!EMAIL_RE.test(email) || email.length > 254) throw new Error('Enter a valid email address (it is their login).');
   const bad = auth.passwordProblem(password, email); if (bad) throw new Error('Password: ' + bad);
-  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(String(email).trim())) throw new Error('A user with this email already exists');
-  licence.assertUserSeat(); // one user included, more bought: only as many active members as the plan pays for
+  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=?').get(email)) throw new Error('A user with this email already exists. Enable that user in the list instead.');
+  licence.assertUserSeat(); // only as many active users as the plan pays for
   // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
   const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
-    .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
+    .run(name, email, bcrypt.hashSync(String(password), 10), role === 'admin' ? 'admin' : 'agent');
   // like before several numbers existed: a new member sees the main number's unassigned chats and their own
   // (change it in Settings > WhatsApp numbers > Who can see)
   if (role !== 'admin') accounts.setAccess(accounts.defaultId(), [{ userId: x.lastInsertRowid, level: 'assigned' }]);
+  console.log(`[team] ${req.user.name || req.user.id} added ${role === 'admin' ? 'admin' : 'member'} "${email}"`);
   res.json({ id: x.lastInsertRowid });
 }));
 r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(req.params.id) === req.user.id && Object.keys(req.body).every((k) => k === 'password')) ? next() : res.status(403).json({ error: 'Admin only' })), wrap(async (req, res) => {
-  const { name, role, active, password } = req.body;
-  if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
-  if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);
-  if (active && !db.prepare('SELECT active FROM users WHERE id=?').get(req.params.id)?.active) licence.assertUserSeat(); // re-enabling takes a paid place
-  if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, req.params.id);
-  if (role !== undefined || active !== undefined) inbox.syncRooms(); // what their open browsers receive
+  const { role, active, password } = req.body;
+  const target = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  const self = target.id === req.user.id;
+  const name = req.body.name === undefined ? undefined : String(req.body.name).trim().slice(0, 80);
+  if (name === '') throw new Error('Enter a name.');
+  // never leave the connector without an admin who can sign in
+  const losesAdmin = target.role === 'admin' && target.active && ((role !== undefined && role !== 'admin') || (active !== undefined && !active));
+  if (losesAdmin && self) throw new Error('You cannot remove your own admin access or disable yourself. Ask another admin.');
+  if (losesAdmin && activeAdmins() <= 1) throw new Error('This is the only admin. Make another member admin first.');
+  if (active && !target.active) licence.assertUserSeat(); // re-enabling takes a paid place
+  if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, target.id);
+  if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', target.id);
+  if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, target.id);
+  if (role !== undefined || active !== undefined) {
+    inbox.syncRooms(); // what their open browsers receive
+    console.log(`[team] ${req.user.name || req.user.id} changed "${target.email}":${role !== undefined ? ` role ${role === 'admin' ? 'admin' : 'agent'}` : ''}${active !== undefined ? (active ? ' enabled' : ' disabled') : ''}`);
+  }
   if (password) {
-    const target = db.prepare('SELECT email FROM users WHERE id=?').get(req.params.id);
-    const bad = auth.passwordProblem(password, target?.email); if (bad) throw new Error('Password: ' + bad);
+    const bad = auth.passwordProblem(password, target.email); if (bad) throw new Error('Password: ' + bad);
     // set by an admin for someone else = temporary; they choose their own at the next sign-in. Their open sessions end.
-    const self = Number(req.params.id) === req.user.id;
-    auth.setPassword(req.params.id, password, { mustChange: !self });
+    auth.setPassword(target.id, password, { mustChange: !self });
     if (self) return res.json({ ok: true, token: auth.sign(db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id)) });
   }
   res.json({ ok: true });

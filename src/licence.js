@@ -12,9 +12,12 @@
  *  - The plan's quantity (Licentic maxLimits "user-limit", chosen at checkout; 1 when not set) is the number of WhatsApp
  *    numbers. The main number and the numbers added first use the paid places; numbers beyond them are paused.
  *    Licentic's renewal charges the plan price for that quantity, so numbers carry over and are billed every year.
- *  - Dashboard users (admin and team members who sign in): one is included; the licence's "dashboard-users" limit is the
- *    total allowed. Admins come first, then the oldest members; members beyond it cannot sign in, and no member can be
- *    added or re-enabled beyond it.
+ *  - Dashboard users (admin and team members who sign in): the plan includes the admin (1 user), whatever the number of
+ *    WhatsApp numbers. The admin buys more users on their own, as many as needed, with the plan add-on "dashboard-users"
+ *    (₹500 each per year; its limit counts the included user, so limit 4 = admin + 3). A licence that names a total user
+ *    count (maxUsers / seats) gets at least that many. LICENTIC_USERS_PER_NUMBER=1 also counts one user per number.
+ *    The licence owner, then admins, then the oldest members take the places; members beyond them cannot sign in, and
+ *    no member can be added or re-enabled beyond them.
  *  - More numbers or users are bought by the admin in the Licentic portal (Add more on the licence, paid online, priced
  *    for the days left): numbers raise "user-limit", users the plan add-on "dashboard-users". The next check picks it up.
  * Every company of that serial is covered.
@@ -27,25 +30,13 @@
  */
 const settings = require('./settings');
 const inbox = require('./inbox');
+// Licentic itself (requests, licences, limits, plans): shared with the workspace portal (gateway.js)
+const {
+  URL_, PRODUCT, FREE_PLAN, INCLUDED_NUMBERS, INCLUDED_USERS, USERS_PER_NUMBER, NUMBER_PRICE, USER_PRICE, TENANT,
+  normStatus, isActiveState, call, fetchLicences, usable, numbersOf, usersOf, limitsOf, matchesProduct, plans, customerLogin, lower,
+  NUMBER_SLUGS, USER_SLUGS,
+} = require('./licentic-api');
 
-const URL_ = (process.env.LICENTIC_URL || 'https://dashboard.licentic.org').replace(/\/+$/, ''); // public address: links for people
-// Address the server itself calls (API only). On a server that also runs Licentic, its API container directly
-// (e.g. http://lms-backend:4000 on the shared Docker network): the server's own public IP times out from a container.
-const API_ = (process.env.LICENTIC_API_URL || URL_).replace(/\/+$/, '');
-// This connector's product in Licentic (code from its Products page). Built in, so every install checks the right
-// product without extra setup; LICENTIC_PRODUCT in .env overrides it (e.g. a test product in a Licentic sandbox).
-const DEFAULT_PRODUCT = 'TALLY-WHATSAPP-CONNECTOR_UFPP';
-const PRODUCT = (process.env.LICENTIC_PRODUCT || DEFAULT_PRODUCT).trim(); // product code (pricing, sign-up)
-const PRODUCT_NAME = (process.env.LICENTIC_PRODUCT_NAME || '').trim(); // product name as on the licence
-const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no free plan (paid subscription only)
-const INCLUDED_NUMBERS = 1; // the plan has at least one WhatsApp number
-const INCLUDED_USERS = 1; // dashboard logins included in the plan
-const NUMBER_SLUGS = ['user-limit', 'whatsapp-numbers', 'whatsapp-number', 'whatsapp_numbers', 'numbers']; // WhatsApp numbers (checkout quantity first)
-const USER_SLUGS = ['dashboard-users', 'dashboard-user', 'dashboard_users', 'team-users']; // total dashboard users allowed
-// yearly list prices shown when Licentic's price list can't be read (Licentic's own prices win; Licentic charges)
-const NUMBER_PRICE = Number(process.env.LICENTIC_NUMBER_PRICE) || 2400;
-const USER_PRICE = Number(process.env.LICENTIC_USER_PRICE) || 500;
-const TENANT = process.env.LICENTIC_TENANT || '';
 const GRACE_MS = 72 * 3600 * 1000; // offline tolerance since the last successful check
 const KEY = 'licentic'; // stored outside settings.DEFAULTS so tokens never reach the dashboard's settings feed
 
@@ -54,45 +45,39 @@ const configured = () => !!PRODUCT;
 const load = () => { try { return JSON.parse(settings.raw(KEY) || '{}'); } catch { return {}; } };
 const store = (s) => { settings.setRaw(KEY, JSON.stringify(s)); return s; };
 
-/** One request to Licentic: the API address first; if it cannot be reached at all, once more on the public address */
-async function call(method, path, body, token) {
-  try { return await callAt(API_, method, path, body, token); } catch (e) {
-    if (API_ === URL_ || e.status) throw e;
-    console.warn(`[licence] ${API_} unreachable (${e.message}); trying ${URL_}`);
-    return callAt(URL_, method, path, body, token);
-  }
-}
-async function callAt(base, method, path, body, token) {
-  const ctrl = new AbortController();
-  const t = setTimeout(() => ctrl.abort(), 15000);
-  try {
-    const res = await fetch(base + path, {
-      method, signal: ctrl.signal,
-      headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(data.message || data.error?.message || `Licentic answered ${res.status}`), { status: res.status, code: data.code || data.error?.code });
-    // the refresh token comes as a cookie for browsers; API clients keep it from the header
-    const cookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie') || ''];
-    const rt = cookies.map((c) => /(?:^|,\s*)refreshToken=([^;]+)/.exec(c)?.[1]).find(Boolean);
-    return { ...data, _refreshToken: rt ? decodeURIComponent(rt) : undefined };
-  } catch (e) {
-    if (e.name === 'AbortError') throw new Error('Licentic did not answer. Check the internet connection.');
-    if (!e.status) throw new Error(`Cannot reach Licentic (${e.cause?.code || e.message}). Check the internet connection.`);
-    throw e;
-  } finally { clearTimeout(t); }
+/* ---------------------------------------------------------------- account */
+/* The licence owner: the Licentic account this connector's plan belongs to. Kept when signing out of Licentic, so only
+   that account can sign in to the dashboard with its Licentic password (auth.js); set when an admin signs in to
+   Licentic on the Subscription page, or when the owner first signs in to a new connector. */
+const OWNER_KEY = 'licenceOwner';
+const owner = () => lower(settings.raw(OWNER_KEY) || load().email);
+/** Licence owners set by the seller for this connector (LICENCE_OWNER in its .env, several separated by commas) */
+const envOwners = () => String(process.env.LICENCE_OWNER || '').split(/[,;\s]+/).map(lower).filter(Boolean);
+/** The licence key this connector's plan uses (empty when no plan was read) */
+const linkedKey = () => load().licenseKey || '';
+const setOwner = (email) => settings.setRaw(OWNER_KEY, lower(email));
+
+/** Check a Licentic customer's email and password, and read their licences of this product, WITHOUT changing the
+ *  account this connector is linked to. Returns { mfaRequired, mfaToken } when Licentic asks for a code. */
+async function verifyCustomer(creds) {
+  if (!configured()) throw new Error(NOT_SET_UP);
+  return customerLogin(creds);
 }
 
-/* ---------------------------------------------------------------- account */
-async function login(email, password, mfaCode, mfaToken) {
-  const r = mfaToken
-    ? await call('POST', '/api/user/login/mfa', { mfaToken, code: mfaCode })
-    : await call('POST', '/api/user/login', { email: String(email).trim().toLowerCase(), password, role: 'customer', ...(TENANT ? { tenant: TENANT } : {}) });
-  if (r.mfaRequired) return { mfaRequired: true, mfaToken: r.mfaToken };
+/** Link the connector to this verified Licentic session (and make its account the licence owner), then check the plan */
+function adopt(sess) {
   const s = load();
-  store({ ...s, email: r.user?.email || email || s.email, name: r.user?.name || s.name || '', token: r.token, refreshToken: r._refreshToken || s.refreshToken || '', signedInAt: new Date().toISOString() });
+  const same = lower(s.email) === sess.email;
+  store({ ...(same ? s : {}), email: sess.email, name: sess.name || (same ? s.name : '') || '', token: sess.token, refreshToken: sess.refreshToken || (same ? s.refreshToken : '') || '', signedInAt: new Date().toISOString() });
+  setOwner(sess.email);
   return check({ force: true });
+}
+
+/** Subscription page: an admin signs the connector in to their Licentic account */
+async function login(email, password, mfaCode, mfaToken) {
+  const sess = await verifyCustomer({ email, password, code: mfaCode, mfaToken });
+  if (sess.mfaRequired) return sess;
+  return adopt(sess);
 }
 
 /** Free plan from inside the connector: Licentic creates the account and emails a link to set the password */
@@ -122,18 +107,9 @@ async function refresh(s) {
 }
 
 /* ---------------------------------------------------------------- licence state */
-const matchesProduct = (l) => {
-  const p = String(l.product || '').toLowerCase();
-  if (PRODUCT_NAME) return p === PRODUCT_NAME.toLowerCase();
-  const norm = (x) => x.toLowerCase().replace(/[^a-z0-9]/g, '');
-  const code = norm(PRODUCT.replace(/_[A-Za-z0-9]{3,5}$/, '')); // TALLY-WHATSAPP-CONNECTOR_NDPH -> "tallywhatsappconnector"
-  // A product id (not a code) is matched by this product's own name only: other WhatsApp products of the same
-  // seller (e.g. "Averlon WhatsApp Connector" for Bitrix24) must not unlock this connector.
-  return norm(p) === (/^[a-f0-9]{24}$/i.test(PRODUCT) ? 'tallywhatsappconnector' : code);
-};
-
 let checking = null;
 let lastActive = null;
+
 function check({ force = false } = {}) {
   if (!configured()) { applyState(); return Promise.resolve(status()); }
   if (checking && !force) return checking;
@@ -141,39 +117,32 @@ function check({ force = false } = {}) {
     let s = load();
     if (s.token || s.refreshToken) {
       try {
-        let r;
-        try { r = await call('GET', '/api/renewal/my-licenses', null, s.token); } catch (e) {
+        let got;
+        try { got = await fetchLicences(s.token); } catch (e) {
           if (e.status !== 401) throw e;
           s = await refresh(s);
-          r = await call('GET', '/api/renewal/my-licenses', null, s.token);
+          got = await fetchLicences(s.token);
         }
-        // my-licenses lists only licences bought at checkout; own-licenses also has the ones the seller assigned by hand
-        let ownOk = true;
-        const own = await call('GET', '/api/license/own-licenses', null, s.token).catch(() => { ownOk = false; return {}; });
-        const ownList = own.licenses || own.data?.licenses || [];
-        const bought = [...(r.licenses?.active || []), ...(r.licenses?.expiringSoon || []), ...(r.licenses?.expired || [])];
-        const keys = new Set(bought.map((l) => l.licenseKey).filter(Boolean));
-        const assigned = ownList.filter((l) => !l.licenseKey || !keys.has(l.licenseKey)).map((l) => ({
-          product: l.productId?.name || '', licenseType: l.licenseTypeId?.name || '', licenseKey: l.licenseKey || '', status: l.status,
-          endDate: l.endDate, autoRenewEnabled: !!l.autoRenew?.enabled }));
-        const all = [...bought, ...assigned].filter((l) => l.endDate && matchesProduct(l));
-        all.sort((a, b) => (a.status === 'active') - (b.status === 'active') || new Date(a.endDate) - new Date(b.endDate));
+        const { all, ownList, ownOk } = got;
         // one plan per Tally serial: prefer the active licence already bound to this Tally's serial, then one not bound yet
         const cur = currentSerial(); const bound = bindings();
-        const usable = (l) => l.status === 'active' && new Date(l.endDate) > new Date();
         const mine = cur && all.filter(usable).find((l) => l.licenseKey && bound[l.licenseKey] === cur);
         const free = all.filter(usable).find((l) => !l.licenseKey || !bound[l.licenseKey]);
-        const best = mine || (cur ? free : null) || all.pop();
-        // users and WhatsApp numbers this licence pays for (the full licence from own-licenses carries maxLimits)
+        // a workspace of the portal uses exactly the licence it was made for (LICENCE_KEY): an owner can have several
+        const pinned = (process.env.LICENCE_KEY || '').trim();
+        const best = pinned ? all.find((l) => l.licenseKey === pinned) : mine || (cur ? free : null) || all.pop();
+        // users and WhatsApp numbers this licence pays for (the full licence from own-licenses carries maxLimits;
+        // the checkout list may carry them too: the higher count wins)
         const full = best?.licenseKey ? ownList.find((x) => x.licenseKey === best.licenseKey) : null;
         // own-licenses not answered this time (network): keep the counts last read for this same licence, never drop to 1
         const prev = load();
         const same = !ownOk && prev.licenseKey && prev.licenseKey === best?.licenseKey;
-        const users = same && Number(prev.users) > 0 ? Number(prev.users) : usersOf(full || best);
-        const waNumbers = same && Number(prev.waNumbers) > 0 ? Number(prev.waNumbers) : numbersOf(full || best);
+        const waNumbers = same && Number(prev.waNumbers) > 0 ? Number(prev.waNumbers) : Math.max(numbersOf(full), numbersOf(best));
+        const users = same && Number(prev.users) > 0 ? Number(prev.users) : Math.max(usersOf(full, waNumbers), usersOf(best, waNumbers));
         s = store({ ...prev, plan: best?.licenseType || '', status: best ? best.status : 'none', endDate: best?.endDate || '', licenseKey: best?.licenseKey || '',
           users, waNumbers, numbers: undefined, addons: undefined,
           autoRenew: !!best?.autoRenewEnabled, lastOk: new Date().toISOString(), lastCheck: new Date().toISOString(), message: best ? '' : 'No subscription for this product on your account yet.' });
+        if (best) console.log(`[licence] ${best.licenseType || 'plan'} ${best.status} till ${String(best.endDate).slice(0, 10)}: ${waNumbers} WhatsApp number(s), ${users} user(s)`);
       } catch (e) {
         s = store({ ...load(), lastCheck: new Date().toISOString(), message: e.status === 401 ? 'Your Licentic sign-in has expired. Please sign in again.' : e.message });
       }
@@ -185,11 +154,6 @@ function check({ force = false } = {}) {
   return checking;
 }
 
-const limitOf = (l, slugs) => { const m = l?.maxLimits || {}; return Math.max(0, ...slugs.map((k) => Math.floor(Number(m instanceof Map ? m.get(k) : m[k]) || 0))); };
-/** WhatsApp numbers a licence pays for: Licentic's user limit (the quantity chosen at checkout), or a numbers limit when higher; at least 1 */
-const numbersOf = (l) => Math.max(INCLUDED_NUMBERS, limitOf(l, NUMBER_SLUGS));
-/** Dashboard users a licence pays for: its "dashboard-users" limit, at least the included one */
-const usersOf = (l) => Math.max(INCLUDED_USERS, limitOf(l, USER_SLUGS));
 /** Numbers set up in the connector, in the order they get the paid places: main number first, then oldest */
 const numberOrder = () => require('./accounts').list().map((a) => a.id);
 /** Paid WhatsApp numbers (Infinity in safe mode, where nothing is checked).
@@ -204,8 +168,8 @@ function numberLimit(accountId) {
   if (pos < 0 || pos < paid) return null;
   return `Your plan pays for ${paid} WhatsApp number${paid === 1 ? '' : 's'} and this is number ${pos + 1}. Add WhatsApp numbers to your plan (Subscription > Add WhatsApp numbers), or remove a number you no longer use.`;
 }
-/* ---- Users: admins first, then the oldest members, take the paid places */
-const userOrder = () => require('./db').prepare("SELECT id FROM users WHERE active=1 ORDER BY role='admin' DESC, id").all().map((u) => u.id);
+/* ---- Users: the licence owner first, then admins, then the oldest members, take the paid places */
+const userOrder = () => require('./db').prepare("SELECT id FROM users WHERE active=1 ORDER BY lower(email)=? DESC, role='admin' DESC, id").all(owner()).map((u) => u.id);
 /** Why this dashboard login cannot be used (beyond the users the plan pays for), else null */
 function userLimit(userId) {
   const paid = paidUsers(); if (!Number.isFinite(paid)) return null;
@@ -228,7 +192,7 @@ const boundSerial = (s = load()) => (s.licenseKey ? bindings()[s.licenseKey] || 
 function bindSerial() {
   const s = load(); const cur = currentSerial();
   if (!cur || !s.licenseKey || SAFE) return;
-  if (s.status !== 'active' || !s.endDate || new Date(s.endDate) <= new Date()) return;
+  if (!isActiveState(s.status) || !s.endDate || new Date(s.endDate) <= new Date()) return;
   if (boundSerial(s)) return;
   settings.setRaw('licenceSerials', JSON.stringify({ ...bindings(), [s.licenseKey]: cur }));
   console.log(`[licence] plan bound to Tally serial ${cur}`);
@@ -240,7 +204,7 @@ function evaluate(s = load()) {
   if (!configured()) return { active: false, reason: 'NOT_SET_UP' };
   if (!s.email) return { active: false, reason: 'NO_ACCOUNT' };
   if (!s.endDate) return { active: false, reason: 'NO_PLAN' };
-  if (s.status && !['active'].includes(s.status)) return { active: false, reason: String(s.status).toUpperCase() };
+  if (s.status && !isActiveState(s.status)) return { active: false, reason: String(s.status).toUpperCase() };
   if (new Date(s.endDate) <= new Date()) return { active: false, reason: 'EXPIRED' };
   if (!s.lastOk || Date.now() - new Date(s.lastOk).getTime() > GRACE_MS) return { active: false, reason: 'UNVERIFIED' };
   const b = boundSerial(s); const cur = currentSerial();
@@ -250,6 +214,9 @@ function evaluate(s = load()) {
 
 const NOT_SET_UP = 'Subscriptions are not set up on this connector yet (LICENTIC_PRODUCT in the .env file). Contact your Tally WhatsApp Connector provider.';
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
+
+/** Users included in the plan: the admin (or one per number with LICENTIC_USERS_PER_NUMBER=1) */
+const included = (s) => { const n = paidNumbers(s); return Number.isFinite(n) ? Math.max(INCLUDED_USERS, n * USERS_PER_NUMBER) : INCLUDED_USERS; };
 
 function status() {
   const s = load();
@@ -273,11 +240,12 @@ function status() {
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
     // Licentic portal, Add more on this licence (the customer signs in there and pays online)
-    addUsersUrl: `${URL_}/?add=dashboard-users`, addNumbersUrl: `${URL_}/?add=user-limit`,
+    // LICENTIC_ADD_USERS_URL / LICENTIC_ADD_NUMBERS_URL: the exact Licentic pages, when the portal's own differ
+    addUsersUrl: process.env.LICENTIC_ADD_USERS_URL || `${URL_}/?add=dashboard-users`, addNumbersUrl: process.env.LICENTIC_ADD_NUMBERS_URL || `${URL_}/?add=user-limit`,
     // one plan per Tally serial, priced per WhatsApp number; one dashboard user included, more bought in the Licentic portal
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
-    users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length,
-    includedUsers: INCLUDED_USERS, extraUsers: Number.isFinite(paidUsers(s)) ? Math.max(0, paidUsers(s) - INCLUDED_USERS) : 0, userPrice: USER_PRICE,
+    users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length, owner: owner(),
+    includedUsers: included(s), extraUsers: Number.isFinite(paidUsers(s)) ? Math.max(0, paidUsers(s) - included(s)) : 0, userPrice: USER_PRICE, usersPerNumber: USERS_PER_NUMBER,
     numbers: Number.isFinite(paidNumbers(s)) ? paidNumbers(s) : null, numbersUsed: numberOrder().length, numberPrice: NUMBER_PRICE,
   };
 }
@@ -300,25 +268,6 @@ function assertActive() {
   if (!st.active) throw Object.assign(new Error(`WhatsApp is paused: ${st.message}`), { code: 'LICENSE' });
 }
 
-/** Plans for the "Buy plan" screen (Licentic's public pricing feed, each with its checkout link) */
-async function plans() {
-  if (!configured()) return [];
-  const r = await call('GET', `/api/public/pricing/${encodeURIComponent(PRODUCT)}`);
-  // A fixed-length plan (fixedDays) has one price for its whole term: Licentic's checkout offers only its "monthly" cycle, labelled
-  // with the term, so that is the price shown and the checkout link names that cycle (cycle=monthly; yearly would charge 12 terms).
-  return (r.plans || r.data?.plans || []).filter((p) => p.available !== false).map((p) => {
-    const cycles = p.cycles || p.billing || {};
-    const fixedDays = Number(p.fixedDays) || 0;
-    const link = p.checkoutUrl || (p.licenseId ? `${URL_}/buy/${p.licenseId}` : '');
-    const userAddOn = (p.addOns || []).find((a) => USER_SLUGS.includes(a.slug)); // extra dashboard users, priced in Licentic
-    return { name: p.name || p.plan, price: p.unitPrice, users: p.users, unit: p.usersUnit || '', unitLabel: p.usersLabel || '', free: !!p.free,
-      userPrice: userAddOn ? Number(userAddOn.price) : null,
-      features: p.features || [], fixedDays, term: fixedDays ? cycles.monthly || null : null, cycles: fixedDays ? {} : cycles,
-      // fixed-length plan: name its only cycle (its whole term), else Licentic's checkout page may fall back to yearly = 12 terms
-      checkoutUrl: !link || /[?&]cycle=/.test(link) ? link : `${link}${link.includes('?') ? '&' : '?'}cycle=${fixedDays ? 'monthly' : 'yearly'}` };
-  });
-}
-
 /** Support ticket into Licentic's Customer Support inbox (source TALLY); public endpoint, no API key */
 async function submitTicket({ fullName, email, phoneNumber, companyName, inquiryType, subject, message }) {
   const r = await call('POST', `/api/customer-support${TENANT ? `?tenant=${encodeURIComponent(TENANT)}` : ''}`,
@@ -329,12 +278,46 @@ async function submitTicket({ fullName, email, phoneNumber, companyName, inquiry
 /** Call Licentic as the signed-in customer (renews the sign-in once when it has expired) */
 async function asCustomer(method, path, body) {
   let s = load();
-  if (!s.token && !s.refreshToken) throw Object.assign(new Error('Sign in to Licentic on the Subscription page to see replies.'), { code: 'NO_SIGNIN' });
+  if (!s.token && !s.refreshToken) throw Object.assign(new Error('Sign in to Licentic on the Subscription page first.'), { code: 'NO_SIGNIN' });
   try { return await call(method, path, body, s.token); } catch (e) {
     if (e.status !== 401) throw e;
     s = await refresh(s);
     return call(method, path, body, s.token);
   }
+}
+
+/* ---- Buying more on this licence from inside the connector: Licentic's "Add more" (users, WhatsApp numbers), paid
+   with Razorpay Checkout in the dashboard. Licentic prices it for the days left; its Razorpay webhook raises the
+   licence's limit, which the next check reads. Done as the licence owner's Licentic sign-in kept by this connector. */
+async function licenceDocId() {
+  const s = load();
+  if (!s.licenseKey) throw Object.assign(new Error('No plan is linked yet. Sign in to Licentic on the Subscription page.'), { status: 400 });
+  if (s.licenseDocId && s.licenseDocKey === s.licenseKey) return s.licenseDocId;
+  const own = await asCustomer('GET', '/api/license/own-licenses');
+  const l = (own.licenses || own.data?.licenses || []).find((x) => x.licenseKey === s.licenseKey);
+  if (!l?._id) throw Object.assign(new Error('This licence was not found on the Licentic account signed in here.'), { status: 404 });
+  store({ ...load(), licenseDocId: String(l._id), licenseDocKey: s.licenseKey });
+  return String(l._id);
+}
+const kindOf = (slug) => (USER_SLUGS.includes(slug) ? 'users' : NUMBER_SLUGS.includes(slug) ? 'numbers' : 'other');
+/** What can be added to this licence now, each with today's price of one more (incl. GST, for the days left) */
+async function extras() {
+  const r = await asCustomer('GET', `/api/renewal/extras/${encodeURIComponent(await licenceDocId())}`);
+  const items = (r.items || r.data?.items || []).map((i) => ({ slug: i.slug, label: i.label, kind: kindOf(i.slug), unitPrice: i.unitPrice, included: i.included, current: i.current, oneMore: i.oneMore || null }));
+  return { items, status: r.status, endDate: r.endDate, endText: fmt(r.endDate), portal: URL_, email: load().email || '', name: load().name || '' };
+}
+/** Licentic makes the Razorpay order for `add` more of `slug`; the dashboard opens Razorpay Checkout with it */
+async function orderExtra(slug, add) {
+  const r = await asCustomer('POST', '/api/renewal/extras/order', { licenseId: await licenceDocId(), slug, add });
+  console.log(`[licence] payment started: ${add} more ${slug} (₹${r.amount})`);
+  return { orderId: r.orderId, key: r.key, amountInPaise: r.amountInPaise, currency: r.currency || 'INR', amount: r.amount, item: r.item, pricing: r.pricing, product: r.licenseDetails?.product || 'Tally WhatsApp Connector' };
+}
+/** Razorpay's answer after paying: Licentic checks its signature; the limit rises when Razorpay's webhook arrives */
+async function verifyExtra({ razorpay_order_id, razorpay_payment_id, razorpay_signature }) {
+  const r = await asCustomer('POST', '/api/renewal/extras/verify-payment', { razorpay_order_id, razorpay_payment_id, razorpay_signature });
+  console.log(`[licence] payment ${razorpay_payment_id} confirmed; reading the new limits`);
+  for (const ms of [3000, 10000, 30000, 90000]) setTimeout(() => check({ force: true }).catch(() => {}), ms).unref();
+  return { ok: true, applied: !!r.applied };
 }
 
 /** Licentic help desk conversation -> replies (its first customer message is the ticket text itself) */
@@ -377,6 +360,8 @@ async function replyTicket(remoteId, message) {
 
 let warnedDay = '';
 function start() {
+  if (!settings.raw(OWNER_KEY) && load().email) setOwner(load().email); // installs from before the owner was kept
+  if (envOwners().length) console.log(`  Licence owner(s) from LICENCE_OWNER: ${envOwners().join(', ')}`);
   applyState();
   if (!configured()) console.warn('  Subscription: LICENTIC_PRODUCT is not set in .env, so WhatsApp sending is paused.');
   setTimeout(() => check().catch(() => {}), 4000);
@@ -390,4 +375,5 @@ function start() {
   setInterval(() => syncTickets().catch(() => {}), 30 * 60 * 1000); // support replies
 }
 
-module.exports = { numberLimit, userLimit, assertUserSeat, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive, portal: () => URL_ };
+module.exports = { numberLimit, userLimit, assertUserSeat, paidUsers, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive,
+  verifyCustomer, adopt, owner, envOwners, linkedKey, usable, extras, orderExtra, verifyExtra, portal: () => URL_, _test: { usersOf, numbersOf, limitsOf, matchesProduct } };

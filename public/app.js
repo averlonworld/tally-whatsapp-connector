@@ -83,7 +83,8 @@ function confirmBox(title, text, okLabel = 'Confirm', danger = false) {
 }
 function promptBox(title, label, value = '', placeholder = '') {
   return new Promise((resolve) => {
-    const m = modal({ title, body: `<label class="f">${label}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
+    // title and label are plain text (they can hold a Tally ledger name): escaped
+    const m = modal({ title: esc(title), body: `<label class="f">${esc(label)}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
     const inp = $('#pb', m.el); inp.focus(); inp.select();
     const ok = () => { resolve(inp.value.trim()); m.el.remove(); };
     $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = ok; inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };
@@ -107,7 +108,13 @@ const tick = (s) => ({ pending: '🕓', sent: '✓', delivered: '✓✓', read: 
 const isAdmin = () => me?.role === 'admin';
 
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  // readings from Tally get an answer or a clear message within 90 s (the server gives up on Tally sooner)
+  const limit = opts.timeout ?? (/^\/(tally|documents)\//.test(path) ? 90000 : 0);
+  const ctrl = limit ? new AbortController() : null; const timer = limit ? setTimeout(() => ctrl.abort(), limit) : null;
+  let res;
+  try { res = await fetch('/api' + path, { ...opts, signal: ctrl?.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined }); }
+  catch (e) { if (e.name === 'AbortError') throw new Error(`Tally did not answer within ${Math.round(limit / 1000)} seconds. Check that Tally is open with the company and not waiting in a voucher or message box, then retry.`); throw new Error('The connector cannot be reached. Check the internet connection.'); }
+  finally { clearTimeout(timer); }
   if (res.status === 401 && path !== '/auth/login') { logout(); throw new Error('Session expired, please log in again'); }
   if (res.status === 403 && path !== '/auth/change-password' && (await res.clone().json().catch(() => ({}))).mustChange) { logout(); throw new Error('Sign in again and set your own password'); }
   // the plan now pays for fewer users and this admin is beyond them: switch to the limited view (plan, team, support)
@@ -146,31 +153,48 @@ function wireAuthForm(root) {
 const authError = (msg) => { const el = $('#authErr'); el.innerHTML = msg ? `${ic('alert')}<span>${esc(msg)}</span>` : ''; el.classList.toggle('hidden', !msg); };
 function busy(btn, on, label) { btn.disabled = on; btn.innerHTML = on ? `<span class="spin"></span> ${label}` : label; }
 
+let authOpts = null; // { emailReset, licence, firstRun } from the server
 function renderLogin(notice = '') {
+  if (!authOpts) fetch('/api/auth/options').then((r) => r.json()).then((o) => { authOpts = o; if ($('#lform') && $('#lemail').value === lastEmail() && !$('#lpass').value) renderLogin(notice); }).catch(() => { authOpts = {}; });
+  const first = authOpts?.firstRun;
   $('#root').innerHTML = authShell(`<form class="card auth-card" id="lform" novalidate>
-      ${authHead('Sign in', 'to your Tally WhatsApp Connector')}
+      ${authHead(first ? 'Welcome' : 'Sign in', authOpts?.workspace ? `to <b>${esc(authOpts.workspace.name)}</b>` : first ? 'Set up your Tally WhatsApp Connector' : 'to your Tally WhatsApp Connector')}
       ${notice ? `<div class="auth-note">${ic('info')}<span>${esc(notice)}</span></div>` : ''}
+      ${first ? `<div class="auth-note">${ic('lock')}<span>First time here? Sign in with the <b>Licentic account your licence was issued to</b>${authOpts.ownerHint ? ` (<b>${esc(authOpts.ownerHint)}</b>)` : ''}, with its email and password. You become the admin and your plan is linked at once.</span></div>` : ''}
       <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
       <label class="f" for="lemail">Email</label>
       <input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="name@company.com" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="off">
       ${pwField('lpass', 'Password', 'current-password', '<a href="#" id="lforgot" class="auth-link">Forgot password?</a>')}
       <div id="authCaps" class="auth-caps hidden">${ic('alert')} Caps Lock is on</div>
+      <div id="lmfa" class="hidden"><label class="f" for="lcode">Code from your authenticator app</label>
+      <input id="lcode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" spellcheck="false"></div>
       <button type="submit" id="lbtn" class="auth-btn">Sign in</button>
+      ${authOpts?.licence && !first ? `<div class="mut" style="font-size:12px;margin-top:10px;text-align:center">Assigned this connector's licence? Your Licentic email and password work here. New team member? Ask your admin to add you under Team.</div>` : ''}
+      ${authOpts?.workspace ? `<div class="mut" style="font-size:12.5px;margin-top:10px;text-align:center">Another company, or buying a plan? <a href="${esc(authOpts.workspace.portal)}">Open the portal</a></div>` : ''}
       <div class="auth-foot">${ic('lock')}<span>Your connection is encrypted. You stay signed in on this browser for 7 days.</span></div>
     </form>`);
+  let mfaToken = null;
   const f = $('#lform'); wireAuthForm(f);
   f.onsubmit = async (e) => {
     e.preventDefault(); authError('');
     const email = $('#lemail').value.trim(), password = $('#lpass').value;
-    if (!/^[^\s@]+@[^\s@]+$/.test(email)) { authError('Enter a valid email address.'); return $('#lemail').focus(); }
-    if (!password) { authError('Enter your password.'); return $('#lpass').focus(); }
+    if (!mfaToken && !/^[^\s@]+@[^\s@]+$/.test(email)) { authError('Enter a valid email address.'); return $('#lemail').focus(); }
+    if (!mfaToken && !password) { authError('Enter your password.'); return $('#lpass').focus(); }
+    if (mfaToken && !$('#lcode').value.trim()) { authError('Enter the code from your authenticator app.'); return $('#lcode').focus(); }
     busy($('#lbtn'), true, 'Signing in…');
     try {
-      const d = await api('/auth/login', { method: 'POST', body: { email, password } });
+      const d = await api('/auth/login', { method: 'POST', body: mfaToken ? { mfaToken, code: $('#lcode').value.trim() } : { email, password } });
+      if (d.mfaRequired) { // Licentic asks for a code (licence owner signing in with their Licentic account)
+        mfaToken = d.mfaToken; $('#lmfa').classList.remove('hidden'); busy($('#lbtn'), false, 'Verify and sign in'); return $('#lcode').focus();
+      }
       try { localStorage.setItem('lastEmail', d.user.email || email); } catch { /* */ }
       if (d.mustChange) return renderSetPassword(d, password);
       startSession(d);
-    } catch (err) { authError(err.message); busy($('#lbtn'), false, 'Sign in'); $('#lpass').select(); }
+    } catch (err) {
+      authError(err.message); busy($('#lbtn'), false, 'Sign in');
+      if (mfaToken) { mfaToken = null; $('#lmfa').classList.add('hidden'); $('#lcode').value = ''; }
+      $('#lpass').select();
+    }
   };
   $('#lforgot').onclick = (e) => { e.preventDefault(); renderForgot($('#lemail').value.trim()); };
   ($('#lemail').value ? $('#lpass') : $('#lemail')).focus();
@@ -316,10 +340,10 @@ const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], s
 
 function renderShell() {
   $('#root').innerHTML = `<div class="app"><aside class="side" id="side">
-    <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>Connector</small></div></div>
+    <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>${authOpts?.workspace ? esc(authOpts.workspace.name) : 'Connector'}</small></div></div>
     <nav class="nav">${NAV().map(([k, l, i]) => k === '-' ? `<div class="sec-l">${l}</div>` : `<a href="#${k}" data-p="${k}">${ic(i)}<span>${l}</span>${k === 'inbox' ? '<span class="badge hidden" id="unreadBadge"></span>' : ''}</a>`).join('')}</nav>
     <div class="me">${avatar(me.name)}<div class="grow" style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(me.name)}</div><div class="mut" style="font-size:12px">${me.role === 'admin' ? 'Administrator' : 'Agent'}</div></div>
-      <button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
+      ${authOpts?.workspace ? `<button class="ghost" id="portalBtn" title="Workspace: ${esc(authOpts.workspace.name)}. Open the portal to switch workspace or buy a plan">${ic('home')}</button>` : ''}<button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
     <div class="content"><header class="top"><button class="ghost menu-btn" id="menuBtn">${ic('menu')}</button>
       <div class="grow" style="min-width:0"><h1 id="pgTitle"></h1><div class="sub" id="pgSub"></div></div>
       <span class="chip" id="waChip" title="WhatsApp"><span class="dot"></span><span class="lbl">WhatsApp</span></span>
@@ -329,6 +353,7 @@ function renderShell() {
       <button class="ghost" id="themeBtn" title="Toggle dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
     </header><div id="licBanner"></div><main class="main" id="main"></main></div></div>`;
   $('#logoutBtn').onclick = logout;
+  $('#portalBtn')?.addEventListener('click', () => { location.href = authOpts.workspace.portal; });
   $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
   $('#themeBtn').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); $('#themeBtn').innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
   $('#planChip').onclick = () => (location.hash = 'subscription');
@@ -476,9 +501,14 @@ function renderWACard() {
         modal({ title: 'Your link code', body: `<div style="text-align:center;font-size:34px;font-weight:800;letter-spacing:4px;margin:10px 0">${esc(r.code)}</div><p class="mut" style="text-align:center">On your phone: WhatsApp → Linked devices → Link a device → <b>Link with phone number instead</b> → enter this code.</p>` });
       } catch (err) { toast(err.message, 'err'); }
     };
+  } else if (s.qrExpired) {
+    el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill">Not linked</span></div>
+      <p class="mut" style="margin-top:0">The QR code expired because nobody scanned it. Show a new one when the phone is ready.</p>
+      ${isAdmin() ? `<button id="waNewQr">${ic('refresh')} Show a new QR code</button>` : ''}`;
+    $('#waNewQr')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { await api('/wa/accounts/' + s.accountId + '/link', { method: 'POST' }); } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; } });
   } else {
-    el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
-      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : 'Preparing QR code…'}</span></div>
+    el.innerHTML = `${s.notice ? `<div class="hint" style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:var(--amber-l)">${esc(s.notice)}</div>` : ''}<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
+      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : s.linked ? 'Connecting to WhatsApp…' : 'Preparing QR code…'}</span></div>
       ${s.error && isAdmin() ? (s.linked && s.fails >= 3
         ? `<p class="hint">WhatsApp has refused this number's saved session ${s.fails} times in a row. If <b>Check connection</b> shows all OK, the session is broken: press <b>Link again</b> and scan the new QR code with the same phone. Chats and history in the connector are kept.</p>
            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sm" id="waRelink">${ic('phone')} Link again</button><button class="sec sm" id="waCheck">${ic('refresh')} Check connection</button></div>`
@@ -553,11 +583,17 @@ async function tabVouchers(params) {
       <div class="f1"><label class="f">Search</label><input id="vq" placeholder="Party or voucher no."></div>
       <div><label class="f">Show</label><div class="seg" id="sentF"><button data-k="all" class="on">All</button><button data-k="unsent">Not sent</button></div></div>
     </div></div><div class="card p0" style="margin-top:16px"><div id="vlist" style="padding:18px">${loading()}</div></div><div id="vbulk"></div>`;
-  let data = [];
+  let data = []; let seq = 0;
   const load = async () => {
-    $('#vlist').innerHTML = `<div style="padding:18px">${loading()}</div>`;
-    try { data = await api(`/tally/vouchers?type=${encodeURIComponent(st.type)}&from=${st.from}&to=${st.to}`); draw(); }
-    catch (e) { $('#vlist').innerHTML = empty('alert', 'Could not load from Tally', esc(e.message), `<button class="sec" onclick="location.reload()">${ic('refresh')} Retry</button>`); }
+    const mine = ++seq; // a later click (another period or type) wins over an earlier, slower answer
+    $('#vlist').innerHTML = `<div style="padding:18px">${loading()}<p class="mut hidden" id="vslow" style="margin:10px 0 0">${ic('clock')} Reading vouchers from Tally… A long period or a busy Tally takes longer.</p></div>`;
+    const slow = setTimeout(() => $('#vslow')?.classList.remove('hidden'), 6000);
+    try { const d = await api(`/tally/vouchers?type=${encodeURIComponent(st.type)}&from=${st.from}&to=${st.to}`); if (mine !== seq) return; data = d; draw(); }
+    catch (e) {
+      if (mine !== seq) return;
+      $('#vlist').innerHTML = empty('alert', 'Could not load from Tally', esc(e.message), `<button class="sec" id="vretry">${ic('refresh')} Retry</button>`);
+      $('#vretry').onclick = load;
+    } finally { clearTimeout(slow); }
   };
   const draw = () => {
     const q = st.q.toLowerCase();
@@ -800,7 +836,10 @@ async function loadConvs() {
   if (ib.convs.length >= ib.convLimit) { el.insertAdjacentHTML('beforeend', `<div style="padding:12px;text-align:center"><button class="sec sm" id="moreConvs">Show more chats</button></div>`); $('#moreConvs').onclick = () => { ib.convLimit += 500; loadConvs(); }; }
   $$('.citem', el).forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
 }
-const convName = (c) => c.name || c.ledger || (c.is_group ? 'WhatsApp group' : '+' + c.phone);
+// WhatsApp hides some people's numbers behind its own id (jid "...@lid"): that id is not a phone number
+const hiddenNo = (c) => /@lid$/.test(c?.jid || '') && (!c.phone || String(c.jid).startsWith(c.phone + '@'));
+const phoneText = (c) => (hiddenNo(c) ? 'Hidden number' : '+' + (c?.phone || ''));
+const convName = (c) => c.name || c.ledger || (c.is_group ? 'WhatsApp group' : phoneText(c));
 const groupAv = (size) => `<div class="av" style="background:#64748b;width:${size}px;height:${size}px;font-size:${size * 0.45}px">👥</div>`;
 const authorColor = (n) => COLORS[[...String(n)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
 let lastDay = '';
@@ -841,7 +880,7 @@ async function openConv(id) {
   let c = ib.convs.find((x) => x.id === id);
   if (!c) { c = (await api(`/conversations?filter=all&status=all&id=${id}`)).find((x) => x.id === id); } if (!c) return;
   const name = convName(c);
-  const sub = (c.is_group ? 'WhatsApp group' : '+' + esc(c.phone)) + (waAccounts.length > 1 ? ` · 📱 ${esc(c.account_name || '')}` : '');
+  const sub = (c.is_group ? 'WhatsApp group' : esc(phoneText(c))) + (waAccounts.length > 1 ? ` · 📱 ${esc(c.account_name || '')}` : '');
   $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${c.is_group ? groupAv(38) : avatar(name, 38)}<div class="grow" style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</b><div class="mut" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</div></div>
       <select id="asg" style="width:150px;padding:6px 8px" title="Assign to"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>👤 ${esc(u.name)}</option>`).join('')}</select>
       <button class="ghost" id="lblBtn" title="Labels">${ic('tag')}</button><button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button>${c.is_group ? '' : `<button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button>`}</div>
@@ -902,9 +941,10 @@ async function loadProfile(id, c) {
   if (window.innerWidth > 1200) el.classList.remove('hidden');
   const p = await api(`/conversations/${id}/profile`).catch((e) => ({ error: e.message }));
   if (p.error) { el.innerHTML = `<p class="mut">${esc(p.error)}</p>`; return; }
-  const name = p.contact.name || p.contact.ledger || '+' + p.contact.phone;
+  const name = p.contact.name || p.contact.ledger || phoneText(p.contact);
   const bal = p.ledger?.closingBalance;
-  el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">+${esc(p.contact.phone)}</div>
+  el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">${esc(phoneText(p.contact))}</div>
+      ${hiddenNo(p.contact) ? `<div class="hint" style="margin:4px 0 0">WhatsApp hides this person's number.${p.ledger?.phone ? ` Tally ledger: <b>+${esc(p.ledger.phone)}</b>.` : ''}${isAdmin() ? ` <a href="#" id="setPh">Add the real number</a>` : ''}</div>` : ''}
       ${p.contact.ledger ? `<span class="pill ok" style="margin-top:6px">📒 ${esc(p.contact.ledger)}</span>` : `<button class="sec sm" id="linkL" style="margin-top:8px">${ic('link')} Link Tally ledger</button>`}</div>
     ${p.tallyError ? `<div class="sec"><span class="pill bad">Tally: ${esc(p.tallyError)}</span></div>` : ''}
     ${p.ledger ? `<div class="sec"><div class="mut" style="font-size:12px">Closing balance</div><div class="big-bal" style="color:${bal < 0 ? 'var(--red)' : 'var(--brand-d)'}">${inr(Math.abs(bal))} <span style="font-size:14px">${bal < 0 ? 'Dr' : 'Cr'}</span></div>
@@ -915,6 +955,12 @@ async function loadProfile(id, c) {
     ${p.vouchers?.length ? `<div class="sec"><b>Recent vouchers</b>${p.vouchers.map((v) => `<div class="list-item" style="padding:7px 0"><div class="grow"><div style="font-weight:600;font-size:13px">${esc(v.number)}</div><div class="mut" style="font-size:11.5px">${esc(v.type)} · ${fmtDate(v.date)} · ${inr(v.total)}</div></div>
       ${v.sent ? `<span title="${esc(v.sent.status)}">${tick(v.sent.status) || '✓'}</span>` : ''}<button class="ghost sm" data-v="${esc(v.number)}" data-t="${esc(v.type)}" title="Send">${ic('send')}</button></div>`).join('')}</div>` : ''}
     <div class="sec"><div class="kv"><span>Messages</span><b>${p.stats.total}</b></div><div class="kv"><span>Documents sent</span><b>${p.stats.docs || 0}</b></div></div>`;
+  $('#setPh')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const ph = await promptBox('Real number of this chat', 'Mobile number with country code (WhatsApp hides it; ask the customer or take it from Tally)', p.ledger?.phone || '91', '919876543210');
+    if (!ph) return;
+    try { await api(`/conversations/${id}/phone`, { method: 'POST', body: { phone: ph } }); toast('Number saved', 'ok'); loadConvs(); loadProfile(id, c); } catch (err) { toast(err.message, 'err'); }
+  });
   $('#linkL')?.addEventListener('click', () => pickLedger(id));
   $$('[data-act]', el).forEach((b) => (b.onclick = () => openSend({ docType: b.dataset.act, ledger: p.contact.ledger, phone: p.contact.phone }, () => openConv(id))));
   $$('[data-v]', el).forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.v, voucherType: b.dataset.t, phone: p.contact.phone }, () => openConv(id))));
@@ -930,9 +976,9 @@ async function pageHistory() {
     const rows = await api(`/history?q=${encodeURIComponent($('#hq').value)}&docType=${$('#ht').value}&status=${$('#hs').value}`);
     $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>Documents</th><th>Status</th><th>By</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
-        <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
+        <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">${esc(phoneText(r))}</div></td>
         <td>${r.doc_type ? `${ic('file')} <b>${esc(r.doc_type === 'voucher' && r.doc_vtype ? r.doc_vtype : docLabel(r.doc_type))}</b>${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
-        <td>${statusPill(r.status)}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td>
+        <td>${statusPill(r.status)}${r.status === 'failed' && r.error ? `<div style="color:var(--red);font-size:11.5px;max-width:260px;margin-top:3px">${esc(r.error)}</div>` : ''}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : empty('history', 'Nothing here yet', 'Messages and documents you send will be listed with live delivery status.');
     $$('[data-chat]').forEach((b) => (b.onclick = () => { ib.current = Number(b.dataset.chat); ib.status = 'all'; location.hash = 'inbox'; }));
@@ -1218,10 +1264,11 @@ async function pageSubscription() {
       <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
       ${lic.endDate ? `<div>${lic.daysLeft !== null && lic.daysLeft <= 0 ? 'Ended on' : 'Valid till'} <b>${esc(lic.endText)}</b>${lic.daysLeft > 0 ? ` · ${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'} left` : ''}${lic.autoRenew ? ' · auto-renew on' : ''}</div>` : ''}
       <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div>
-      ${lic.users ? `<div style="margin-top:6px">${ic('users')} Users: <b>${lic.users} paid</b> (${lic.includedUsers || 1} included${lic.extraUsers ? ` + ${lic.extraUsers} extra` : ''}) · ${lic.usersUsed} active${lic.usersUsed > lic.users ? ` <span class="pill bad">${lic.usersUsed - lic.users} cannot sign in</span>` : ''}</div>` : ''}
+      ${lic.users ? `<div style="margin-top:6px">${ic('users')} Users: <b>${lic.users} paid</b> (${lic.includedUsers || 1} included (admin)${lic.extraUsers ? ` + ${lic.extraUsers} bought` : ''}) · ${lic.usersUsed} active${lic.usersUsed > lic.users ? ` <span class="pill bad">${lic.usersUsed - lic.users} cannot sign in</span>` : ''}</div>` : ''}
+      ${lic.owner ? `<div class="mut" style="font-size:12.5px;margin-top:4px">${ic('lock')} Licence owner <b>${esc(lic.owner)}</b> can always sign in to this dashboard as admin with the Licentic password.</div>` : ''}
       ${lic.numbers ? `<div style="margin-top:4px">${ic('phone')} WhatsApp numbers: <b>${lic.numbers} paid</b> · ${lic.numbersUsed} set up${lic.numbersUsed > lic.numbers ? ` <span class="pill bad">${lic.numbersUsed - lic.numbers} paused</span>` : ''}</div>` : ''}
-      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies. It is priced per WhatsApp number and includes ${lic.includedUsers || 1} user (dashboard login); buy more numbers and users in the Licentic portal, then press <b>Check again</b>.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;flex:0 1 auto;max-width:100%">${admin && lic.active ? `<a class="btn" id="lcUsers" href="${esc(lic.addUsersUrl || lic.portalUrl)}" target="_blank" rel="noopener" title="Opens your licence in the Licentic portal: sign in, choose how many, pay online">${ic('plus')} Add users</a><a class="btn" id="lcAdd" href="${esc(lic.addNumbersUrl || lic.portalUrl)}" target="_blank" rel="noopener" title="Opens your licence in the Licentic portal: sign in, choose how many, pay online">${ic('plus')} Add WhatsApp numbers</a>` : ''}<button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
+      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies. It is priced per WhatsApp number and includes the admin's login; buy as many extra users as you need (₹${Number(lic.userPrice || 500).toLocaleString('en-IN')} + GST each per year) and more numbers numbers and users in the Licentic portal, then press <b>Check again</b>.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;flex:0 1 auto;max-width:100%">${admin && lic.active ? `<button id="lcUsers" title="Choose how many and pay online here (Razorpay)">${ic('plus')} Add users</button><button id="lcAdd" title="Choose how many and pay online here (Razorpay)">${ic('plus')} Add WhatsApp numbers</button>` : ''}<button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
     ${!lic.active ? `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c)"><b>WhatsApp is paused.</b> ${esc(lic.message)} Queued documents go out automatically once the plan is active.</div>` : ''}
     ${lic.notice ? `<div class="hint" style="margin-top:8px">${esc(lic.notice)}</div>` : ''}</div>`;
   const signIn = `<div class="card"><h3>Sign in with your Licentic account</h3><p class="mut" style="margin-top:0">Use the email and password of your Licentic customer account (the one your licence was issued to).</p>
@@ -1239,7 +1286,8 @@ async function pageSubscription() {
       <div class="hint" style="margin-top:10px">After paying, come back and press <b>Check again</b>. WhatsApp turns back on by itself, no new QR scan needed.</div></div>`;
   $('#lcCheck')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { lic = await api('/license/check', { method: 'POST' }); toast(lic.active ? 'Subscription is active' : lic.message, lic.active ? 'ok' : 'err'); } catch (err) { toast(err.message, 'err'); } pageSubscription(); });
   // Add users / numbers open the licence in the Licentic portal (Add more, paid online); back here, Check again picks them up
-  for (const id of ['#lcUsers', '#lcAdd']) $(id)?.addEventListener('click', () => toast('Opening Licentic: buy there, then come back and press Check again.', 'ok'));
+  $('#lcUsers')?.addEventListener('click', () => buyMore('users'));
+  $('#lcAdd')?.addEventListener('click', () => buyMore('numbers'));
   $('#lcOut')?.addEventListener('click', async () => { if (!await confirmBox('Sign out of Licentic?', 'WhatsApp will be paused until you sign in again.', 'Sign out', true)) return; lic = await api('/license/logout', { method: 'POST' }); pageSubscription(); });
   let mfaToken = null;
   const lcSignIn = async () => {
@@ -1274,7 +1322,7 @@ async function pageSubscription() {
         <div class="mut" style="font-size:12px">${t ? `${money(t.total)} incl. GST · ` : ''}valid ${p.fixedDays} days · one ${esc(per)} each</div>`
         : `<div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
         ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}`}
-        <div class="mut" style="font-size:12px">Per WhatsApp number · includes ${lic.includedUsers || 1} user (login)${(p.userPrice ?? lic.userPrice) ? ` · extra users ₹${Number(p.userPrice ?? lic.userPrice).toLocaleString('en-IN')} + GST / ${p.fixedDays ? esc(termText) : 'month'}` : ''}</div>
+        <div class="mut" style="font-size:12px">Per WhatsApp number · includes the admin's login${(p.userPrice ?? lic.userPrice) ? ` · extra users ₹${Number(p.userPrice ?? lic.userPrice).toLocaleString('en-IN')} + GST / ${p.fixedDays ? esc(termText) : 'month'}` : ''}</div>
         <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 6).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
         ${cur && lic.active ? `<a class="btn sec" style="margin-top:auto;text-align:center" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener" title="Sign in to the Licentic portal and use Renew now (your users and numbers carry over)">Renew in Licentic portal</a>`
         : p.checkoutUrl ? `<a class="btn${cur ? ' sec' : ''}" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">${cur ? 'Renew' : 'Buy'} ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px;margin-top:auto">Contact us for this plan</span>'}</div>`; }).join('')}</div>`
@@ -1321,10 +1369,82 @@ async function pageSupport() {
   $$('[data-retry]').forEach((x) => (x.onclick = async () => { try { await api(`/support/tickets/${x.dataset.retry}/retry`, { method: 'POST' }); toast('Ticket sent', 'ok'); } catch (e) { toast(e.message, 'err'); } pageSupport(); }));
 }
 
+/* ---------- Buy more users / WhatsApp numbers on the plan (Licentic "Add more", paid with Razorpay Checkout here) ---------- */
+let rzpScript = null;
+const loadRazorpay = () => window.Razorpay ? Promise.resolve(window.Razorpay) : (rzpScript ||= new Promise((resolve, reject) => {
+  const sc = document.createElement('script'); sc.src = 'https://checkout.razorpay.com/v1/checkout.js';
+  sc.onload = () => resolve(window.Razorpay); sc.onerror = () => { rzpScript = null; reject(new Error('Could not load the payment window. Check the internet connection.')); };
+  document.body.appendChild(sc);
+}));
+async function payWithRazorpay(order, description, prefill) {
+  const Razorpay = await loadRazorpay();
+  return new Promise((resolve, reject) => {
+    new Razorpay({ key: order.key, order_id: order.orderId, amount: order.amountInPaise, currency: order.currency || 'INR', name: order.product || 'Tally WhatsApp Connector',
+      description, prefill, handler: resolve, modal: { ondismiss: () => reject(Object.assign(new Error('Payment cancelled'), { cancelled: true })) } }).open();
+  });
+}
+async function buyMore(focus = 'users') {
+  const m = modal({ title: 'Add to your plan', body: loading(3), wide: true });
+  const body = $('.modal-b', m.el);
+  let info;
+  try { info = await api('/license/extras'); } catch (e) {
+    body.innerHTML = `<p style="color:var(--red);margin-top:0">${esc(e.message)}</p><p class="mut">You can also buy in the <a href="${esc(lic.addUsersUrl || lic.portalUrl)}" target="_blank" rel="noopener">Licentic portal</a> and then press <b>Check again</b> on Subscription.</p>`;
+    return;
+  }
+  const items = (info.items || []).filter((i) => i.oneMore);
+  const hasUsers = items.some((i) => i.kind === 'users');
+  const money = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  if (!items.length) {
+    body.innerHTML = info.status && info.status !== 'active'
+      ? `<p style="margin-top:0">Nothing can be added: the licence is ${esc(info.status)}. Renew it under Subscription first.</p>`
+      : `<p style="margin-top:0">Nothing is sold on your current plan${lic.plan ? ` (<b>${esc(lic.plan)}</b>)` : ''}. A free trial already includes its WhatsApp numbers and users (${lic.numbers || 1} number${lic.numbers === 1 ? '' : 's'}, ${lic.users || 1} user${lic.users === 1 ? '' : 's'}).</p><p class="mut">To add more, buy the paid plan under <a href="#subscription">Subscription</a> (or in the <a href="${esc(authOpts?.workspace?.portal || lic.portalUrl)}">portal</a>). Your workspace moves to it by itself, with all its data.</p>`;
+    $('a[href="#subscription"]', body)?.addEventListener('click', () => m.close());
+    return;
+  }
+  body.innerHTML = `
+    ${!hasUsers && focus === 'users' ? `<div class="hint" style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:var(--amber-l)">Extra users can't be bought on this plan yet: the plan has no Users option in Licentic (add-on code <b>dashboard-users</b>). Once it is added, buy as many users as you need here, ${'₹'}${Number(lic.userPrice || 500).toLocaleString('en-IN')} + GST each per year.</div>` : ''}
+    ${items.map((it) => `<div class="list-item" style="gap:12px;align-items:center;${it.kind === focus ? 'background:var(--hover);border-radius:10px' : ''}">
+      <div class="grow"><b>${esc(it.label)}</b> <span class="mut">(now ${it.current})</span>
+        <div class="mut" style="font-size:12px">${money(it.oneMore.total)} incl. GST each, until ${esc(info.endText || '')}</div></div>
+      <input type="number" min="1" max="100" value="1" data-qty="${esc(it.slug)}" style="width:76px">
+      <span class="nowrap" data-total="${esc(it.slug)}" style="min-width:110px;text-align:right;font-weight:600">${money(it.oneMore.total)}</span>
+      <button data-buy="${esc(it.slug)}">Buy</button></div>`).join('')}
+    <p class="hint" style="margin-bottom:0">Priced for the days left on your plan; your renewal then includes them. Payment by Razorpay; Licentic emails the GST invoice. The new places appear here within a minute.</p>`;
+  const qtyOf = (slug) => Math.min(100, Math.max(1, Math.floor(Number($(`[data-qty="${slug}"]`, m.el).value) || 1)));
+  $$('[data-qty]', m.el).forEach((inp) => {
+    inp.addEventListener('wheel', (e) => e.preventDefault(), { passive: false }); // the mouse wheel never changes how many
+    inp.oninput = () => { const it = items.find((x) => x.slug === inp.dataset.qty); $(`[data-total="${inp.dataset.qty}"]`, m.el).textContent = money(it.oneMore.total * qtyOf(it.slug)); };
+  });
+  $$('[data-buy]', m.el).forEach((b) => (b.onclick = async () => {
+    const it = items.find((x) => x.slug === b.dataset.buy); const add = qtyOf(it.slug);
+    const before = { users: lic.users, numbers: lic.numbers };
+    $$('[data-buy]', m.el).forEach((x) => (x.disabled = true)); b.innerHTML = '<span class="spin"></span> Opening payment…';
+    try {
+      const order = await api('/license/extras/order', { method: 'POST', body: { slug: it.slug, add } });
+      const paid = await payWithRazorpay(order, `${add} more ${String(it.label).toLowerCase()}`, { name: info.name || me?.name, email: info.email || me?.email });
+      await api('/license/extras/verify', { method: 'POST', body: paid });
+      m.close();
+      toast(`Payment received. ${it.label} go up to ${it.current + add} in a moment.`, 'ok');
+      // Licentic raises the limit when Razorpay confirms (seconds): read it a few times, then redraw the page
+      for (let i = 0; i < 8; i++) {
+        await sleep(4000);
+        try { lic = await api('/license/check', { method: 'POST' }); } catch { /* try again */ }
+        if (lic.users !== before.users || lic.numbers !== before.numbers) break;
+      }
+      paintLic(); route();
+    } catch (e) {
+      if (!e.cancelled) toast(e.message, 'err');
+      $$('[data-buy]', m.el).forEach((x) => (x.disabled = false)); b.textContent = 'Buy';
+    }
+  }));
+}
+
 /* ---------- Team ---------- */
 async function pageTeam() {
-  users = await api('/users');
-  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'}</span>` : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
+  [users, lic] = await Promise.all([api('/users'), api('/license').catch(() => lic)]);
+  const activeN = users.filter((u) => u.active).length; const full = !!lic.users && activeN >= lic.users;
+  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3 class="grow" style="margin:0">${users.length} team member${users.length === 1 ? '' : 's'}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · ${activeN} of ${lic.users} paid user${lic.users === 1 ? '' : 's'} in use</span>` : ''}</h3>${isAdmin() ? `${full ? `<a class="btn" id="ubuy" href="${lic.active ? '#' : '#subscription'}" title="Choose how many, pay online here (Razorpay); the places appear by themselves">${ic('plus')} Buy more users${lic.userPrice ? ` (₹${Number(lic.userPrice).toLocaleString('en-IN')} + GST per user / year)` : ''}</a>` : ''}<button id="uadd" class="${full ? 'sec' : ''}">${ic('plus')} Add member</button>` : ''}</div>
+    ${isAdmin() && !lic.active && !lic.safeMode ? `<div style="margin:0 18px 14px;padding:10px 14px;border-radius:8px;background:var(--amber-l)">${ic('alert')} No active plan is linked yet, so members cannot be added. <a href="#subscription">Open Subscription</a>: buy the plan (₹${Number(lic.numberPrice || 2400).toLocaleString('en-IN')} + GST per WhatsApp number per year, the admin included; extra users ₹${Number(lic.userPrice || 500).toLocaleString('en-IN')} + GST each), or sign in with the Licentic account your licence was issued to.</div>` : ''}
     <table class="tbl"><thead><tr><th>Member</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name)}<div><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="pill">You</span>' : ''}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
       <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${!u.active ? '<span class="pill bad">Disabled</span>' : u.overPlan ? `<span class="pill bad" title="Beyond the users your plan pays for: ${u.role === 'admin' ? 'can sign in only to Subscription, Team and Support' : 'cannot sign in'}. Add users under Subscription, or disable a member.">Not in plan</span>` : '<span class="pill ok">Active</span>'}</td>
@@ -1332,14 +1452,21 @@ async function pageTeam() {
     </tbody></table></div>
     <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including the subscription, automation, settings, team and every WhatsApp number with all its chats.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents and reply to chats on the WhatsApp numbers an admin gives them: all chats of a number, or its unassigned chats and chats assigned to them. Their own WhatsApp, if linked, is theirs to see.</p></div></div>
       ${isAdmin() ? `<p class="hint" style="margin-bottom:0">${ic('phone')} Choose who sees which number in <a href="#settings?tab=numbers">Settings → WhatsApp numbers</a>.</p>` : ''}</div>`;
+  // the plan in Licentic has no Users add-on: extra users can't be bought on their own, but each WhatsApp number
+  // includes one user, so offer that (and say why) instead of a button that leads to nothing to buy
+  if ($('#ubuy') && lic.active) {
+    $('#ubuy').addEventListener('click', (e) => { e.preventDefault(); buyMore('users'); });
+  }
   $('#uadd')?.addEventListener('click', () => {
-    const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un"><label class="f">Email (login)</label><input id="ue" type="email"><label class="f">Password</label><input id="up" type="password">
+    if (full) return toast(`Your plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'} and all are in use. Add users under Subscription, or disable a member first.`, 'err');
+    const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un" maxlength="80"><label class="f">Email (login)</label><input id="ue" type="email" maxlength="254"><label class="f">First password</label><input id="up" type="password" maxlength="128" autocomplete="new-password">
+      <div class="hint">At least 8 characters with letters and numbers. They choose their own password at the first sign-in.</div>
       <label class="f">Role</label><select id="ur"><option value="agent">Agent: chats & sending</option><option value="admin">Admin: full access</option></select>`, foot: '<button class="sec" data-c>Cancel</button><button data-ok>Add member</button>' });
     $('[data-c]', m.el).onclick = () => m.close();
     $('[data-ok]', m.el).onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); m.close(); toast('Member added', 'ok'); pageTeam(); } catch (e) { toast(e.message, 'err'); } };
   });
   $$('[data-tog]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
-  $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
+  $$('[data-role]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); toast('Role changed', 'ok'); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
     try { const r = await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); if (r.token) { token = r.token; try { localStorage.setItem('token', token); } catch { /* */ } } toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
 }
@@ -1663,7 +1790,8 @@ async function paneBridge() {
   let d;
   try { d = await api('/bridge'); } catch (e) { box.innerHTML = `<span class="pill bad">${esc(e.message)}</span>`; return; }
   if (!document.body.contains(box)) return;
-  const host = location.host;
+  // a workspace: the code carries its address (host/w/<name>/CODE), which the Bridge keeps for every call
+  const host = location.host + (authOpts?.workspace && !location.host.startsWith(authOpts.workspace.slug + '.') ? '/w/' + authOpts.workspace.slug : '');
   const codeLeft = brCode && new Date(brCode.expiresAt) > new Date() ? brCode : null;
   // redraw only when something changed (keeps a selection of the code, and buttons, in place)
   const sig = JSON.stringify([d, codeLeft, d.devices.map((x) => x.last_seen && ago(x.last_seen))]);
@@ -1698,5 +1826,15 @@ async function paneBridge() {
 }
 
 /* ---------- Start ---------- */
-if (location.hash.startsWith('#reset=')) renderReset(decodeURIComponent(location.hash.slice(7)));
-else if (token && me) boot(); else renderLogin();
+// the workspace portal checked the Licentic password and hands the sign-in over (one-time, in the address fragment)
+async function takeHandoff(t) {
+  history.replaceState(null, '', location.pathname + location.search); // never leave it in the address bar or history
+  try { const d = await api('/auth/handoff', { method: 'POST', body: { token: t } }); try { localStorage.setItem('lastEmail', d.user.email); } catch { /* */ } startSession(d); }
+  catch (e) { renderLogin(e.message); }
+}
+// options first (workspace name, portal link), then the page; at most 3 s
+Promise.race([fetch('/api/auth/options').then((r) => r.json()).then((o) => { authOpts = o; }), new Promise((r) => setTimeout(r, 3000))]).catch(() => { /* older server */ }).finally(() => {
+  if (location.hash.startsWith('#handoff=')) takeHandoff(location.hash.slice(9));
+  else if (location.hash.startsWith('#reset=')) renderReset(decodeURIComponent(location.hash.slice(7)));
+  else if (token && me) boot(); else renderLogin();
+});
