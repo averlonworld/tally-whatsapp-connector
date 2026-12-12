@@ -55,6 +55,9 @@ async function plansHtml() {
   if (!list.length) return head + `<div>Plans could not be shown here${plans.error ? ` (${esc(plans.error)})` : ''}. <a href="${esc(me.portal)}" target="_blank" rel="noopener">Buy in the Licentic portal</a>.</div>`;
   return head + `<div class="pt-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">${list.map((p) => {
     const t = p.term; const y = p.cycles?.yearly; const price = p.fixedDays ? (t?.subtotal ?? p.price) : (y ? y.total : p.price);
+    if (p.free || !(Number(price) > 0)) return `<div class="pt-plan"><b>${esc(p.name)}</b><div class="pt-price">Free<span class="mut" style="font-size:12px;font-weight:400"> for ${p.fixedDays || 30} days</span></div>
+      <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 5).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
+      ${me.freePlan && !me.signedIn ? '<a class="btn" style="margin-top:auto;text-align:center" href="#trial">Start free trial</a>' : p.checkoutUrl ? `<a class="btn" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">Start free trial</a>` : ''}</div>`;
     return `<div class="pt-plan"><b>${esc(p.name)}</b><div class="pt-price">${money(price)}<span class="mut" style="font-size:12px;font-weight:400"> + GST ${p.fixedDays ? (p.fixedDays === 365 ? 'per number / year' : `per number / ${p.fixedDays} days`) : 'per year'}</span></div>
       ${p.userPrice ? `<div class="mut" style="font-size:12px">Extra users ${money(p.userPrice)} + GST each</div>` : ''}
       <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 5).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
@@ -80,6 +83,14 @@ function signedOut() {
         <label class="f" for="ts">Workspace</label><input id="ts" placeholder="company-name" autocapitalize="off" spellcheck="false">
         <button class="sec" id="tb" style="margin-top:12px;width:100%">Go to my workspace</button>
         ${me.main ? `<p class="hint" style="margin-top:12px">Using the connector from before workspaces? <a href="/w/main/">Open it here</a>.</p>` : ''}</div>
+      ${me.freePlan ? `<form class="card" id="trial" novalidate style="grid-column:1/-1"><h3 style="margin-top:0">New here? Start your free 1-month trial</h3>
+        <p class="mut" style="margin-top:0;font-size:13px">No payment. We create your account and email you a link to choose your password; then sign in above and create your workspace.</p>
+        <div id="terr" class="auth-alert hidden" role="alert"></div>
+        <div class="pt-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <div><label class="f" for="tn">Your name</label><input id="tn" maxlength="30" autocomplete="name"></div>
+          <div><label class="f" for="tm">Mobile</label><input id="tm" inputmode="tel" maxlength="16" placeholder="9876543210" autocomplete="tel"></div>
+          <div><label class="f" for="te">Email</label><input id="te" type="email" maxlength="200" autocomplete="email"></div></div>
+        <button class="auth-btn" id="tbn" style="margin-top:14px">Start free trial</button></form>` : ''}
       <div class="card" style="grid-column:1/-1"><h3 style="margin-top:0">New customer? Buy a plan</h3><div id="pl" class="mut">Loading plans…</div>
         <ol class="pt-steps mut" style="font-size:13px"><li>Buy the plan for as many WhatsApp numbers as you need (secure checkout by Licentic; GST invoice by email).</li><li>Licentic emails your account. Set its password.</li><li>Sign in here and create your workspace. You are its admin.</li><li>Add your team in the workspace (Team), and install the Tally add-on and Bridge.</li></ol></div>
     </div>`;
@@ -101,12 +112,23 @@ function signedOut() {
     try { const r = await api('/find?slug=' + encodeURIComponent(v)); if (!r.exists) return toast(`There is no workspace "${r.slug || v}". Check the name with your admin.`, 'err'); location.href = r.url; } catch (e) { toast(e.message, 'err'); }
   };
   $('#tb').onclick = go; $('#ts').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $('#trial')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const e = $('#terr'); e.classList.add('hidden'); const b = $('#tbn'); busy(b, true, 'Start free trial'); const email = $('#te').value.trim();
+    try {
+      const r = await api('/trial', { method: 'POST', body: { name: $('#tn').value.trim(), mobile: $('#tm').value.trim(), email } });
+      $('#trial').innerHTML = `<h3 style="margin-top:0">Check your email</h3><p>${esc(r.message)}</p><p class="mut">Choose your password from that email, then sign in above with ${esc(email)} and create your workspace.</p>`;
+      $('#le').value = ''; return;
+    } catch (err) { e.textContent = err.message; e.classList.remove('hidden'); }
+    busy(b, false, 'Start free trial');
+  });
   $('#le').focus();
 }
 
 /* ---------- signed in ---------- */
 function signedIn() {
   const free = (me.licences || []).filter((l) => l.usable && !l.workspace);
+  if ((me.moved || []).length) setTimeout(() => toast(`Your workspace now uses your new licence: ${me.moved.join(', ')}. It is restarting (a few seconds).`, 'ok'), 300);
   $('#app').innerHTML = `
     <div class="pt-grid">
       <div class="card"><h3 style="margin-top:0">Your workspaces</h3>

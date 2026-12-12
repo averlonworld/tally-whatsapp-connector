@@ -37,7 +37,13 @@ function fakeLicentic() {
         return send(200, { token: `T:${b.email}`, user: { email: b.email, name: b.email.split('@')[0] } }, { 'Set-Cookie': `refreshToken=R:${b.email}; HttpOnly` });
       }
       if (req.url === '/api/user/refresh') return send(200, { token: `T:${String(b.refreshToken).slice(2)}` });
-      if (req.url.startsWith('/api/public/pricing')) return send(200, { plans: [{ name: 'Yearly', unitPrice: 2400, fixedDays: 365, cycles: { monthly: { subtotal: 2400, total: 2832 } }, checkoutUrl: 'http://licentic.test/buy/1', addOns: [{ slug: 'dashboard-users', price: 500 }] }] });
+      if (req.url === '/api/external/register') { // free trial sign-up: account + free licence (password normally by email link)
+        if (b.plan !== 'Free Trial') return send(404, { code: 'PLAN_NOT_FOUND', message: `No "${b.plan}" plan` });
+        if (b.email in LIC) return send(409, { code: 'USER_EXISTS', message: 'User already exists' });
+        LIC[b.email] = [{ ...L('LIC-TRIA-0009-TTTT', { 'user-limit': 2, 'dashboard-users': 5 }), licenseTypeId: { name: 'Free Trial' }, endDate: new Date(Date.now() + 30 * 86400000).toISOString() }];
+        return send(200, { message: 'Registration successful! A link has been sent to your email to set your password.' });
+      }
+      if (req.url.startsWith('/api/public/pricing')) return send(200, { plans: [{ name: 'Free Trial', unitPrice: 0, free: true, fixedDays: 30, checkoutUrl: 'http://licentic.test/buy/free' }, { name: 'Yearly', unitPrice: 2400, fixedDays: 365, cycles: { monthly: { subtotal: 2400, total: 2832 } }, checkoutUrl: 'http://licentic.test/buy/1', addOns: [{ slug: 'dashboard-users', price: 500 }] }] });
       const who = (req.headers.authorization || '').startsWith('Bearer T:') ? req.headers.authorization.slice(9) : null;
       if (!who) return send(401, { message: 'unauthorized' });
       if (req.url === '/api/renewal/my-licenses') return send(200, { licenses: { active: [], expiringSoon: [], expired: [] } });
@@ -55,7 +61,7 @@ async function startGateway(dir, licPort) {
   log = '';
   gw = spawn(process.execPath, ['src/server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, MULTI_WORKSPACE: 'true', DATA_DIR: dir, PORT: String(port), WORKSPACE_PORT_BASE: String(port + 1), TALLY_MOCK: 'true', WA_MOCK: 'false',
-      LICENTIC_URL: `http://127.0.0.1:${licPort}`, LICENTIC_API_URL: '', LICENTIC_PRODUCT: '', LICENCE_OWNER: '', BACKUP_DAYS: '0', WORKSPACE_DOMAIN: '', APP_URL: '' } });
+      LICENTIC_URL: `http://127.0.0.1:${licPort}`, LICENTIC_API_URL: '', LICENTIC_PRODUCT: '', LICENCE_OWNER: '', LICENTIC_FREE_PLAN: 'Free Trial', BACKUP_DAYS: '0', WORKSPACE_DOMAIN: '', APP_URL: '' } });
   gw.stdout.on('data', (d) => (log += d)); gw.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 60; i++) { try { if ((await fetch(base + '/healthz')).ok) return; } catch { /* starting */ } await new Promise((r) => setTimeout(r, 250)); }
   throw new Error('gateway did not start:\n' + log);
@@ -191,6 +197,30 @@ async function main() {
     check('a workspace typed without /w/ goes to its real address', r.status === 302 && r.location === '/w/acme-traders/', r);
     r = await (new Browser()).get('/w/nobody-here/', { Accept: 'text/html' });
     check('an unknown workspace address says so', r.status === 404, r.status);
+
+    console.log('\n# Free 1-month trial, then the paid plan');
+    const tr = new Browser();
+    r = await tr.get('/gw/api/me');
+    check('the portal offers the free trial', r.body.freePlan?.name === 'Free Trial', r.body);
+    r = await tr.post('/gw/api/trial', { name: 'Trial Owner', mobile: '9876543210', email: 'trial@new.in' });
+    check('a new customer starts the free trial (account made, password link emailed)', r.body.ok && /set your password/.test(r.body.message), r.body);
+    r = await tr.post('/gw/api/trial', { name: 'Trial Owner', mobile: '9876543210', email: 'trial@new.in' });
+    check('a second trial for the same email is refused with what to do', r.status === 409 && /already have a Licentic account/.test(r.body.error), r.body);
+    await tr.post('/gw/api/login', { email: 'trial@new.in', password: 'Secret123' });
+    r = await tr.post('/gw/api/workspaces', { name: 'Trial Co', licence: licId('LIC-TRIA-0009-TTTT') });
+    check('the trial licence makes a workspace', r.status === 200, r.body);
+    await tr.follow(r.body.url);
+    r = await tr.get('/api/license');
+    check('the trial includes 2 numbers and 5 users, free', r.body.active && r.body.numbers === 2 && r.body.users === 5, r.body);
+    // the month ends; the customer buys the paid plan in Licentic (a new licence)
+    Object.assign(LIC['trial@new.in'][0], { status: 'expired', endDate: new Date(Date.now() - 86400000).toISOString() });
+    LIC['trial@new.in'].push(L('LIC-PAID-0010-PPPP', { 'user-limit': 1, 'dashboard-users': 3 }));
+    r = await tr.get('/gw/api/me');
+    check('after the trial, the workspace moves to the paid licence by itself', (r.body.moved || []).includes('trial-co'), r.body);
+    r = await tr.post('/gw/api/workspaces/trial-co/open');
+    const tf2 = await tr.follow(r.body.url);
+    r = await tr.get('/api/license');
+    check('the workspace runs on the paid plan: active, 1 number, 3 users, same data', tf2.handoff.body.user?.role === 'admin' && r.body.active && r.body.users === 3 && /PPPP$/.test(r.body.licenseKey), r.body);
 
     console.log('\n# Restart');
     check('the gateway and its workspaces stop cleanly', (await stopGateway()) === 0);

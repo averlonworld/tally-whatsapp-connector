@@ -80,6 +80,7 @@ Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`
 
 - **Buyer or admin:** signs in with their Licentic account (email, password, and code if Licentic asks for one). The portal lists their licences of this product. **Create a workspace** (company name, licence) makes the company's own connector and opens its dashboard, signed in as admin. No account has to be made by hand.
 - **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, the admin included; as many extra users as needed at ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.
+- **Free 1-month trial** (when `LICENTIC_FREE_PLAN` names a ₹0 licence type in Licentic, e.g. `Free Trial` with 30 days, 2 WhatsApp numbers and 5 users): a new customer enters name, mobile and email on the portal. Licentic creates their account and free licence and emails a link to choose the password. They sign in and create their workspace. When the trial ends and they buy the paid plan, the workspace moves to the new licence by itself, with all its data. Each Licentic account can start the trial once.
 - **Team member:** enters the company's workspace name, or opens `https://tallywhatsapp.averlonworld.org/w/<name>/`, and signs in with the email and password their admin gave them in Team.
 - **Someone assigned the licence in Licentic** (same licence key) can open that workspace from the portal and comes in as a team member, within the paid users.
 

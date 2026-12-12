@@ -1367,7 +1367,13 @@ async function buyMore(focus = 'users') {
   const items = (info.items || []).filter((i) => i.oneMore);
   const hasUsers = items.some((i) => i.kind === 'users');
   const money = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  if (!items.length) { body.innerHTML = `<p style="margin-top:0">Nothing can be added to this plan right now${info.status && info.status !== 'active' ? ` (the licence is ${esc(info.status)})` : ''}.</p>`; return; }
+  if (!items.length) {
+    body.innerHTML = info.status && info.status !== 'active'
+      ? `<p style="margin-top:0">Nothing can be added: the licence is ${esc(info.status)}. Renew it under Subscription first.</p>`
+      : `<p style="margin-top:0">Nothing is sold on your current plan${lic.plan ? ` (<b>${esc(lic.plan)}</b>)` : ''}. A free trial already includes its WhatsApp numbers and users (${lic.numbers || 1} number${lic.numbers === 1 ? '' : 's'}, ${lic.users || 1} user${lic.users === 1 ? '' : 's'}).</p><p class="mut">To add more, buy the paid plan under <a href="#subscription">Subscription</a> (or in the <a href="${esc(authOpts?.workspace?.portal || lic.portalUrl)}">portal</a>). Your workspace moves to it by itself, with all its data.</p>`;
+    $('a[href="#subscription"]', body)?.addEventListener('click', () => m.close());
+    return;
+  }
   body.innerHTML = `
     ${!hasUsers && focus === 'users' ? `<div class="hint" style="margin:0 0 12px;padding:10px 12px;border-radius:8px;background:var(--amber-l)">Extra users can't be bought on this plan yet: the plan has no Users option in Licentic (add-on code <b>dashboard-users</b>). Once it is added, buy as many users as you need here, ${'₹'}${Number(lic.userPrice || 500).toLocaleString('en-IN')} + GST each per year.</div>` : ''}
     ${items.map((it) => `<div class="list-item" style="gap:12px;align-items:center;${it.kind === focus ? 'background:var(--hover);border-radius:10px' : ''}">

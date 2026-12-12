@@ -136,7 +136,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `LICENTIC_PRODUCT_NAME` | Product name as it appears on the customer's licence (used to pick the right licence; optional) |
 | `LICENTIC_URL` | Licentic address (default `https://dashboard.licentic.org`) |
 | `LICENTIC_API_URL` | Address the server calls for Licentic's API, if different (Docker on the Licentic server: `http://lms-backend:4000`); falls back to `LICENTIC_URL` if unreachable |
-| `LICENTIC_FREE_PLAN` | Leave empty: there is no free plan. Set a Licentic plan name only to show a *Start free plan* form |
+| `LICENTIC_FREE_PLAN` | Name of a free (₹0) licence type in Licentic, e.g. `Free Trial`. The portal then shows *Start your free 1-month trial*: Licentic creates the account and the free licence and emails a password link. When the trial ends and the customer buys the paid plan, their workspace moves to the new licence by itself. Empty: no trial |
 | `LICENTIC_NUMBER_PRICE` | Price of one WhatsApp number per year shown when Licentic's price list cannot be read (default 2400; Licentic's price is what is charged) |
 | `LICENTIC_USERS_PER_NUMBER` | Users included with each paid WhatsApp number (default 0: the plan includes only the admin, and users are bought with the add-on `dashboard-users`). Set 1 to also count one user per number |
 | `LICENCE_OWNER` | Licentic email of this client's licence owner (several separated by commas). They sign in to the dashboard as admin with their Licentic password, even on a connector that is already set up |

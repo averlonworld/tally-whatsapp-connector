@@ -160,8 +160,16 @@ async function customerLogin({ email, password, code, mfaToken }) {
 
 const configured = () => !!PRODUCT;
 
+/** Free plan sign-up from the product (Licentic POST /api/external/register): Licentic makes the customer account with
+ *  a licence of the free plan (LICENTIC_FREE_PLAN, a ₹0 licence type) and emails a link to choose the password */
+async function registerFree({ name, mobile, email }) {
+  if (!FREE_PLAN) throw Object.assign(new Error('There is no free trial on this connector.'), { status: 400 });
+  const r = await call('POST', '/api/external/register', { name, mobile, email: lower(email), productId: PRODUCT, plan: FREE_PLAN });
+  return { message: r.message || 'Registered. Check your email to set your password.', emailSent: r.emailSent };
+}
+
 module.exports = {
   URL_, API_, PRODUCT, PRODUCT_NAME, FREE_PLAN, INCLUDED_NUMBERS, INCLUDED_USERS, USERS_PER_NUMBER, USER_TOTAL_FIELDS, NUMBER_SLUGS, USER_SLUGS,
   NUMBER_PRICE, USER_PRICE, TENANT, normStatus, isActiveState, lower, configured,
-  call, matchesProduct, fetchLicences, usable, limitsOf, numbersOf, usersOf, plans, customerLogin,
+  call, matchesProduct, fetchLicences, usable, limitsOf, numbersOf, usersOf, plans, customerLogin, registerFree,
 };

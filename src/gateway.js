@@ -102,6 +102,8 @@ function startWs(w) {
 async function whenReady(w, ms = 40000) {
   const until = Date.now() + ms;
   while (Date.now() < until) {
+    // restarting (new licence): the old process may still answer for a moment; wait for the new one
+    if (procs.get(w.slug)?.stopping) { await new Promise((r) => setTimeout(r, 300)); continue; }
     try { const r = await fetch(`http://127.0.0.1:${w.port}/healthz`, { signal: AbortSignal.timeout(2000) }); if (r.ok) { procs.get(w.slug).ready = true; return true; } } catch { /* starting */ }
     await new Promise((r) => setTimeout(r, 400));
   }
@@ -120,6 +122,32 @@ function portalSession(req) {
   return s;
 }
 setInterval(() => db.prepare('DELETE FROM portal_sessions WHERE expires_at < ?').run(Date.now()), 3600000).unref();
+
+/** A workspace whose licence ended (a free trial, or a plan replaced in Licentic) moves to the owner's new active licence
+ *  that no workspace uses yet (the latest ending), and restarts with it: buying the paid plan after the trial just works */
+function moveToNewLicence(s, licences) {
+  const usedKeys = new Set(all().map((w) => w.licence_key).filter(Boolean));
+  const moved = [];
+  for (const w of all().filter((x) => x.owner_email === s.email && x.licence_key)) {
+    const cur = licences.find((l) => l.licenseKey === w.licence_key);
+    if (cur && lapi.usable(cur)) continue;
+    const next = licences.filter((l) => l.licenseKey && lapi.usable(l) && !usedKeys.has(l.licenseKey)).sort((a, b) => new Date(b.endDate) - new Date(a.endDate))[0];
+    if (!next) continue;
+    db.prepare('UPDATE workspaces SET licence_key=? WHERE slug=?').run(next.licenseKey, w.slug);
+    usedKeys.add(next.licenseKey);
+    console.log(`[portal] workspace "${w.slug}" moved from licence ${maskKey(w.licence_key)} (${cur ? cur.status : 'gone'}) to ${maskKey(next.licenseKey)} (${next.licenseType || 'plan'})`);
+    restartWs(bySlug(w.slug));
+    moved.push(w.slug);
+  }
+  return moved;
+}
+function restartWs(w) {
+  const st = procs.get(w.slug);
+  if (!st?.child || st.child.exitCode !== null) return startWs(w);
+  st.stopping = true; st.ready = false;
+  st.child.once('exit', () => startWs(bySlug(w.slug)));
+  try { st.child.kill('SIGTERM'); } catch { startWs(w); }
+}
 
 /** The signed-in customer's licences of this product (renews the Licentic sign-in once when it expired) */
 async function licencesOf(s) {
@@ -159,13 +187,15 @@ async function gwApi(req, res, p) {
   const s = portalSession(req);
   if (p === '/gw/api/me' && req.method === 'GET') {
     const main = bySlug('main');
-    if (!s) return send(res, 200, { signedIn: false, main: !!main, portal: lapi.URL_, numberPrice: lapi.NUMBER_PRICE, userPrice: lapi.USER_PRICE });
+    const freePlan = lapi.FREE_PLAN ? { name: lapi.FREE_PLAN } : null;
+    if (!s) return send(res, 200, { signedIn: false, main: !!main, portal: lapi.URL_, numberPrice: lapi.NUMBER_PRICE, userPrice: lapi.USER_PRICE, freePlan });
     let licences = []; let licenceError = '';
     try { licences = await licencesOf(s); } catch (e) { licenceError = e.message; }
+    const moved = licences.length ? moveToNewLicence(s, licences) : [];
     const used = new Map(all().filter((w) => w.licence_key).map((w) => [w.licence_key, w]));
     const mine = all().filter((w) => w.owner_email === s.email || (w.licence_key && licences.some((l) => l.licenseKey === w.licence_key)));
     return send(res, 200, {
-      signedIn: true, email: s.email, name: s.name, main: !!main, portal: lapi.URL_, numberPrice: lapi.NUMBER_PRICE, userPrice: lapi.USER_PRICE, licenceError,
+      signedIn: true, email: s.email, name: s.name, main: !!main, portal: lapi.URL_, numberPrice: lapi.NUMBER_PRICE, userPrice: lapi.USER_PRICE, licenceError, freePlan, moved,
       workspaces: mine.map((w) => ({ slug: w.slug, name: w.name, url: wsUrl(req, w.slug), owner: w.owner_email === s.email, running: !!procs.get(w.slug)?.ready })),
       licences: licences.map((l) => ({ key: maskKey(l.licenseKey), id: l.licenseKey ? sha(l.licenseKey).slice(0, 16) : '', plan: l.licenseType || '', status: l.status, endDate: l.endDate,
         usable: lapi.usable(l), numbers: lapi.numbersOf(l), users: lapi.usersOf(l), workspace: used.get(l.licenseKey)?.slug || null })),
@@ -189,6 +219,27 @@ async function gwApi(req, res, p) {
     db.prepare('INSERT INTO portal_sessions (id_hash, email, name, token, refresh, expires_at) VALUES (?,?,?,?,?,?)').run(sha(id), sess.email, sess.name, sess.token, sess.refreshToken, Date.now() + SESSION_H * 3600000);
     console.log(`[portal] "${sess.email}" signed in from ${ip} (${sess.licences.length} licence(s) of this product)`);
     return send(res, 200, { ok: true }, { 'Set-Cookie': cookie(req, 'twc_portal', id, SESSION_H * 3600) });
+  }
+  if (p === '/gw/api/trial' && req.method === 'POST') { // new customer: Licentic account + free 1-month licence, password link by email
+    const b = await readJson(req); const ip = clientIp(req); const email = lower(b.email);
+    if (!lapi.FREE_PLAN) return send(res, 400, { error: 'There is no free trial at the moment. Buy a plan below.' });
+    if (limited(`trial:${ip}`, 5)) return send(res, 429, { error: 'Too many sign-ups from here. Try again in 15 minutes.' });
+    const name = String(b.name || '').trim().replace(/\s+/g, ' ').slice(0, 30); const mobile = String(b.mobile || '').replace(/[\s()-]/g, '');
+    if (name.length < 3) return send(res, 400, { error: 'Enter your name (at least 3 letters).' });
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email address.' });
+    if (mobile && !/^\+?[0-9]{7,15}$/.test(mobile)) return send(res, 400, { error: 'Enter a valid mobile number.' });
+    noteTry(`trial:${ip}`);
+    try {
+      const r = await lapi.registerFree({ name, mobile, email });
+      console.log(`[portal] free trial started for "${email}" from ${ip}`);
+      return send(res, 200, { ok: true, message: r.message });
+    } catch (e) {
+      console.warn(`[portal] free trial refused for "${email}": ${e.message}`);
+      const exists = e.code === 'USER_EXISTS' || /already exists/i.test(e.message);
+      return send(res, e.status && e.status < 500 ? (exists ? 409 : 400) : 503, { error: exists
+        ? 'You already have a Licentic account. Sign in with it on the left (use "Forgot your Licentic password?" if needed). A free trial can be started once per account.'
+        : e.status ? e.message : `Cannot reach Licentic right now: ${e.message}` });
+    }
   }
   if (p === '/gw/api/logout' && req.method === 'POST') {
     if (s) db.prepare('DELETE FROM portal_sessions WHERE id_hash=?').run(s.id_hash);
@@ -232,7 +283,8 @@ async function gwApi(req, res, p) {
     // the owner, or anyone whose Licentic account holds this workspace's licence (the workspace decides their role)
     let licences = [];
     try { licences = await licencesOf(s); } catch { /* the owner can still go in */ }
-    const allowed = w.owner_email === s.email || (w.licence_key && licences.some((l) => l.licenseKey === w.licence_key));
+    if (w.owner_email === s.email && licences.length) moveToNewLicence(s, licences); // the trial ended and a paid plan was bought
+    const allowed = w.owner_email === s.email || (w.licence_key && licences.some((l) => l.licenseKey === bySlug(w.slug).licence_key));
     if (!allowed) return send(res, 403, { error: 'This workspace belongs to another account. Team members sign in at the workspace with the email and password their admin gave them.' });
     if (!procs.get(w.slug)?.ready && !(await whenReady(w, 15000))) return send(res, 503, { error: 'This workspace is starting. Try again in a minute.' });
     return send(res, 200, { url: wsUrl(req, w.slug, `#handoff=${handoff.seal(w.secret, { email: s.email, name: s.name, lt: s.token, lr: s.refresh, ws: w.slug })}`) });

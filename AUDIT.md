@@ -94,6 +94,8 @@ Every server module, the dashboard and the Tally pop-up were reviewed. Each fix 
 | 33 | Security | Behind the gateway every request comes from 127.0.0.1, which the add-on routes trusted as "this computer". | Anyone could have called a workspace's Tally routes. | In a workspace, "this computer" is never trusted; the add-on needs its Bridge token (or `TDL_KEY`). |
 | 34 | Security | A new connector had the default admin (`admin@local` / `admin123`) until its owner signed in. | A short window with a published password. | Workspaces from the portal have no default admin; the owner comes in from the portal. |
 
+| 35 | Selling | No free trial, and a workspace stayed tied to its first licence. | Customers couldn't try before buying; after a trial, the paid plan wouldn't have reached their workspace. | Free 1-month trial on the portal (Licentic free plan via `/api/external/register`, `LICENTIC_FREE_PLAN`); when a workspace's licence ends and the owner has a new active licence, the workspace moves to it and restarts. Users don't depend on WhatsApp numbers: the admin is included, extra users are bought as needed, inside the dashboard. |
+
 Checked and found sound: Bridge pairing (random 8-character codes, one use, 30 minutes, 20 tries per visitor per 10 minutes; device tokens stored only as SHA-256), the job queue (jobs still *sending* after a crash go back to the queue), campaign recovery after a restart, SQL (parameters everywhere; the few built-in fragments use only ids from the database), password storage (bcrypt), reset links (SHA-256 of a 32-byte token, 30 minutes, one use), the add-on's file handling (only PDFs Tally wrote in the last 5 minutes, copied into the connector's own folder).
 
 ## Left as they are (worth a later look)
