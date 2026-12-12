@@ -154,7 +154,7 @@ function renderLogin(notice = '') {
   $('#root').innerHTML = authShell(`<form class="card auth-card" id="lform" novalidate>
       ${authHead(first ? 'Welcome' : 'Sign in', first ? 'Set up your Tally WhatsApp Connector' : 'to your Tally WhatsApp Connector')}
       ${notice ? `<div class="auth-note">${ic('info')}<span>${esc(notice)}</span></div>` : ''}
-      ${first ? `<div class="auth-note">${ic('lock')}<span>First time here? Sign in with the <b>Licentic account your licence was issued to</b> (its email and password). You become the admin and your plan is linked at once.</span></div>` : ''}
+      ${first ? `<div class="auth-note">${ic('lock')}<span>First time here? Sign in with the <b>Licentic account your licence was issued to</b>${authOpts.ownerHint ? ` (<b>${esc(authOpts.ownerHint)}</b>)` : ''}, with its email and password. You become the admin and your plan is linked at once.</span></div>` : ''}
       <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
       <label class="f" for="lemail">Email</label>
       <input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="name@company.com" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="off">

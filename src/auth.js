@@ -109,7 +109,8 @@ function licenceRoute(email) {
   const e = String(email).trim().toLowerCase();
   const owner = lic.owner();
   if (owner === e || lic.envOwners().includes(e)) return 'owner';
-  if (!owner && freshInstall()) return 'claim';
+  // a new connector can be claimed only when nobody is named: with LICENCE_OWNER set, only that owner gets in as admin
+  if (!owner && !lic.envOwners().length && freshInstall()) return 'claim';
   if (lic.linkedKey()) return 'member';
   return null;
 }

@@ -161,6 +161,15 @@ async function main() {
     check('a different licence does not let in', !(await login('other@foo.in', 'Secret123')).token);
     await stopConnector(dir);
 
+    console.log('\n# New customer connector made with LICENCE_OWNER (scripts/new-client.sh)');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 2 } }, { LICENCE_OWNER: 'owner@acme.in' });
+    const opt = await api('GET', '/auth/options');
+    check('welcome card names the owner (masked)', opt.firstRun === true && opt.ownerHint === 'ow•••@acme.in', opt);
+    check('another licensed account cannot claim a connector named for someone else', !(await login('other@foo.in', 'Secret123')).token);
+    r = await login('owner@acme.in', 'Secret123');
+    check('the named owner signs in as admin', r.user?.role === 'admin', r);
+    await stopConnector(dir);
+
     console.log('\n# Seller sets LICENCE_OWNER for an installed connector');
     dir = await startConnector(licPort, { limits: { 'user-limit': 3 } }, { LICENCE_OWNER: 'owner@acme.in' });
     await api('POST', '/auth/change-password', { current: 'admin123', password: 'Better1234' }, (await login('admin@local', 'admin123')).token);

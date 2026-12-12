@@ -23,7 +23,9 @@ r.post('/auth/login', async (req, res) => {
 r.get('/auth/options', (req, res) => {
   const lic = require('./licence');
   // licence: the licence owner can sign in with their Licentic account; firstRun: nobody has set up this connector yet
-  res.json({ emailReset: auth.emailReady(), licence: lic.configured(), firstRun: lic.configured() && !lic.owner() && auth.freshInstall(), portal: lic.portal() });
+  res.json({ emailReset: auth.emailReady(), licence: lic.configured(), firstRun: lic.configured() && !lic.owner() && auth.freshInstall(),
+    // the owner named for this connector (LICENCE_OWNER), masked, so the welcome card can say who signs in first
+    ownerHint: !lic.owner() && lic.envOwners().length ? lic.envOwners()[0].replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2') : '', portal: lic.portal() });
 });
 r.post('/auth/forgot', async (req, res) => {
   try {
