@@ -39,24 +39,26 @@ Team changes (members added, role changes, enabling or disabling) are now writte
 ## How seats are counted now
 
 ```
-users paid = WhatsApp numbers paid × LICENTIC_USERS_PER_NUMBER (default 1)
-           + extra users of the "dashboard-users" add-on (its limit − 1 included)
+users paid = 1 (the admin, included in the plan)
+           + users bought with the "dashboard-users" add-on (its limit − 1)
            (at least a total named on the licence: maxUsers / seats)
 ```
 
+Users don't depend on the WhatsApp numbers. `LICENTIC_USERS_PER_NUMBER=1` would also count one user per number (off by default).
+
 Examples:
-- Licence assigned with `user-limit` 5 → 5 numbers, **5 users**.
-- Checkout with 2 numbers and the *Users* add-on at 3 → 2 numbers, **2 + 2 = 4 users**.
-- 1 number, no add-on → 1 user.
+- 1 number, Users add-on at 4 → 1 number, **4 users** (admin + 3 bought).
+- 2 numbers, Users add-on at 3 → 2 numbers, **3 users**.
+- 5 numbers, no users bought → 5 numbers, **1 user** (the admin).
 
 Order of the paid places: the licence owner, then admins, then the oldest members. A member beyond the plan cannot sign in. An admin beyond the plan gets only Subscription, Team and Support, to sort it out.
 
 ## Selling a licence: the steps
 
-1. In Licentic, assign the licence to the customer's email: `user-limit` = number of WhatsApp numbers (each includes one user). Add the `dashboard-users` add-on for extra users.
+1. In Licentic, give the Standard licence type the add-on `dashboard-users` (Users, ₹500, 1 included) once. Then the customer buys the plan, or you assign it to their email (`user-limit` = number of WhatsApp numbers).
 2. The customer opens their connector and signs in with **that Licentic email and password**. They are the admin, the plan is active and the default admin is switched off.
-3. They add their team under **Team → Add member**, up to the users paid for.
-4. When they buy more users or numbers in the Licentic portal, **Subscription → Check again** picks them up (the automatic check runs every 6 hours).
+3. They buy as many users as they need inside the dashboard (**Team → Buy more users**: Licentic prices, Razorpay on the page), then add them under **Team → Add member**.
+4. New places appear by themselves within a minute of paying (or **Subscription → Check again**; the automatic check runs every 6 hours).
 
 ## Security notes
 

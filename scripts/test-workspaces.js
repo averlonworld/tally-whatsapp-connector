@@ -22,8 +22,8 @@ const check = (name, cond, detail) => { if (cond) { pass++; console.log(`PASS  $
 const end = new Date(Date.now() + 200 * 86400000).toISOString();
 const L = (key, limits) => ({ licenseKey: key, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status: 'active', endDate: end, maxLimits: limits });
 const LIC = {
-  'owner@acme.in': [L('LIC-ACME-0001-AAAA', { 'user-limit': 2, 'dashboard-users': 2 }), L('LIC-ACME-0002-BBBB', { 'user-limit': 1 })],
-  'team@acme.in': [L('LIC-ACME-0001-AAAA', { 'user-limit': 2, 'dashboard-users': 2 })],
+  'owner@acme.in': [L('LIC-ACME-0001-AAAA', { 'user-limit': 2, 'dashboard-users': 3 }), L('LIC-ACME-0002-BBBB', { 'user-limit': 1 })],
+  'team@acme.in': [L('LIC-ACME-0001-AAAA', { 'user-limit': 2, 'dashboard-users': 3 })],
   'other@foo.in': [L('LIC-FOO0-0003-CCCC', { 'user-limit': 1 })],
   'nolic@foo.in': [],
 };
@@ -114,7 +114,7 @@ async function main() {
     r = await owner.get('/gw/api/me');
     check('portal lists the buyer\'s 2 licences, no workspace yet', r.body.signedIn && r.body.licences.length === 2 && r.body.workspaces.length === 0, r.body);
     check('licence keys are masked', r.body.licences.every((l) => /^•+[A-Z]{4}$/.test(l.key)), r.body.licences);
-    check('users per licence: 2 numbers + 1 extra = 3', r.body.licences.find((l) => l.id === licId('LIC-ACME-0001-AAAA'))?.users === 3, r.body.licences);
+    check('users per licence: the admin + 2 bought = 3 (2 numbers add no users)', r.body.licences.find((l) => l.id === licId('LIC-ACME-0001-AAAA'))?.users === 3, r.body.licences);
     r = await owner.post('/gw/api/workspaces', { name: 'Admin', licence: licId('LIC-ACME-0001-AAAA') });
     check('reserved address refused', r.status === 400, r.body);
 

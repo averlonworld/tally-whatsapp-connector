@@ -51,7 +51,7 @@ async function load() {
 async function plansHtml() {
   if (!plans) { try { plans = await api('/plans'); } catch (e) { plans = { plans: [], error: e.message }; } }
   const list = plans.plans || [];
-  const head = `<div class="mut" style="font-size:13px;margin-bottom:10px">${money(plans.numberPrice || 2400)} + GST per WhatsApp number per year, one user included with each number. Each extra user ${money(plans.userPrice || 500)} + GST per year.</div>`;
+  const head = `<div class="mut" style="font-size:13px;margin-bottom:10px">${money(plans.numberPrice || 2400)} + GST per WhatsApp number per year, the admin included. Add as many users as you need, ${money(plans.userPrice || 500)} + GST each per year.</div>`;
   if (!list.length) return head + `<div>Plans could not be shown here${plans.error ? ` (${esc(plans.error)})` : ''}. <a href="${esc(me.portal)}" target="_blank" rel="noopener">Buy in the Licentic portal</a>.</div>`;
   return head + `<div class="pt-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">${list.map((p) => {
     const t = p.term; const y = p.cycles?.yearly; const price = p.fixedDays ? (t?.subtotal ?? p.price) : (y ? y.total : p.price);

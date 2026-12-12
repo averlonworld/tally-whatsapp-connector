@@ -12,11 +12,12 @@
  *  - The plan's quantity (Licentic maxLimits "user-limit", chosen at checkout; 1 when not set) is the number of WhatsApp
  *    numbers. The main number and the numbers added first use the paid places; numbers beyond them are paused.
  *    Licentic's renewal charges the plan price for that quantity, so numbers carry over and are billed every year.
- *  - Dashboard users (admin and team members who sign in): each paid WhatsApp number includes one user
- *    (LICENTIC_USERS_PER_NUMBER), and the plan add-on "dashboard-users" adds the extra users bought (its limit counts
- *    the one included user, so extra = limit - 1). A licence that names a total user count (maxUsers / seats) gets at
- *    least that many. Admins come first, then the oldest members; members beyond it cannot sign in, and no member can
- *    be added or re-enabled beyond it.
+ *  - Dashboard users (admin and team members who sign in): the plan includes the admin (1 user), whatever the number of
+ *    WhatsApp numbers. The admin buys more users on their own, as many as needed, with the plan add-on "dashboard-users"
+ *    (₹500 each per year; its limit counts the included user, so limit 4 = admin + 3). A licence that names a total user
+ *    count (maxUsers / seats) gets at least that many. LICENTIC_USERS_PER_NUMBER=1 also counts one user per number.
+ *    The licence owner, then admins, then the oldest members take the places; members beyond them cannot sign in, and
+ *    no member can be added or re-enabled beyond them.
  *  - More numbers or users are bought by the admin in the Licentic portal (Add more on the licence, paid online, priced
  *    for the days left): numbers raise "user-limit", users the plan add-on "dashboard-users". The next check picks it up.
  * Every company of that serial is covered.
@@ -214,7 +215,7 @@ function evaluate(s = load()) {
 const NOT_SET_UP = 'Subscriptions are not set up on this connector yet (LICENTIC_PRODUCT in the .env file). Contact your Tally WhatsApp Connector provider.';
 const fmt = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
 
-/** Users included with the paid WhatsApp numbers (one each) */
+/** Users included in the plan: the admin (or one per number with LICENTIC_USERS_PER_NUMBER=1) */
 const included = (s) => { const n = paidNumbers(s); return Number.isFinite(n) ? Math.max(INCLUDED_USERS, n * USERS_PER_NUMBER) : INCLUDED_USERS; };
 
 function status() {

@@ -16,7 +16,9 @@ const FREE_PLAN = (process.env.LICENTIC_FREE_PLAN || '').trim(); // empty = no f
 const INCLUDED_NUMBERS = 1; // the plan has at least one WhatsApp number
 const INCLUDED_USERS = 1; // dashboard logins included in the plan (the "dashboard-users" add-on counts this one)
 // dashboard logins included with each paid WhatsApp number ("₹2,400 per WhatsApp number per year, including one user")
-const USERS_PER_NUMBER = Math.max(0, Math.floor(Number(process.env.LICENTIC_USERS_PER_NUMBER ?? 1)));
+// users included with each paid WhatsApp number: 0 = none (the plan includes the admin; more users are bought on their own,
+// as many as needed, on any number of WhatsApp numbers). LICENTIC_USERS_PER_NUMBER=1 counts one user per number as well.
+const USERS_PER_NUMBER = Math.max(0, Math.floor(Number(process.env.LICENTIC_USERS_PER_NUMBER ?? 0)));
 // fields of a licence that name the total number of users directly (a licence assigned by hand may use them)
 const USER_TOTAL_FIELDS = ['maxUsers', 'max_users', 'userLimit', 'seats', 'maxSeats', 'totalUsers'];
 // Licentic licence states in which the plan works
@@ -114,12 +116,14 @@ function limitsOf(l) {
 const limitOf = (l, slugs) => { const m = limitsOf(l); return Math.max(0, ...slugs.map((k) => m[k] || 0)); };
 /** WhatsApp numbers a licence pays for: Licentic's user limit (the quantity chosen at checkout), or a numbers limit when higher; at least 1 */
 const numbersOf = (l) => Math.max(INCLUDED_NUMBERS, limitOf(l, NUMBER_SLUGS));
-/** Dashboard users a licence pays for: one per paid WhatsApp number, plus the extra users of the "dashboard-users"
- *  add-on (its limit includes the one included user); at least a total named on the licence (maxUsers / seats) */
+/** Dashboard users a licence pays for: the admin (1 included, whatever the WhatsApp numbers) plus the extra users bought
+ *  with the "dashboard-users" add-on (its limit counts the included user: limit 4 = admin + 3 extra); at least a total
+ *  named on the licence (maxUsers / seats) */
 function usersOf(l, numbers = numbersOf(l)) {
   const extra = Math.max(0, limitOf(l, USER_SLUGS) - INCLUDED_USERS);
   const total = Math.max(0, ...USER_TOTAL_FIELDS.map((k) => Math.floor(Number(l?.[k]) || 0)));
-  return Math.max(INCLUDED_USERS, numbers * USERS_PER_NUMBER + extra, total);
+  // the included user(s) (the admin; or one per number with LICENTIC_USERS_PER_NUMBER=1) plus every extra user bought
+  return Math.max(Math.max(INCLUDED_USERS, numbers * USERS_PER_NUMBER) + extra, total, INCLUDED_USERS);
 }
 /** Plans for the "Buy plan" screen (Licentic's public pricing feed, each with its checkout link) */
 async function plans() {

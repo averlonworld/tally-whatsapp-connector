@@ -4,7 +4,8 @@
  *   npm test
  *
  * Starts a fake Licentic on a free port, then the connector with demo Tally and a temporary data folder for each case,
- * and checks: the licence owner signs in with their Licentic account, users paid follow the licence (user-limit,
+ * and checks: the licence owner signs in with their Licentic account, users paid follow the licence (the admin plus the
+ * users bought with dashboard-users, whatever the WhatsApp numbers; user-limit = numbers,
  * dashboard-users add-on, list-shaped limits, capital-letter status), seats are enforced, admins cannot lock
  * themselves out, role changes apply at once, and an installed connector cannot be claimed by a stranger.
  */
@@ -94,8 +95,8 @@ async function main() {
   const licPort = lic.address().port;
   let dir;
   try {
-    console.log('\n# Licence assigned by hand in Licentic (user-limit 5), new connector');
-    dir = await startConnector(licPort, { limits: { 'user-limit': 5 }, assigned: true });
+    console.log('\n# Licence assigned by hand in Licentic (1 number, Users 5 = admin + 4 bought), new connector');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 1, 'dashboard-users': 5 }, assigned: true });
     check('first run offered', (await api('GET', '/auth/options')).firstRun === true);
     check('account without a plan cannot claim', /no active plan/.test((await login('nolic@foo.in', 'Secret123')).error));
     let r = await login('owner@acme.in', 'nope');
@@ -104,7 +105,7 @@ async function main() {
     check('licence owner signs in as admin with the Licentic account', r.user?.role === 'admin' && r.mustChange === false, r);
     const T = r.token;
     let st = await api('GET', '/license', null, T);
-    check('plan active, 5 users and 5 numbers paid', st.active && st.users === 5 && st.numbers === 5, st);
+    check('plan active: 1 WhatsApp number, 5 users (admin + 4 bought)', st.active && st.users === 5 && st.numbers === 1, st);
     check('default admin switched off', (await login('admin@local', 'admin123')).status === 401);
     r = await login('other@foo.in', 'Secret123');
     check('another licensed account cannot take over, and is told why', !r.token && /another company/.test(r.error || ''), r);
@@ -153,7 +154,7 @@ async function main() {
     console.log('\n# Bought at checkout: 2 numbers + Users add-on 3 (1 included + 2 extra)');
     dir = await startConnector(licPort, { limits: { 'user-limit': 2, 'dashboard-users': 3 }, usersAddOn: true });
     st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
-    check('2 numbers, 4 users (2 included + 2 extra)', st.numbers === 2 && st.users === 4, st);
+    check('2 numbers, 3 users (admin + 2 bought; numbers add no users)', st.numbers === 2 && st.users === 3, st);
     {
       // buying 2 more users inside the dashboard (Licentic Add more + Razorpay), no seller involved
       const OT = (await login('owner@acme.in', 'Secret123')).token;
@@ -165,14 +166,20 @@ async function main() {
       const v = await api('POST', '/license/extras/verify', { razorpay_order_id: 'order_TEST000001', razorpay_payment_id: 'pay_TEST000001', razorpay_signature: 'sigTEST000001' }, OT);
       check('the payment is confirmed', v.ok === true, v);
       st = await api('POST', '/license/check', null, OT);
-      check('the new users count at once: 2 + 4 extra = 6', st.users === 6, st);
+      check('the 2 bought users count at once: 3 + 2 = 5', st.users === 5, st);
     }
     await stopConnector(dir);
 
     console.log('\n# Limits as a list, status in capitals');
-    dir = await startConnector(licPort, { limits: [{ slug: 'user-limit', value: 3 }], status: 'ACTIVE' });
+    dir = await startConnector(licPort, { limits: [{ slug: 'user-limit', value: 1 }, { slug: 'dashboard-users', value: 3 }], status: 'ACTIVE' });
     st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
     check('active, 3 users', st.active && st.users === 3, st);
+    await stopConnector(dir);
+
+    console.log('\n# Many WhatsApp numbers, no users bought: just the admin');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 5 } });
+    st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
+    check('5 numbers, 1 user (numbers add no users)', st.numbers === 5 && st.users === 1, st);
     await stopConnector(dir);
 
     console.log('\n# Installed connector (admin chose a password), plan for 1 user');
@@ -200,7 +207,7 @@ async function main() {
     await stopConnector(dir);
 
     console.log('\n# Seller sets LICENCE_OWNER for an installed connector');
-    dir = await startConnector(licPort, { limits: { 'user-limit': 3 } }, { LICENCE_OWNER: 'owner@acme.in' });
+    dir = await startConnector(licPort, { limits: { 'user-limit': 1, 'dashboard-users': 3 } }, { LICENCE_OWNER: 'owner@acme.in' });
     await api('POST', '/auth/change-password', { current: 'admin123', password: 'Better1234' }, (await login('admin@local', 'admin123')).token);
     r = await login('owner@acme.in', 'Secret123');
     check('the owner named by the seller signs in as admin at once', r.user?.role === 'admin', r);

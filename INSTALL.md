@@ -79,7 +79,7 @@ Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it rep
 Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`) in the env file the container uses (the `.env` next to `docker-compose.yaml`, or the file named by `ENV_FILE`), then `docker compose up -d --build`. Check: `/healthz` answers with `"gateway":true`, and the log shows `Tally WhatsApp Connector (workspaces)`. The address then opens the **portal**:
 
 - **Buyer or admin:** signs in with their Licentic account (email, password, and code if Licentic asks for one). The portal lists their licences of this product. **Create a workspace** (company name, licence) makes the company's own connector and opens its dashboard, signed in as admin. No account has to be made by hand.
-- **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, one user included; extra users ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.
+- **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, the admin included; as many extra users as needed at ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.
 - **Team member:** enters the company's workspace name, or opens `https://tallywhatsapp.averlonworld.org/w/<name>/`, and signs in with the email and password their admin gave them in Team.
 - **Someone assigned the licence in Licentic** (same licence key) can open that workspace from the portal and comes in as a team member, within the paid users.
 
@@ -101,8 +101,8 @@ Each client (each company that buys a licence) gets **its own connector**: its o
 
 | Who | Pays | Where it comes from |
 |---|---|---|
-| The buyer (admin) | ₹2,400 + GST per WhatsApp number per year, **one user included** per number | Licentic licence, limit `user-limit` = number of WhatsApp numbers |
-| Each extra user | ₹500 + GST per user per year | Licentic plan add-on `dashboard-users` (its limit counts the included user: 1 included + N extra) |
+| The buyer (admin) | ₹2,400 + GST per WhatsApp number per year; **the admin's login is included** | Licentic licence, limit `user-limit` = number of WhatsApp numbers |
+| Each extra user | ₹500 + GST per user per year, as many as needed, on any number of WhatsApp numbers | Licentic plan add-on `dashboard-users` (its limit counts the admin: limit 4 = admin + 3 bought) |
 
 1. The customer buys in Licentic (or you assign the licence to their email).
 2. You run **one command** on the server (below). It gives them `https://<client>.tallywhatsapp.averlonworld.org`.
@@ -132,7 +132,7 @@ In the repository folder on the server:
 
    `-p twc-<client>` gives the client its own data volume (`twc-<client>_tally_whatsapp_data`). The first client can simply use the existing `tally-whatsapp-connector` container.
 3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
-4. Assign the client's licence in Licentic to the client's email (`user-limit` = number of WhatsApp numbers; each number includes one user, the *Users* add-on `dashboard-users` adds more). Put the same email in the client's env file as `LICENCE_OWNER=<email>` (needed when the connector was already set up before; harmless otherwise). Then the client opens `https://<client>.tallywhatsapp.averlonworld.org` and **signs in with that Licentic email and password**: they become the admin, the plan is linked and the default admin is switched off. No account has to be made for them. (Without a licence: sign in with `admin@local` / `admin123`, or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file, and choose a new password at once. Until that is done the server answers nothing else for that sign-in.)
+4. Assign the client's licence in Licentic to the client's email (`user-limit` = number of WhatsApp numbers; the admin is included, and users are bought with the *Users* add-on `dashboard-users`). Put the same email in the client's env file as `LICENCE_OWNER=<email>` (needed when the connector was already set up before; harmless otherwise). Then the client opens `https://<client>.tallywhatsapp.averlonworld.org` and **signs in with that Licentic email and password**: they become the admin, the plan is linked and the default admin is switched off. No account has to be made for them. (Without a licence: sign in with `admin@local` / `admin123`, or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file, and choose a new password at once. Until that is done the server answers nothing else for that sign-in.)
 
 ### Reaching Licentic from the container
 
