@@ -116,6 +116,20 @@ async function main() {
     for (let i = 0; i < 5; i++) await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'wrong' }, null, cf('49.36.1.2'));
     check('visitor locked out after 5 wrong passwords', (await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'wrong' }, null, cf('49.36.1.2'))).status === 429);
     check('another visitor through the same Cloudflare server is not', (await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'Member123' }, null, cf('49.36.1.3'))).token !== undefined);
+    // access to WhatsApp numbers: a member cannot send from the owner's own number
+    const own = await api('POST', '/wa/accounts', { name: 'Owner personal', kind: 'personal', ownerId: me.id }, T);
+    check('admin adds a personal number', !!own.id, own);
+    const TM = (await login('team@acme.in', 'Secret123')).token; // an active member
+    const shareAs = await api('POST', '/share', { docType: 'voucher', number: '1', accountId: own.id }, TM);
+    check("a member cannot send from someone's own number", /do not have access/.test(shareAs.error || ''), shareAs);
+    check('a chat cannot be assigned to a user who does not exist', (await api('POST', '/conversations/1/assign', { userId: 9999 }, T)).status >= 400);
+    check('health check answers', (await fetch(base.replace('/api', '/healthz')).then((x) => x.json())).ok === true);
+    check('unknown API address: JSON 404', (await api('GET', '/does-not-exist', null, T)).status === 404);
+    // stopping cleanly (docker stop sends SIGTERM)
+    const exited = new Promise((res) => child.once('exit', (code) => res(code)));
+    child.kill('SIGTERM');
+    check('stops cleanly on SIGTERM', (await Promise.race([exited, new Promise((res) => setTimeout(() => res('timeout'), 12000))])) === 0);
+    child = null;
     await stopConnector(dir);
 
     console.log('\n# Bought at checkout: 2 numbers + Users add-on 3 (1 included + 2 extra)');

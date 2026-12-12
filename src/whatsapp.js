@@ -443,8 +443,17 @@ function states(user) {
   return vis.map((v) => publicState(session(v.id), v.manage));
 }
 
+/** Shutting down: close every socket without logging out (the numbers stay linked for the next start) */
+function stopAll() {
+  for (const s of sessions.values()) {
+    s.gen++; // events of the old sockets are ignored from now on
+    const sock = s.sock; s.sock = null;
+    try { sock?.ev?.removeAllListeners?.(); sock?.end?.(undefined); } catch { /* already closed */ }
+  }
+}
+
 module.exports = {
-  start, startAccount, suspend, resume, syncSeats, isSuspended: (id) => session(id).suspended, logout, removeAccount, pair, link, send, realOnly,
+  start, startAccount, stopAll, suspend, resume, syncSeats, isSuspended: (id) => session(id).suspended, logout, removeAccount, pair, link, send, realOnly,
   checkLimit, limitStatus, demoIncoming, states, pausedReason,
   getState: (id) => publicState(session(id), true), isConnected: (id) => session(id).state.status === 'connected',
 };

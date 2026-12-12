@@ -83,7 +83,8 @@ function confirmBox(title, text, okLabel = 'Confirm', danger = false) {
 }
 function promptBox(title, label, value = '', placeholder = '') {
   return new Promise((resolve) => {
-    const m = modal({ title, body: `<label class="f">${label}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
+    // title and label are plain text (they can hold a Tally ledger name): escaped
+    const m = modal({ title: esc(title), body: `<label class="f">${esc(label)}</label><input id="pb" value="${esc(value)}" placeholder="${esc(placeholder)}">`, foot: `<button class="sec" data-n>Cancel</button><button data-y>Save</button>`, onClose: () => resolve(null) });
     const inp = $('#pb', m.el); inp.focus(); inp.select();
     const ok = () => { resolve(inp.value.trim()); m.el.remove(); };
     $('[data-n]', m.el).onclick = () => m.close(); $('[data-y]', m.el).onclick = ok; inp.onkeydown = (e) => { if (e.key === 'Enter') ok(); };

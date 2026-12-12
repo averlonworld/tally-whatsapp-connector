@@ -165,11 +165,17 @@ r.get('/documents/draft', wrap(async (req, res) => {
   const doc = await share.build({ ...req.query, includePayment: req.query.includePayment !== 'false' });
   res.json({ fileName: doc.fileName, text: doc.text, phone: doc.party?.phone || '', party: doc.partyName || '', extraPhones: share.savedExtra(doc.partyName) });
 }));
-r.post('/share', wrap(async (req, res) => res.json(await share.share(req.body, req.user.id))));
+/** A WhatsApp number named in a request must be one this user may use (else someone's own number could be used) */
+function assertNumber(user, accountId) {
+  if (!accountId) return; // none: the company's number, as from Tally
+  if (!accounts.exists(accountId)) throw new Error('That WhatsApp number does not exist any more.');
+  if (user.role !== 'admin' && !accounts.levelFor(user, Number(accountId))) throw new Error('You do not have access to this WhatsApp number');
+}
+r.post('/share', wrap(async (req, res) => { assertNumber(req.user, req.body.accountId); res.json(await share.share(req.body, req.user.id)); }));
 r.post('/share/bulk', wrap(async (req, res) => {
   const results = [];
-  for (const item of req.body.items || []) {
-    try { results.push({ ok: true, item, msg: await share.share(item, req.user.id) }); }
+  for (const item of (Array.isArray(req.body.items) ? req.body.items : []).slice(0, 500)) {
+    try { assertNumber(req.user, item?.accountId); results.push({ ok: true, item, msg: await share.share(item, req.user.id) }); }
     catch (e) { results.push({ ok: false, item, error: e.message }); }
   }
   res.json(results);
@@ -224,7 +230,8 @@ r.get('/conversations/:id/messages', (req, res) => {
     WHERE m.conversation_id=? AND ${mv.sql} ORDER BY m.created_at DESC, m.id DESC LIMIT ?) ORDER BY created_at, id`).all(req.params.id, ...mv.args, limit));
 });
 r.post('/conversations/:id/assign', (req, res) => {
-  const uid = req.body.userId || null;
+  const uid = req.body.userId ? Number(req.body.userId) : null;
+  if (uid && !db.prepare('SELECT 1 FROM users WHERE id=? AND active=1').get(uid)) return res.status(400).json({ error: 'That team member does not exist or is disabled.' });
   db.prepare('UPDATE conversations SET assigned_to=? WHERE id=?').run(uid, req.params.id);
   if (uid) inbox.notify(uid, 'Chat assigned to you', `${req.user.name} assigned you a conversation`);
   inbox.emitTo(['admins', ...accountRooms(req.params.id), ...(uid ? [`user:${uid}`] : [])], 'conversation', { id: Number(req.params.id) });
@@ -286,6 +293,8 @@ r.post('/messages/send', wrap(async (req, res) => {
     const cv = db.prepare('SELECT c.jid, cv.account_id FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.body.conversationId);
     jid = cv?.jid; accountId = cv?.account_id || accountId;
   } else if (!accounts.levelFor(req.user, accountId)) throw new Error('You do not have access to this WhatsApp number');
+  if (!String(req.body.text || '').trim()) throw new Error('Write a message first');
+  if (String(req.body.text).length > 20000) throw new Error('The message is too long (at most 20,000 characters).');
   res.json(await wa.send({ accountId, jid, phone: req.body.phone, text: req.body.text, userId: req.user.id, contactName: req.body.name }));
 }));
 // ---- History (everything sent) ----
@@ -302,13 +311,15 @@ r.get('/history', (req, res) => {
   res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_vtype, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
     m.conversation_id, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
-    WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Number(limit)));
+    WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Math.min(Math.max(Number(limit) || 200, 1), 5000)));
 });
 r.post('/history/:id/resend', wrap(async (req, res) => {
   const m = db.prepare('SELECT m.meta, c.phone, cv.id conv FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id WHERE m.id=?').get(req.params.id);
   if (m && !accounts.canConv(req.user, m.conv)) throw new Error('You do not have access to this chat');
   if (!m?.meta || JSON.parse(m.meta).source === 'phone') throw new Error('This message cannot be resent');
-  res.json(await share.share({ ...JSON.parse(m.meta), phone: m.phone }, req.user.id));
+  const meta = JSON.parse(m.meta);
+  assertNumber(req.user, meta.accountId);
+  res.json(await share.share({ ...meta, phone: m.phone }, req.user.id));
 }));
 
 // ---- Contact profile (Tally info beside the chat) ----
@@ -485,7 +496,7 @@ r.get('/automation/summary-preview', wrap(async (req, res) => res.json({ text: a
 r.post('/automation/owner-summary', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runOwnerSummary({ force: true }))));
 r.post('/automation/monthly', auth.requireAdmin, wrap(async (req, res) => res.json(await automation.runMonthlyStatements({ force: true }))));
 // send all of a day's vouchers (not sent yet) now; body: { date?, types? }
-r.post('/automation/send-day', wrap(async (req, res) => {
+r.post('/automation/send-day', auth.requireAdmin, wrap(async (req, res) => {
   const bulk = require('./bulk');
   const out = await bulk.queueDay({ date: req.body.date || undefined, types: req.body.types || settings.get('automation').dailySendTypes, pay: settings.get('automation').includePayment });
   res.json({ ...out, message: bulk.summary(out) });
@@ -552,8 +563,9 @@ r.get('/stats', (req, res) => {
   const v = (sql) => db.prepare(sql.replace('$VIS', vis.sql)).get(...vis.args).n;
   const mv = accounts.msgWhere(req.user); const tIds = accounts.tallyOnly(req.user);
   res.json({
-    sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND date(created_at)=date('now')"),
-    docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND date(created_at)=date('now')"),
+    // times are stored in UTC: "today" is the local day (TZ), not the UTC day
+    sentToday: s("SELECT COUNT(*) n FROM messages WHERE direction='out' AND created_at >= datetime('now','localtime','start of day','utc')"),
+    docsToday: s("SELECT COUNT(*) n FROM messages WHERE kind='document' AND direction='out' AND created_at >= datetime('now','localtime','start of day','utc')"),
     openChats: v("SELECT COUNT(*) n FROM conversations cv WHERE cv.status='open' AND $VIS"),
     unread: v(`SELECT COALESCE(SUM(${tIds.length ? `CASE WHEN cv.account_id IN (${tIds.join(',')}) AND NOT ${accounts.HAS_TALLY('cv')} THEN 0 ELSE cv.unread END` : 'cv.unread'}),0) n FROM conversations cv WHERE $VIS`),
     delivery: db.prepare("SELECT status, COUNT(*) n FROM messages WHERE direction='out' GROUP BY status").all(),

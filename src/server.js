@@ -23,7 +23,17 @@ app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'SAMEORIGIN'); // no other website can show the dashboard inside its own page
   res.setHeader('Referrer-Policy', 'same-origin');
+  // pages load scripts, styles and data only from this server (PDF previews are blob: frames, QR codes data: images),
+  // so injected markup cannot load code from or send data to another site
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+    + "media-src 'self' data: blob:; font-src 'self' data:; frame-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'");
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
   next();
+});
+// for load balancers and monitoring: the process answers and the database works (no sign-in, no details)
+app.get('/healthz', (req, res) => {
+  try { require('./db').prepare('SELECT 1').get(); res.json({ ok: true, version: require('../package.json').version, uptime: Math.round(process.uptime()) }); }
+  catch (e) { res.status(503).json({ ok: false }); }
 });
 const pub = path.join(__dirname, '..', 'public');
 /* Pages name their script and styles with a version stamp (/app.js?v=...), so after an update browsers load the
@@ -80,6 +90,14 @@ app.get('/send.html', page('send.html'));
 // versioned files can be kept for a year; anything else is checked again on each load
 app.use(express.static(pub, { index: false, setHeaders: (res, file, stat) => res.setHeader('Cache-Control', /\.(js|css)$/.test(file) && res.req.query.v ? 'public, max-age=31536000, immutable' : 'no-cache') }));
 
+// unknown API addresses and errors (e.g. a malformed JSON body) answer in JSON, never with a stack trace
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+app.use((err, req, res, next) => { // eslint-disable-line no-unused-vars
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.error(`[http] ${req.method} ${req.path}:`, err.message);
+  res.status(status).json({ error: status === 413 ? 'The upload is too large.' : status < 500 ? (err.expose ? err.message : 'Bad request') : 'Something went wrong on the server.' });
+});
+
 const server = http.createServer(app);
 // destroyUpgrade off: /bridge/ws upgrades are handled by bridge.attach, not socket.io
 const io = new Server(server, { destroyUpgrade: false });
@@ -105,6 +123,21 @@ const NL = String.fromCharCode(10);
 const where = (e) => (e?.stack ? NL + '  ' + String(e.stack).split(NL).slice(1, 4).map((l) => l.trim()).join(NL + '  ') : '') + (e?.data?.attrs ? NL + '  ' + JSON.stringify(e.data.attrs) : '');
 process.on('unhandledRejection', (e) => console.error('Background error (connector keeps running):', (e?.message || e) + where(e)));
 process.on('uncaughtException', (e) => console.error('Unexpected error (connector keeps running):', (e?.message || e) + where(e)));
+
+/* Stopping (docker stop, Ctrl+C, Windows service): stop taking requests, close WhatsApp sockets and the database
+   cleanly so nothing half-written is left; forced after 10 s */
+let stopping = false;
+function shutdown(sig) {
+  if (stopping) return; stopping = true;
+  console.log(`\n  ${sig}: stopping the connector…`);
+  setTimeout(() => process.exit(0), 10000).unref();
+  server.close();
+  io.close();
+  try { wa.stopAll?.(); } catch (e) { console.error('[shutdown] WhatsApp:', e.message); }
+  setTimeout(() => { try { require('./db').close(); } catch { /* */ } process.exit(0); }, 1500).unref();
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 server.listen(config.port, () => {
   console.log(`\n  Tally WhatsApp Connector is running → http://localhost:${config.port}\n`);

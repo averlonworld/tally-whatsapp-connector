@@ -16,7 +16,7 @@ const box = document.getElementById('box');
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const waFmt = (s) => esc(s).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/_([^_\n]+)_/g, '<i>$1</i>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank">$1</a>');
+const waFmt = (s) => esc(s).replace(/\*([^*\n]+)\*/g, '<b>$1</b>').replace(/_([^_\n]+)_/g, '<i>$1</i>').replace(/(https?:\/\/[^\s<]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
 const api = async (p, o = {}) => { const r = await fetch('/api' + p, { ...o, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: o.body ? JSON.stringify(o.body) : undefined });
   const d = (r.headers.get('content-type') || '').includes('json') ? await r.json() : await r.blob(); if (r.status === 401) { token = null; login(); throw new Error('Please sign in'); } if (!r.ok) throw new Error(d.error || r.status); return d; };
 const toast = (m, t = '') => { const e = document.createElement('div'); e.className = 'toast ' + t; e.textContent = m; document.getElementById('toasts').appendChild(e); setTimeout(() => e.remove(), 5000); };
@@ -25,9 +25,11 @@ const titles = { voucher: 'Send voucher', ledger: 'Send ledger statement', remin
 function login() {
   box.style.maxWidth = '400px'; box.style.margin = '0 auto';
   box.innerHTML = `<h2>Sign in to send</h2><p class="mut" style="margin-top:0">You only need to do this once on this computer.</p>
-    <label class="f">Email</label><input id="le" value="admin@local"><label class="f">Password</label><input id="lp" type="password">
+    <label class="f">Email</label><input id="le" type="email" autocomplete="username" value="${esc((() => { try { return localStorage.getItem('lastEmail') || ''; } catch (e) { return ''; } })())}"><label class="f">Password</label><input id="lp" type="password">
     <button id="lb" style="width:100%;margin-top:16px">Sign in</button><p id="lerr" style="color:var(--red)"></p>`;
   const go = async () => { try { const d = await api('/auth/login', { method: 'POST', body: { email: $('#le').value, password: $('#lp').value } });
+    // a password still to be chosen, or a Licentic code: done once in the dashboard
+    if (d.mfaRequired || d.mustChange) { $('#lerr').innerHTML = `${d.mustChange ? 'Choose your own password first' : 'Your account needs a code from your authenticator app'}: <a href="/" target="_blank" rel="noopener">sign in to the dashboard</a>, then try again here.`; return; }
     token = d.token; try { localStorage.setItem('token', d.token); localStorage.setItem('me', JSON.stringify(d.user)); } catch (e) {} box.style.maxWidth = ''; main(); } catch (e) { $('#lerr').textContent = e.message; } };
   $('#lb').onclick = go; $('#lp').onkeydown = (e) => e.key === 'Enter' && go(); $('#lp').focus();
 }

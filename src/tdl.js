@@ -81,7 +81,9 @@ r.use((req, res, next) => {
     // files from a bridge are uploaded first (/upload) and named without a folder: never a path on this server
     if (/[\\/]/.test(String(req.query.file || ''))) delete req.query.file;
   }
-  if (local || (key && req.query.key === key) || dev) {
+  const keyOk = key && typeof req.query.key === 'string' && req.query.key.length === key.length
+    && require('crypto').timingSafeEqual(Buffer.from(req.query.key), Buffer.from(key));
+  if (local || keyOk || dev) {
     // Tally is calling us, so the add-on is installed: tick "Install the Tally add-on" on the dashboard
     if (settings.raw('tdlDownloaded') !== 'true') settings.setRaw('tdlDownloaded', 'true');
     // the company the user is working in (sent by the add-on): every Tally request of this call goes to it
@@ -432,7 +434,7 @@ r.get('/status', (req, res) => {
     WHATSAPP: s.status === 'expired' ? 'PAUSED - no active subscription (Alt+D > Subscription)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
     NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', PLAN: planText(),
     TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
-    SENTTODAY: n(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.direction='out' AND date(m.created_at)=date('now') AND ${COMPANY_ONLY}`),
+    SENTTODAY: n(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.direction='out' AND m.created_at >= datetime('now','localtime','start of day','utc') AND ${COMPANY_ONLY}`),
     UNREAD: n(`SELECT COALESCE(SUM(cv.unread),0) n FROM conversations cv WHERE ${COMPANY_ONLY}`),
     QUEUE: n("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')"),
     FAILED: n("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND created_at >= datetime('now','-1 day')"),

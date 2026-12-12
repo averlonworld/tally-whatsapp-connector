@@ -60,12 +60,36 @@ Order of the paid places: the licence owner, then admins, then the oldest member
 
 ## Security notes
 
-- Licentic is asked to check a password only for the licence owner's email, or on a brand-new connector (no admin has chosen their own password and no owner is recorded). An installed connector cannot be claimed by another Licentic customer, even one with a valid licence.
+- Licentic is asked to check a password for the licence owner's email (or `LICENCE_OWNER`), on a brand-new connector (no admin has chosen their own password and no owner is recorded), or, once a plan is linked, to see whether the account holds this connector's licence key. An installed connector cannot be claimed by another Licentic customer, even one with a valid licence of their own.
 - Signing out of Licentic on the Subscription page keeps the recorded owner. An admin changes the owner by signing in to another Licentic account there.
 - The wrong-password limits (5 per email per address, 30 per address, in 15 minutes) also apply to Licentic sign-ins.
 
+## Whole-codebase review (security, reliability, operations)
+
+Every server module, the dashboard and the Tally pop-up were reviewed. Each fix below is covered by `npm test` or was checked in a browser.
+
+| # | Area | Problem | Effect | Fix |
+|---|---|---|---|---|
+| 16 | **Security (XSS)** | The ledger name from a link (`/tally/chat?ledger=…`) was put into a dialog title unescaped. A Tally ledger name reached another dialog the same way. | A crafted link sent to a signed-in user ran the attacker's script in their dashboard session (confirmed in a browser with the old code). | Dialog titles and labels are escaped. |
+| 17 | Security | Pages had no Content-Security-Policy. | Injected markup could load scripts from, or send data to, other sites. | CSP (scripts, styles, data only from this server; PDF previews as `blob:`), Permissions-Policy. Every page was checked in a browser with no CSP errors. |
+| 18 | Access | `/share`, `/share/bulk` and *Resend* accepted any WhatsApp number id. | An agent could send from a colleague's personal number or a number they were not given. | The number must be one the user may use (admins: any). |
+| 19 | Access | A chat could be assigned to any user id, even one that did not exist or was disabled. | Chats assigned to nobody visible. | Only active users. |
+| 20 | Access | *Send the day's vouchers now* was open to agents, unlike the other *run now* buttons. | Any agent could send every voucher of the day to every party. | Admins only. |
+| 21 | Security | The TDL key was compared with `===`. | Timing side channel (theoretical). | Constant-time comparison. |
+| 22 | Scheduling | The Docker image ran on UTC. | *Reminders at 10:00* went out at 15:30 India time; daily send, owner summary and monthly statements were shifted the same way. *Sent today* reset at 05:30. | `TZ=Asia/Kolkata` in the image and compose file (`TZ` overrides it); *today* counts use the local day. |
+| 23 | Operations | No clean stop: `docker stop` killed the process. | WhatsApp sockets and the database were cut mid-write. | SIGTERM/SIGINT stop new requests, close WhatsApp sockets (numbers stay linked) and the database; forced after 10 s. |
+| 24 | Operations | Folders and tables that only grow: Tally PDF copies, finished send jobs, read notifications, used reset links. | The disk fills over months. | Daily tidy-up: Tally PDFs older than 30 days, finished jobs and read notifications older than 90 days, used or expired reset links. Chats and messages are never removed. |
+| 25 | Operations | No health endpoint. | Monitoring had to load the whole dashboard. | `GET /healthz` checks the database and answers `{ ok, version, uptime }` without sign-in. |
+| 26 | Robustness | Malformed JSON and unknown `/api` addresses got Express's HTML error page (with a stack trace outside production). | Leaked internals; the dashboard showed "Request failed". | JSON errors without stack traces; JSON 404 for unknown API addresses. |
+| 27 | Robustness | Inbox messages had no length check; the *Sent History* limit was not bounded. | Huge or empty messages; very slow queries. | Messages must have text and are at most 20,000 characters; history returns at most 5,000 rows. |
+| 28 | Tally pop-up | The pop-up's sign-in box was pre-filled with `admin@local`, and an account still to choose a password, or needing a code, got a session that could not send. | Confusing sign-in from Tally. | It is pre-filled with the last email used, and points to the dashboard for those two cases. |
+
+Checked and found sound: Bridge pairing (random 8-character codes, one use, 30 minutes, 20 tries per visitor per 10 minutes; device tokens stored only as SHA-256), the job queue (jobs still *sending* after a crash go back to the queue), campaign recovery after a restart, SQL (parameters everywhere; the few built-in fragments use only ids from the database), password storage (bcrypt), reset links (SHA-256 of a 32-byte token, 30 minutes, one use), the add-on's file handling (only PDFs Tally wrote in the last 5 minutes, copied into the connector's own folder).
+
 ## Left as they are (worth a later look)
 
-- `PATCH /users/:id` lets users change their own password without the current one. This is kept, because licence owners who sign in with Licentic have no local password to type.
-- The TDL key (`TDL_KEY`) is compared with a plain string comparison.
+- **`fast-xml-parser` 4.x** (reads Tally's XML) has two moderate slow-down advisories (GHSA-474x-hrwr-fgx4, GHSA-7cfw-w2rf-f3jc), fixed only in 5.x. The XML comes only from the customer's own Tally (directly or through their Bridge), so the risk is low. 5.x was tried against `scripts/test-data`: it decodes Tally's `&#4;` markers (`&#4; Applicable`, `&#4; Any`) differently, so it should be tested against a real TallyPrime before upgrading.
+- The dashboard keeps its session in the browser's `localStorage` and accepts `?token=` for file links. A Content-Security-Policy now limits what injected script could do; moving to an HttpOnly cookie would also need CSRF protection.
+- `script-src` still allows inline scripts (the theme snippet in the pages and the Tally pop-up). Moving them into files would allow a strict CSP.
+- `PATCH /users/:id` lets users change their own password without the current one. This is kept, because people who sign in with Licentic have no local password to type.
 - No user can be deleted, only disabled, because messages keep a link to who sent them. Disabled users do not use a paid place.
