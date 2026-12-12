@@ -72,7 +72,8 @@ const fail = (res, e) => send(res, { STATUS: 'ERROR', MESSAGE: e.message || Stri
 // Allow only this computer, or a caller with the shared key (when Tally runs on another PC)
 r.use((req, res, next) => {
   const ip = req.socket.remoteAddress || '';
-  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
+  // a workspace behind the gateway (gateway.js) gets every request from 127.0.0.1: there "this computer" proves nothing
+  const local = !process.env.WORKSPACE && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
   const key = process.env.TDL_KEY || '';
   // the Tally Bridge app on the client's PC forwards the add-on's calls with its device token (see bridge.js)
   const dev = bridge.deviceByToken(req.get('x-bridge-token'));

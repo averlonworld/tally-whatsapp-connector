@@ -127,6 +127,12 @@ async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false, why =
     throw err(`Could not check your Licentic account: ${e.message}`, 503);
   }
   if (sess.mfaRequired) return { mfaRequired: true, mfaToken: sess.mfaToken };
+  return admit(sess, ip, { quiet, why, key });
+}
+
+/** A verified Licentic session (password checked here, or by the portal): let it in as owner, claimer or member, or refuse */
+async function admit(sess, ip, { quiet = false, why = {}, key = '' } = {}) {
+  const lic = require('./licence');
   const route = licenceRoute(sess.email);
   const refuse = (reason, msg) => { console.warn(`[auth] Licentic account "${sess.email}" not let in from ${ip || '?'}: ${reason}`); why.refused = msg; why.refusedWhy = reason; if (quiet) return null; throw err(msg, 403); };
   if (!route) {
@@ -156,6 +162,19 @@ async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false, why =
   console.log(`[auth] licence owner "${sess.email}" signed in with their Licentic account from ${ip || '?'}`);
   return finish(u, { viaLicence: true });
 }
+/** Sign-in handed over by the workspace portal (gateway.js): the portal checked the Licentic password */
+async function handoff(token, ip) {
+  if (!process.env.WORKSPACE || !process.env.GATEWAY_SECRET) throw err('Not available on this connector.', 404);
+  const d = require('./handoff').open(process.env.GATEWAY_SECRET, token);
+  if (d.ws !== process.env.WORKSPACE) throw err('This sign-in link is for another workspace. Open the portal again.', 401);
+  const api = require('./licentic-api');
+  const sess = { email: api.lower(d.email), name: d.name || '', token: d.lt, refreshToken: d.lr || '', licences: [] };
+  try { sess.licences = (await api.fetchLicences(d.lt)).all; } catch (e) { sess.licenceError = e.message; }
+  sess.usable = sess.licences.some(api.usable);
+  console.log(`[auth] "${sess.email}" came in from the portal (${ip || '?'})`);
+  return admit(sess, ip, {});
+}
+
 /** A team member who holds this connector's licence in Licentic: made (agent) or re-enabled, within the paid users */
 function memberUser(email, name) {
   const lic = require('./licence');
@@ -316,4 +335,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { login, licenceSignInAllowed, licenceRoute, freshInstall, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };
+module.exports = { login, handoff, licenceSignInAllowed, licenceRoute, freshInstall, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };

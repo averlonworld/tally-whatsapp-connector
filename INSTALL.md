@@ -74,6 +74,25 @@ Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it rep
 
 ---
 
+## Workspaces: one address for every customer (recommended for selling)
+
+Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`) in the `.env` next to `docker-compose.yaml`, then `docker compose up -d --build`. The address then opens the **portal**:
+
+- **Buyer or admin:** signs in with their Licentic account (email, password, and code if Licentic asks for one). The portal lists their licences of this product. **Create a workspace** (company name, licence) makes the company's own connector and opens its dashboard, signed in as admin. No account has to be made by hand.
+- **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, one user included; extra users ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.
+- **Team member:** enters the company's workspace name, or opens `https://tallywhatsapp.averlonworld.org/w/<name>/`, and signs in with the email and password their admin gave them in Team.
+- **Someone assigned the licence in Licentic** (same licence key) can open that workspace from the portal and comes in as a team member, within the paid users.
+
+Each workspace is a complete connector of its own: its own process, database, WhatsApp numbers, Tally Bridges, backups and licence (`data/workspaces/<name>`). No company can see another's data, and one licence makes one workspace. The connector that ran here before becomes the **main** workspace, unchanged: its users sign in as before at `/w/main/` (or at `/` while it is the only workspace), and its paired Bridges keep working.
+
+- **Tally Bridge:** the connection code in a workspace (Settings > Tally connection) is `tallywhatsapp.averlonworld.org/w/<name>/CODE`. Bridge 1.3 keeps that address for every call. Bridges paired before workspaces (no `/w/…`) belong to the main workspace.
+- **Sub-domains (optional):** with a wildcard DNS record and certificate for `*.tallywhatsapp.averlonworld.org`, set `WORKSPACE_DOMAIN=tallywhatsapp.averlonworld.org`. Workspaces then also open at `<name>.tallywhatsapp.averlonworld.org`, each at its own browser address (the strongest separation between companies in one browser). Point the wildcard to the same container as the main address.
+- **Size:** each workspace is one Node.js process (about 150–250 MB of memory with WhatsApp linked). Plan the server for the number of companies.
+- **Logs:** every workspace's lines start with `[<name>]`. The portal's lines start with `[portal]`, for example `[portal] workspace "acme-traders" (Acme Traders) made by "owner@acme.in"`.
+- `GET /healthz` on the gateway answers `{ ok, workspaces, running }`.
+
+The other way, one container per customer (below), still works and needs no portal.
+
 ## Adding a client on the server (for your devops)
 
 Each client (each company that buys a licence) gets **its own connector**: its own container, data, WhatsApp numbers and address. One shared connector cannot serve several companies, because it holds one company's Tally data, numbers and chats. That is why a second company's Licentic login is refused on someone else's connector.

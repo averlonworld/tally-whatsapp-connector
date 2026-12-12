@@ -152,7 +152,7 @@ function renderLogin(notice = '') {
   if (!authOpts) fetch('/api/auth/options').then((r) => r.json()).then((o) => { authOpts = o; if ($('#lform') && $('#lemail').value === lastEmail() && !$('#lpass').value) renderLogin(notice); }).catch(() => { authOpts = {}; });
   const first = authOpts?.firstRun;
   $('#root').innerHTML = authShell(`<form class="card auth-card" id="lform" novalidate>
-      ${authHead(first ? 'Welcome' : 'Sign in', first ? 'Set up your Tally WhatsApp Connector' : 'to your Tally WhatsApp Connector')}
+      ${authHead(first ? 'Welcome' : 'Sign in', authOpts?.workspace ? `to <b>${esc(authOpts.workspace.name)}</b>` : first ? 'Set up your Tally WhatsApp Connector' : 'to your Tally WhatsApp Connector')}
       ${notice ? `<div class="auth-note">${ic('info')}<span>${esc(notice)}</span></div>` : ''}
       ${first ? `<div class="auth-note">${ic('lock')}<span>First time here? Sign in with the <b>Licentic account your licence was issued to</b>${authOpts.ownerHint ? ` (<b>${esc(authOpts.ownerHint)}</b>)` : ''}, with its email and password. You become the admin and your plan is linked at once.</span></div>` : ''}
       <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
@@ -164,6 +164,7 @@ function renderLogin(notice = '') {
       <input id="lcode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" spellcheck="false"></div>
       <button type="submit" id="lbtn" class="auth-btn">Sign in</button>
       ${authOpts?.licence && !first ? `<div class="mut" style="font-size:12px;margin-top:10px;text-align:center">Assigned this connector's licence? Your Licentic email and password work here. New team member? Ask your admin to add you under Team.</div>` : ''}
+      ${authOpts?.workspace ? `<div class="mut" style="font-size:12.5px;margin-top:10px;text-align:center">Another company, or buying a plan? <a href="${esc(authOpts.workspace.portal)}">Open the portal</a></div>` : ''}
       <div class="auth-foot">${ic('lock')}<span>Your connection is encrypted. You stay signed in on this browser for 7 days.</span></div>
     </form>`);
   let mfaToken = null;
@@ -333,10 +334,10 @@ const TITLES = { home: ['Home', 'Overview of your WhatsApp & Tally activity'], s
 
 function renderShell() {
   $('#root').innerHTML = `<div class="app"><aside class="side" id="side">
-    <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>Connector</small></div></div>
+    <div class="logo"><div class="mark">${ic('inbox')}</div><div>Tally WhatsApp<small>${authOpts?.workspace ? esc(authOpts.workspace.name) : 'Connector'}</small></div></div>
     <nav class="nav">${NAV().map(([k, l, i]) => k === '-' ? `<div class="sec-l">${l}</div>` : `<a href="#${k}" data-p="${k}">${ic(i)}<span>${l}</span>${k === 'inbox' ? '<span class="badge hidden" id="unreadBadge"></span>' : ''}</a>`).join('')}</nav>
     <div class="me">${avatar(me.name)}<div class="grow" style="min-width:0"><div style="font-weight:600;overflow:hidden;text-overflow:ellipsis">${esc(me.name)}</div><div class="mut" style="font-size:12px">${me.role === 'admin' ? 'Administrator' : 'Agent'}</div></div>
-      <button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
+      ${authOpts?.workspace ? `<button class="ghost" id="portalBtn" title="Workspace: ${esc(authOpts.workspace.name)}. Open the portal to switch workspace or buy a plan">${ic('home')}</button>` : ''}<button class="ghost" id="logoutBtn" title="Log out">${ic('logout')}</button></div></aside>
     <div class="content"><header class="top"><button class="ghost menu-btn" id="menuBtn">${ic('menu')}</button>
       <div class="grow" style="min-width:0"><h1 id="pgTitle"></h1><div class="sub" id="pgSub"></div></div>
       <span class="chip" id="waChip" title="WhatsApp"><span class="dot"></span><span class="lbl">WhatsApp</span></span>
@@ -346,6 +347,7 @@ function renderShell() {
       <button class="ghost" id="themeBtn" title="Toggle dark mode">${ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon')}</button>
     </header><div id="licBanner"></div><main class="main" id="main"></main></div></div>`;
   $('#logoutBtn').onclick = logout;
+  $('#portalBtn')?.addEventListener('click', () => { location.href = authOpts.workspace.portal; });
   $('#menuBtn').onclick = () => $('#side').classList.toggle('open');
   $('#themeBtn').onclick = () => { setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); $('#themeBtn').innerHTML = ic(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon'); };
   $('#planChip').onclick = () => (location.hash = 'subscription');
@@ -1685,7 +1687,8 @@ async function paneBridge() {
   let d;
   try { d = await api('/bridge'); } catch (e) { box.innerHTML = `<span class="pill bad">${esc(e.message)}</span>`; return; }
   if (!document.body.contains(box)) return;
-  const host = location.host;
+  // a workspace: the code carries its address (host/w/<name>/CODE), which the Bridge keeps for every call
+  const host = location.host + (authOpts?.workspace && !location.host.startsWith(authOpts.workspace.slug + '.') ? '/w/' + authOpts.workspace.slug : '');
   const codeLeft = brCode && new Date(brCode.expiresAt) > new Date() ? brCode : null;
   // redraw only when something changed (keeps a selection of the code, and buttons, in place)
   const sig = JSON.stringify([d, codeLeft, d.devices.map((x) => x.last_seen && ago(x.last_seen))]);
@@ -1720,5 +1723,15 @@ async function paneBridge() {
 }
 
 /* ---------- Start ---------- */
-if (location.hash.startsWith('#reset=')) renderReset(decodeURIComponent(location.hash.slice(7)));
-else if (token && me) boot(); else renderLogin();
+// the workspace portal checked the Licentic password and hands the sign-in over (one-time, in the address fragment)
+async function takeHandoff(t) {
+  history.replaceState(null, '', location.pathname + location.search); // never leave it in the address bar or history
+  try { const d = await api('/auth/handoff', { method: 'POST', body: { token: t } }); try { localStorage.setItem('lastEmail', d.user.email); } catch { /* */ } startSession(d); }
+  catch (e) { renderLogin(e.message); }
+}
+// options first (workspace name, portal link), then the page; at most 3 s
+Promise.race([fetch('/api/auth/options').then((r) => r.json()).then((o) => { authOpts = o; }), new Promise((r) => setTimeout(r, 3000))]).catch(() => { /* older server */ }).finally(() => {
+  if (location.hash.startsWith('#handoff=')) takeHandoff(location.hash.slice(9));
+  else if (location.hash.startsWith('#reset=')) renderReset(decodeURIComponent(location.hash.slice(7)));
+  else if (token && me) boot(); else renderLogin();
+});

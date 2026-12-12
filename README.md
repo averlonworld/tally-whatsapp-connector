@@ -141,6 +141,8 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `LICENTIC_USERS_PER_NUMBER` | Dashboard users included with each paid WhatsApp number (default 1). Extra users come from the plan add-on `dashboard-users` |
 | `LICENCE_OWNER` | Licentic email of this client's licence owner (several separated by commas). They sign in to the dashboard as admin with their Licentic password, even on a connector that is already set up |
 | `TRUSTED_PROXIES` | Extra proxies whose `X-Forwarded-For` is trusted. Local networks (nginx, Docker) and Cloudflare are trusted already, so sign-in limits apply to each visitor's own address |
+| `MULTI_WORKSPACE` | `true`: one address for every customer company. The portal (`/portal`) signs buyers in with Licentic, shows the plans and creates a workspace (a connector of its own) per licence. See INSTALL.md, *Workspaces* |
+| `WORKSPACE_DOMAIN` | With wildcard DNS and certificate: workspaces also at `<name>.<WORKSPACE_DOMAIN>` (empty: `<address>/w/<name>`) |
 | `LICENTIC_ADD_USERS_URL`, `LICENTIC_ADD_NUMBERS_URL` | Exact Licentic pages opened by *Buy more users* and *Add WhatsApp numbers* (default: the Licentic portal) |
 | `TZ` | Time zone for automation times (reminders, daily send, summaries) and *today* counts. Docker default `Asia/Kolkata`; on Windows the PC's own zone |
 | `DATA_DIR` | Folder for the database, WhatsApp sessions and backups (default `data/` in the install folder) |
@@ -191,7 +193,8 @@ start-windows.bat One-click start for Windows
 - `GET /healthz`: `{ ok, version, uptime }` when the server and database work (for monitoring; no sign-in).
 - The connector stops cleanly on `docker stop` / Ctrl+C (WhatsApp numbers stay linked).
 - Daily: a database copy in `data/backups` (`BACKUP_DAYS`), and old Tally PDF copies, finished send jobs and read notifications are removed (chats and messages are kept).
-- `npm test`: sign-in, licensing, seats, access and shutdown tests against a fake Licentic.
+- `npm test`: sign-in, licensing, seats, access and shutdown tests, and the workspace portal end to end, against a fake Licentic.
+- `npm run workspaces`: start with the workspace portal (same as `MULTI_WORKSPACE=true`).
 
 ## Notes
 - This uses WhatsApp's multi-device (linked device) protocol with your normal WhatsApp or WhatsApp Business number. It is meant for genuine communication with your own customers. Bulk sends are paced automatically; avoid unsolicited mass messaging, which can get a number banned.

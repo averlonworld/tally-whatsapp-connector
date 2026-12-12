@@ -1,3 +1,7 @@
+// MULTI_WORKSPACE=true: the front door with the portal and one connector per company (gateway.js); each of those
+// connectors runs this same file with WORKSPACE set
+require('dotenv').config(); // .env can switch it on too
+if (String(process.env.MULTI_WORKSPACE).toLowerCase() === 'true' && !process.env.WORKSPACE) { require('./gateway'); return; }
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');

@@ -163,7 +163,8 @@ if (!db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'aut
 if (!db.prepare('PRAGMA table_info(notifications)').all().some((c) => c.name === 'account_id')) db.exec('ALTER TABLE notifications ADD COLUMN account_id INTEGER');
 if (!db.prepare('PRAGMA table_info(notifications)').all().some((c) => c.name === 'chat')) db.exec('ALTER TABLE notifications ADD COLUMN chat INTEGER NOT NULL DEFAULT 0');
 
-if (!db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
+// a workspace made in the portal has no default admin: its licence owner comes in from the portal (NO_DEFAULT_ADMIN=1)
+if (process.env.NO_DEFAULT_ADMIN !== '1' && !db.prepare('SELECT 1 FROM users LIMIT 1').get()) {
   // the first admin must choose their own password at the first sign-in (the server enforces it)
   db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
     .run('Administrator', config.adminEmail, bcrypt.hashSync(config.adminPassword, 10), 'admin');

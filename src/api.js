@@ -20,11 +20,17 @@ r.post('/auth/login', async (req, res) => {
 });
 
 // Forgot password (email link). The link's address comes from APP_URL, or else the address the page was opened on.
+// sign-in handed over by the workspace portal (gateway.js); the token travels in the address fragment
+r.post('/auth/handoff', async (req, res) => {
+  try { res.json(await auth.handoff(req.body?.token, req.ip)); } catch (e) { res.status(e.status || 400).json({ error: e.message }); }
+});
 r.get('/auth/options', (req, res) => {
   const lic = require('./licence');
   // licence: the licence owner can sign in with their Licentic account; firstRun: nobody has set up this connector yet
   res.json({ emailReset: auth.emailReady(), licence: lic.configured(), firstRun: lic.configured() && !lic.owner() && auth.freshInstall(),
     // the owner named for this connector (LICENCE_OWNER), masked, so the welcome card can say who signs in first
+    // a workspace of the portal: its name, and where the portal is (switch workspace, buy, create another)
+    workspace: process.env.WORKSPACE ? { slug: process.env.WORKSPACE, name: process.env.WORKSPACE_NAME || process.env.WORKSPACE, portal: '/portal' } : null,
     ownerHint: !lic.owner() && lic.envOwners().length ? lic.envOwners()[0].replace(/^(.{2})[^@]*(@.*)$/, '$1•••$2') : '', portal: lic.portal() });
 });
 r.post('/auth/forgot', async (req, res) => {
