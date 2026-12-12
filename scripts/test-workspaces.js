@@ -187,6 +187,8 @@ async function main() {
     check('the Bridge\'s live connection (WebSocket) reaches the workspace', wsOk);
     r = await owner.get('/socket.io/?EIO=4&transport=polling');
     check('the dashboard\'s live updates reach the workspace', r.status === 200 && /"sid"/.test(r.body), r.body);
+    r = await (new Browser()).get('/acme-traders/', { Accept: 'text/html' });
+    check('a workspace typed without /w/ goes to its real address', r.status === 302 && r.location === '/w/acme-traders/', r);
     r = await (new Browser()).get('/w/nobody-here/', { Accept: 'text/html' });
     check('an unknown workspace address says so', r.status === 404, r.status);
 

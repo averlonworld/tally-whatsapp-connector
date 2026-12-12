@@ -302,6 +302,9 @@ const server = http.createServer(async (req, res) => {
       return res.end(fs.readFileSync(path.join(pub, 'portal.html')));
     }
     if (p === '/portal/styles.css') { res.writeHead(200, { 'Content-Type': 'text/css', 'Cache-Control': 'no-cache' }); return res.end(fs.readFileSync(path.join(pub, 'styles.css'))); }
+    // a workspace typed without the /w/ (…/testing/): send it to its real address
+    const alias = req.method === 'GET' && /^\/([a-z0-9-]+)(\/.*)?$/.exec(p);
+    if (alias && bySlug(alias[1]) && !RESERVED.has(alias[1])) { res.writeHead(302, { Location: `/w/${alias[1]}${alias[2] || '/'}${u.search}` }); return res.end(); }
     const r = route(req);
     if (r?.missing) {
       if (ADDON.test(p.replace(/^\/w\/[^/]+/, ''))) { res.writeHead(404, { 'Content-Type': 'text/plain' }); return res.end('This workspace does not exist. Check the connection code in the dashboard.'); }
