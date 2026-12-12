@@ -57,16 +57,26 @@ async function login(email, password, ip = '', { code, mfaToken } = {}) {
   const u = email && db.prepare('SELECT * FROM users WHERE lower(email)=? AND active=1').get(email);
   const ok = bcrypt.compareSync(String(password || ''), u ? u.password : DUMMY);
   if (!u || !ok) {
-    if (password && licenceRoute(email)) {
-      const r = await licenceSignIn({ email, password }, ip, { quiet: true, hasLocal: !!u });
+    const lic = {}; // what Licentic said, when it was asked
+    const route = password ? licenceRoute(email) : null;
+    if (route) {
+      const r = await licenceSignIn({ email, password }, ip, { quiet: true, hasLocal: !!u, why: lic });
       if (r) return r;
     }
     noteFail(email, ip);
-    // why, for whoever reads the server log (the person signing in only sees "incorrect")
-    const why = u ? 'wrong password' : db.prepare('SELECT 1 FROM users WHERE lower(email)=?').get(email)
-      ? 'this user is disabled (Team > Enable)' : 'no dashboard user with this email (add them under Team, or assign them this connector\'s licence in Licentic)';
+    const disabled = !u && db.prepare('SELECT 1 FROM users WHERE lower(email)=? AND active=0').get(email);
+    const why = u ? 'wrong password' : disabled ? 'this user is disabled (Team > Enable)'
+      : lic.licentic ? `no dashboard user with this email, and Licentic refused the password (${lic.licentic})`
+      : lic.refused ? `no dashboard user with this email; ${lic.refusedWhy}`
+      : 'no dashboard user with this email (add them under Team, or assign them this connector\'s licence in Licentic)';
     console.warn(`[auth] failed sign-in for "${email}" from ${ip || '?'}: ${why}`);
-    throw err('Incorrect email or password.', 401);
+    // a wrong password of an existing user stays "incorrect"; otherwise say what to do, so nobody is left guessing
+    if (u) throw err('Incorrect email or password.', 401);
+    if (disabled) throw err('This account is switched off. Ask your admin to enable it under Team.', 401);
+    const portal = require('./licence').portal();
+    if (lic.licentic) throw err(`Licentic did not accept this email and password ("${lic.licentic}"). Use your Licentic account's password. If the licence was just assigned to you, first set your password from the email Licentic sent you, or use "Forgot password" at ${portal}.`, 401);
+    if (lic.refused) throw err(lic.refused, 403);
+    throw err('There is no account for this email on this connector. Team members: ask your admin to add you under Team. Bought your own licence? Sign in at your own connector address (your provider sends it to you), not on another company\'s connector.', 401);
   }
   fails.delete(`e:${email}|${ip}`);
   return finish(u);
@@ -105,19 +115,19 @@ function licenceRoute(email) {
 }
 const licenceSignInAllowed = (email) => !!licenceRoute(email);
 const mask = (e) => String(e || '').replace(/^(.{2})[^@]*(@.*)$/, (m, a, b) => a + '•••' + b);
-async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}) {
+async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false, why = {} } = {}) {
   const lic = require('./licence');
   const key = creds.email ? `e:${creds.email}|${ip}` : `ip:${ip}`;
   let sess;
   try { sess = await lic.verifyCustomer(creds); } catch (e) {
-    if (e.status) { if (quiet) return null; noteFail(creds.email || '', ip); throw err(creds.mfaToken ? 'The code is not correct or has expired. Sign in again.' : 'Incorrect email or password.', 401); }
+    if (e.status) { why.licentic = e.message; if (quiet) return null; noteFail(creds.email || '', ip); throw err(creds.mfaToken ? 'The code is not correct or has expired. Sign in again.' : 'Incorrect email or password.', 401); }
     // Licentic cannot be reached: a dashboard user with a wrong password just gets "incorrect"
     if (quiet && hasLocal) return null;
     throw err(`Could not check your Licentic account: ${e.message}`, 503);
   }
   if (sess.mfaRequired) return { mfaRequired: true, mfaToken: sess.mfaToken };
   const route = licenceRoute(sess.email);
-  const refuse = (why, msg) => { console.warn(`[auth] Licentic account "${sess.email}" not let in from ${ip || '?'}: ${why}`); if (quiet) return null; throw err(msg, 403); };
+  const refuse = (reason, msg) => { console.warn(`[auth] Licentic account "${sess.email}" not let in from ${ip || '?'}: ${reason}`); why.refused = msg; why.refusedWhy = reason; if (quiet) return null; throw err(msg, 403); };
   if (!route) {
     const owner = lic.owner();
     return refuse('not the licence owner and this connector has no plan yet', owner ? `This connector belongs to another Licentic account (${mask(owner)}). Sign in with that account, or with the email and password your admin gave you.`
@@ -127,7 +137,7 @@ async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}
     const licKey = lic.linkedKey();
     if (!sess.licences.some((l) => lic.usable(l) && l.licenseKey && l.licenseKey === licKey)) {
       return refuse(sess.licenceError ? `licences could not be read (${sess.licenceError})` : 'their Licentic account does not hold this connector\'s licence',
-        'Your Licentic account does not have this connector\'s licence. Ask your admin to add you under Team, or ask your provider to assign this licence to you.');
+        'Your Licentic password is right, but this connector belongs to another company\'s licence. Bought your own licence? Sign in at your own connector address (your provider sends it to you). Team member of this company? Ask your admin to add you under Team.');
     }
     fails.delete(key);
     const u = memberUser(sess.email, sess.name); // throws when every paid user place is taken

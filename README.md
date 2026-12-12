@@ -141,6 +141,7 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `LICENTIC_USERS_PER_NUMBER` | Dashboard users included with each paid WhatsApp number (default 1). Extra users come from the plan add-on `dashboard-users` |
 | `LICENCE_OWNER` | Licentic email of this client's licence owner (several separated by commas). They sign in to the dashboard as admin with their Licentic password, even on a connector that is already set up |
 | `TRUSTED_PROXIES` | Extra proxies whose `X-Forwarded-For` is trusted. Local networks (nginx, Docker) and Cloudflare are trusted already, so sign-in limits apply to each visitor's own address |
+| `LICENTIC_ADD_USERS_URL`, `LICENTIC_ADD_NUMBERS_URL` | Exact Licentic pages opened by *Buy more users* and *Add WhatsApp numbers* (default: the Licentic portal) |
 | `TZ` | Time zone for automation times (reminders, daily send, summaries) and *today* counts. Docker default `Asia/Kolkata`; on Windows the PC's own zone |
 | `DATA_DIR` | Folder for the database, WhatsApp sessions and backups (default `data/` in the install folder) |
 | `LICENTIC_USER_PRICE` | Price of one extra user per year shown when the plan has no *Users* add-on in Licentic (default 500) |

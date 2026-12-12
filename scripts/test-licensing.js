@@ -82,14 +82,16 @@ async function main() {
     dir = await startConnector(licPort, { limits: { 'user-limit': 5 }, assigned: true });
     check('first run offered', (await api('GET', '/auth/options')).firstRun === true);
     check('account without a plan cannot claim', /no active plan/.test((await login('nolic@foo.in', 'Secret123')).error));
-    check('wrong Licentic password refused', (await login('owner@acme.in', 'nope')).status === 401);
-    let r = await login('owner@acme.in', 'Secret123');
+    let r = await login('owner@acme.in', 'nope');
+    check('wrong Licentic password refused, saying Licentic refused it', r.status === 401 && /Licentic did not accept/.test(r.error || ''), r);
+    r = await login('owner@acme.in', 'Secret123');
     check('licence owner signs in as admin with the Licentic account', r.user?.role === 'admin' && r.mustChange === false, r);
     const T = r.token;
     let st = await api('GET', '/license', null, T);
     check('plan active, 5 users and 5 numbers paid', st.active && st.users === 5 && st.numbers === 5, st);
     check('default admin switched off', (await login('admin@local', 'admin123')).status === 401);
-    check('another licensed account cannot take over', (await login('other@foo.in', 'Secret123')).status === 401);
+    r = await login('other@foo.in', 'Secret123');
+    check('another licensed account cannot take over, and is told why', !r.token && /another company/.test(r.error || ''), r);
     r = await login('team@acme.in', 'Secret123');
     check('a user assigned this licence in Licentic signs in as a member', r.user?.role === 'agent' && r.mustChange === false, r);
     for (let i = 1; i <= 3; i++) check(`member ${i} added`, !!(await api('POST', '/users', { name: `M${i}`, email: `m${i}@acme.in`, password: 'Member123' }, T)).id);
@@ -148,14 +150,15 @@ async function main() {
     dir = await startConnector(licPort, { limits: { 'user-limit': 1 } });
     const A = (await api('POST', '/auth/change-password', { current: 'admin123', password: 'Better1234' }, (await login('admin@local', 'admin123')).token)).token;
     check('no first run once an admin is set up', (await api('GET', '/auth/options')).firstRun === false);
-    check('a licensed stranger cannot claim it', (await login('owner@acme.in', 'Secret123')).status === 401);
+    r = await login('owner@acme.in', 'Secret123');
+    check('a licensed stranger cannot claim it, and is told to use their own address', !r.token && /own connector address/.test(r.error || ''), r);
     check('admin links Licentic on the Subscription page', (await api('POST', '/license/login', { email: 'owner@acme.in', password: 'Secret123' }, A)).active === true);
     r = await login('owner@acme.in', 'Secret123');
     check('then the owner signs in with Licentic and takes the paid place', r.user?.role === 'admin' && r.user.overPlan === false, r);
     check('the other admin is beyond the plan (limited view)', (await login('admin@local', 'Better1234')).user?.overPlan === true);
     check('signing out of Licentic keeps the owner', (await api('POST', '/license/logout', null, r.token)).owner === 'owner@acme.in');
     check('the owner can sign in again', (await login('owner@acme.in', 'Secret123')).user?.role === 'admin');
-    check('a different licence does not let in', (await login('other@foo.in', 'Secret123')).status === 401);
+    check('a different licence does not let in', !(await login('other@foo.in', 'Secret123')).token);
     await stopConnector(dir);
 
     console.log('\n# Seller sets LICENCE_OWNER for an installed connector');

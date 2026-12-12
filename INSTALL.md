@@ -76,7 +76,33 @@ Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it rep
 
 ## Adding a client on the server (for your devops)
 
-Each client is its own container with its own data volume and address. In the repository folder on the server:
+Each client (each company that buys a licence) gets **its own connector**: its own container, data, WhatsApp numbers and address. One shared connector cannot serve several companies, because it holds one company's Tally data, numbers and chats. That is why a second company's Licentic login is refused on someone else's connector.
+
+### How selling works
+
+| Who | Pays | Where it comes from |
+|---|---|---|
+| The buyer (admin) | ₹2,400 + GST per WhatsApp number per year, **one user included** per number | Licentic licence, limit `user-limit` = number of WhatsApp numbers |
+| Each extra user | ₹500 + GST per user per year | Licentic plan add-on `dashboard-users` (its limit counts the included user: 1 included + N extra) |
+
+1. The customer buys in Licentic (or you assign the licence to their email).
+2. You run **one command** on the server (below). It gives them `https://<client>.tallywhatsapp.averlonworld.org`.
+3. The customer opens that address and signs in with **their Licentic email and password**. They are the admin and their plan is read from Licentic.
+4. They add their team in **Team → Add member** (the team members do not need Licentic accounts). When all paid places are taken, **Buy more users** opens Licentic; after paying, **Subscription → Check again**.
+
+### One command per client (recommended)
+
+Once, on the server: a wildcard DNS record `*.tallywhatsapp.averlonworld.org` pointing to the server, a wildcard certificate, and `deploy/nginx-clients.conf` in the central Nginx. Every client address then works without touching nginx again. Then for each new client:
+
+```bash
+scripts/new-client.sh <client> <licence-owner-email>
+```
+
+For example, `scripts/new-client.sh sharma owner@sharmatraders.in` makes `clients/sharma.env` (address, `LICENCE_OWNER`), starts `twc-sharma` and prints the address to send to the customer. Run it again after a `git pull` to update that client; its data is kept.
+
+### By hand
+
+In the repository folder on the server:
 
 1. Make the client's settings file `clients/<client>.env` (copy `.env.example`; at least `APP_URL=https://<client>.tallywhatsapp.averlonworld.org`). The `clients/` folder is not in git.
 2. Start the client's container:

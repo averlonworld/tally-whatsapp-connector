@@ -354,7 +354,8 @@ function status() {
     licenseKey: s.licenseKey ? s.licenseKey.replace(/.(?=.{4})/g, '•') : '', autoRenew: !!s.autoRenew, lastCheck: s.lastCheck || '',
     portalUrl: URL_, product: PRODUCT, freePlan: !!FREE_PLAN,
     // Licentic portal, Add more on this licence (the customer signs in there and pays online)
-    addUsersUrl: `${URL_}/?add=dashboard-users`, addNumbersUrl: `${URL_}/?add=user-limit`,
+    // LICENTIC_ADD_USERS_URL / LICENTIC_ADD_NUMBERS_URL: the exact Licentic pages, when the portal's own differ
+    addUsersUrl: process.env.LICENTIC_ADD_USERS_URL || `${URL_}/?add=dashboard-users`, addNumbersUrl: process.env.LICENTIC_ADD_NUMBERS_URL || `${URL_}/?add=user-limit`,
     // one plan per Tally serial, priced per WhatsApp number; one dashboard user included, more bought in the Licentic portal
     tallySerial: currentSerial(), boundSerial: boundSerial(s),
     users: Number.isFinite(paidUsers(s)) ? paidUsers(s) : null, usersUsed: userOrder().length, owner: owner(),
