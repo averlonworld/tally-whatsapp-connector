@@ -84,6 +84,13 @@ function upsertContact(jid, { name, ledger, type } = {}, accountId) {
   return { contact: c, conversation: conv };
 }
 
+/** The real phone number behind a hidden WhatsApp id (contact jid "...@lid"), when WhatsApp tells it */
+function realPhone(lidJid, phone) {
+  const d = String(phone || '').replace(/\D/g, '');
+  if (!/^\d{8,15}$/.test(d)) return;
+  db.prepare("UPDATE contacts SET phone=? WHERE jid=? AND (phone IS NULL OR phone != ?)").run(d, lidJid, d);
+}
+
 /** opts.at: original time (history import); opts.silent: no unread count, no live update */
 function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, docVtype, status, sentBy, meta, party, author, at, silent }) {
   const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,doc_vtype,status,sent_by,meta,party,author,created_at)
@@ -169,4 +176,4 @@ function sentDocs(docType, company) {
   return { has: (ref, vtype) => !!find(ref, vtype), last: find };
 }
 
-module.exports = { sentDocs, setIO, emit, emitTo, emitConv, accRooms, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };
+module.exports = { realPhone, sentDocs, setIO, emit, emitTo, emitConv, accRooms, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };

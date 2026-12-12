@@ -495,9 +495,14 @@ function renderWACard() {
         modal({ title: 'Your link code', body: `<div style="text-align:center;font-size:34px;font-weight:800;letter-spacing:4px;margin:10px 0">${esc(r.code)}</div><p class="mut" style="text-align:center">On your phone: WhatsApp → Linked devices → Link a device → <b>Link with phone number instead</b> → enter this code.</p>` });
       } catch (err) { toast(err.message, 'err'); }
     };
+  } else if (s.qrExpired) {
+    el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill">Not linked</span></div>
+      <p class="mut" style="margin-top:0">The QR code expired because nobody scanned it. Show a new one when the phone is ready.</p>
+      ${isAdmin() ? `<button id="waNewQr">${ic('refresh')} Show a new QR code</button>` : ''}`;
+    $('#waNewQr')?.addEventListener('click', async (e) => { e.currentTarget.disabled = true; try { await api('/wa/accounts/' + s.accountId + '/link', { method: 'POST' }); } catch (err) { toast(err.message, 'err'); e.currentTarget.disabled = false; } });
   } else {
-    el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
-      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : 'Preparing QR code…'}</span></div>
+    el.innerHTML = `${s.notice ? `<div class="hint" style="margin-bottom:10px;padding:10px 12px;border-radius:8px;background:var(--amber-l)">${esc(s.notice)}</div>` : ''}<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill">${s.error ? 'Offline' : 'Starting'}</span></div>
+      <div style="display:flex;gap:10px;align-items:center"><span class="spin" style="color:var(--brand)"></span><span class="mut">${s.error ? 'Cannot reach WhatsApp (' + esc(s.error) + '). Retrying…' : s.linked ? 'Connecting to WhatsApp…' : 'Preparing QR code…'}</span></div>
       ${s.error && isAdmin() ? (s.linked && s.fails >= 3
         ? `<p class="hint">WhatsApp has refused this number's saved session ${s.fails} times in a row. If <b>Check connection</b> shows all OK, the session is broken: press <b>Link again</b> and scan the new QR code with the same phone. Chats and history in the connector are kept.</p>
            <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="sm" id="waRelink">${ic('phone')} Link again</button><button class="sec sm" id="waCheck">${ic('refresh')} Check connection</button></div>`
@@ -819,7 +824,10 @@ async function loadConvs() {
   if (ib.convs.length >= ib.convLimit) { el.insertAdjacentHTML('beforeend', `<div style="padding:12px;text-align:center"><button class="sec sm" id="moreConvs">Show more chats</button></div>`); $('#moreConvs').onclick = () => { ib.convLimit += 500; loadConvs(); }; }
   $$('.citem', el).forEach((d) => (d.onclick = () => openConv(Number(d.dataset.id))));
 }
-const convName = (c) => c.name || c.ledger || (c.is_group ? 'WhatsApp group' : '+' + c.phone);
+// WhatsApp hides some people's numbers behind its own id (jid "...@lid"): that id is not a phone number
+const hiddenNo = (c) => /@lid$/.test(c?.jid || '') && (!c.phone || String(c.jid).startsWith(c.phone + '@'));
+const phoneText = (c) => (hiddenNo(c) ? 'Hidden number' : '+' + (c?.phone || ''));
+const convName = (c) => c.name || c.ledger || (c.is_group ? 'WhatsApp group' : phoneText(c));
 const groupAv = (size) => `<div class="av" style="background:#64748b;width:${size}px;height:${size}px;font-size:${size * 0.45}px">👥</div>`;
 const authorColor = (n) => COLORS[[...String(n)].reduce((a, ch) => a + ch.charCodeAt(0), 0) % COLORS.length];
 let lastDay = '';
@@ -860,7 +868,7 @@ async function openConv(id) {
   let c = ib.convs.find((x) => x.id === id);
   if (!c) { c = (await api(`/conversations?filter=all&status=all&id=${id}`)).find((x) => x.id === id); } if (!c) return;
   const name = convName(c);
-  const sub = (c.is_group ? 'WhatsApp group' : '+' + esc(c.phone)) + (waAccounts.length > 1 ? ` · 📱 ${esc(c.account_name || '')}` : '');
+  const sub = (c.is_group ? 'WhatsApp group' : esc(phoneText(c))) + (waAccounts.length > 1 ? ` · 📱 ${esc(c.account_name || '')}` : '');
   $('#chat').innerHTML = `<div class="hd"><button class="ghost menu-btn" id="back">←</button>${c.is_group ? groupAv(38) : avatar(name, 38)}<div class="grow" style="min-width:0"><b style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(name)}</b><div class="mut" style="font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${sub}</div></div>
       <select id="asg" style="width:150px;padding:6px 8px" title="Assign to"><option value="">Unassigned</option>${users.filter((u) => u.active).map((u) => `<option value="${u.id}" ${u.id === c.assigned_to ? 'selected' : ''}>👤 ${esc(u.name)}</option>`).join('')}</select>
       <button class="ghost" id="lblBtn" title="Labels">${ic('tag')}</button><button class="sec sm" id="cls">${c.status === 'open' ? `${ic('check')} Close` : 'Reopen'}</button>${c.is_group ? '' : `<button class="ghost" id="profBtn" title="Customer details">${ic('user')}</button>`}</div>
@@ -921,7 +929,7 @@ async function loadProfile(id, c) {
   if (window.innerWidth > 1200) el.classList.remove('hidden');
   const p = await api(`/conversations/${id}/profile`).catch((e) => ({ error: e.message }));
   if (p.error) { el.innerHTML = `<p class="mut">${esc(p.error)}</p>`; return; }
-  const name = p.contact.name || p.contact.ledger || '+' + p.contact.phone;
+  const name = p.contact.name || p.contact.ledger || phoneText(p.contact);
   const bal = p.ledger?.closingBalance;
   el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">+${esc(p.contact.phone)}</div>
       ${p.contact.ledger ? `<span class="pill ok" style="margin-top:6px">📒 ${esc(p.contact.ledger)}</span>` : `<button class="sec sm" id="linkL" style="margin-top:8px">${ic('link')} Link Tally ledger</button>`}</div>
@@ -949,7 +957,7 @@ async function pageHistory() {
     const rows = await api(`/history?q=${encodeURIComponent($('#hq').value)}&docType=${$('#ht').value}&status=${$('#hs').value}`);
     $('#hlist').innerHTML = rows.length ? `<div class="tbl-wrap" style="max-height:calc(100vh - 250px)"><table class="tbl"><thead><tr><th>When</th><th>Party</th><th>Documents</th><th>Status</th><th>By</th><th></th></tr></thead><tbody>
       ${rows.map((r) => `<tr><td class="nowrap">${ago(r.created_at)}<div class="mut" style="font-size:11px">${parseTs(r.created_at)?.toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}</div></td>
-        <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">+${esc(r.phone)}</div></td>
+        <td><b>${esc(r.party || '')}</b><div class="mut" style="font-size:12px">${esc(phoneText(r))}</div></td>
         <td>${r.doc_type ? `${ic('file')} <b>${esc(r.doc_type === 'voucher' && r.doc_vtype ? r.doc_vtype : docLabel(r.doc_type))}</b>${r.doc_ref && !['balance-sheet', 'profit-loss'].includes(r.doc_type) ? ' · ' + esc(r.doc_ref) : ''}` : `<span class="mut">${esc(r.body)}</span>`}</td>
         <td>${statusPill(r.status)}${r.status === 'failed' && r.error ? `<div style="color:var(--red);font-size:11.5px;max-width:260px;margin-top:3px">${esc(r.error)}</div>` : ''}</td><td>${r.sender ? esc(r.sender) : r.source === 'tally' ? '<span class="pill ok">Tally</span>' : r.can_resend ? '<span class="pill blue">⚡ Auto</span>' : '—'}</td>
         <td class="right nowrap"><button class="ghost sm" data-chat="${r.conversation_id}" title="Open chat">${ic('inbox')}</button>${r.can_resend ? ` <button class="sec sm" data-re="${r.id}">${ic('refresh')} Resend</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`

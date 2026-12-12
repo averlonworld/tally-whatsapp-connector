@@ -10,7 +10,7 @@
     "selftest": "node scripts/selftest.js",
     "safe-test": "node -e \"process.env.WA_MOCK='true';require('./src/server.js')\"",
     "build:bridge": "node scripts/build-bridge.js",
-    "test": "node scripts/test-licensing.js && node scripts/test-workspaces.js",
+    "test": "node scripts/test-licensing.js && node scripts/test-workspaces.js && node scripts/test-whatsapp-linking.js",
     "workspaces": "node -e \"process.env.MULTI_WORKSPACE='true';require('./src/server.js')\""
   },
   "engines": {

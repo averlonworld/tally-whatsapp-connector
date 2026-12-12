@@ -317,7 +317,7 @@ r.get('/history', (req, res) => {
   if (status) { where.push('m.status=?'); args.push(status); }
   if (q) { where.push('(c.name LIKE ? OR c.phone LIKE ? OR m.doc_ref LIKE ? OR m.party LIKE ? OR m.doc_vtype LIKE ?)'); args.push(...Array(5).fill(`%${q}%`)); }
   res.json(db.prepare(`SELECT m.id, m.kind, m.doc_type, m.doc_vtype, m.doc_ref, m.file_name, m.status, m.created_at, m.meta IS NOT NULL can_resend,
-    m.conversation_id, m.error, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, u.name sender, substr(m.body,1,140) body
+    m.conversation_id, m.error, json_extract(m.meta, '$.source') source, COALESCE(m.party, c.name) party, c.phone, c.jid, u.name sender, substr(m.body,1,140) body
     FROM messages m JOIN conversations cv ON cv.id=m.conversation_id JOIN contacts c ON c.id=cv.contact_id LEFT JOIN users u ON u.id=m.sent_by
     WHERE ${where.join(' AND ')} ORDER BY m.id DESC LIMIT ?`).all(...args, Math.min(Math.max(Number(limit) || 200, 1), 5000)));
 });
@@ -333,7 +333,8 @@ r.post('/history/:id/resend', wrap(async (req, res) => {
 // ---- Contact profile (Tally info beside the chat) ----
 function last10(p) { return String(p || '').replace(/[^0-9]/g, '').slice(-10); }
 // WhatsApp hides some numbers behind an internal id (jid ending @lid, e.g. 151440697860134@lid): that is not a phone number
-const realPhone = (c) => (c && /@s\.whatsapp\.net$/.test(c.jid || '') ? c.phone : null);
+// (when WhatsApp told the real number behind a hidden id, that number is kept in phone and used)
+const realPhone = (c) => (c && (/@s\.whatsapp\.net$/.test(c.jid || '') || (/@lid$/.test(c.jid || '') && c.phone && !String(c.jid).startsWith(c.phone + '@'))) ? c.phone : null);
 r.get('/conversations/:id/profile', wrap(async (req, res) => {
   const c = db.prepare('SELECT c.* FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
   if (!c) throw new Error('Not found');
