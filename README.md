@@ -139,6 +139,8 @@ Most settings are edited in the dashboard (**Settings**). `.env` holds startup o
 | `LICENTIC_FREE_PLAN` | Leave empty: there is no free plan. Set a Licentic plan name only to show a *Start free plan* form |
 | `LICENTIC_NUMBER_PRICE` | Price of one WhatsApp number per year shown when Licentic's price list cannot be read (default 2400; Licentic's price is what is charged) |
 | `LICENTIC_USERS_PER_NUMBER` | Dashboard users included with each paid WhatsApp number (default 1). Extra users come from the plan add-on `dashboard-users` |
+| `LICENCE_OWNER` | Licentic email of this client's licence owner (several separated by commas). They sign in to the dashboard as admin with their Licentic password, even on a connector that is already set up |
+| `TRUSTED_PROXIES` | Extra proxies whose `X-Forwarded-For` is trusted. Local networks (nginx, Docker) and Cloudflare are trusted already, so sign-in limits apply to each visitor's own address |
 | `DATA_DIR` | Folder for the database, WhatsApp sessions and backups (default `data/` in the install folder) |
 | `LICENTIC_USER_PRICE` | Price of one extra user per year shown when the plan has no *Users* add-on in Licentic (default 500) |
 | `LICENTIC_TENANT` | Licentic organization slug, if your Licentic account uses one |
@@ -185,7 +187,7 @@ start-windows.bat One-click start for Windows
 
 ## Notes
 - This uses WhatsApp's multi-device (linked device) protocol with your normal WhatsApp or WhatsApp Business number. It is meant for genuine communication with your own customers. Bulk sends are paced automatically; avoid unsolicited mass messaging, which can get a number banned.
-- **Licence owner sign-in:** the Licentic account the licence was issued to can always sign in to the dashboard with its Licentic email and password (and code, when Licentic asks for one). Its dashboard user is made, re-enabled or made admin as needed, so no one has to create the first account. On a new connector the first Licentic account with an active plan for this product becomes the owner; after that only the owner's account works this way, and an admin can change the owner by signing in to another Licentic account on the Subscription page.
+- **Licence owner sign-in:** the Licentic account the licence was issued to can always sign in to the dashboard with its Licentic email and password (and code, when Licentic asks for one). Its dashboard user is made, re-enabled or made admin as needed, so no one has to create the first account. On a new connector the first Licentic account with an active plan for this product becomes the owner; after that the owner's account (or `LICENCE_OWNER` in `.env`) signs in as admin, and an admin can change the owner by signing in to another Licentic account on the Subscription page. Anyone else whose Licentic account holds **this connector's licence** (the same licence key) signs in with their Licentic password as a team member, within the users the plan pays for. Everyone else needs an account made under **Team**. The server log says why a sign-in failed (wrong password, user disabled, no such user, licence not held).
 - **Subscription:** the connector never stores a Licentic organization API key. It signs in as the customer and only reads that customer's own licences. The plan is checked every 6 hours; without internet it keeps working for up to 3 days after the last successful check.
 - Everything is stored locally in `data/` (database + WhatsApp sessions: `wa-auth` for the first number, `wa-auth-<id>` for the others). Back it up and keep it private.
 

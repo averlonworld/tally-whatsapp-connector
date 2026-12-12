@@ -57,12 +57,15 @@ async function login(email, password, ip = '', { code, mfaToken } = {}) {
   const u = email && db.prepare('SELECT * FROM users WHERE lower(email)=? AND active=1').get(email);
   const ok = bcrypt.compareSync(String(password || ''), u ? u.password : DUMMY);
   if (!u || !ok) {
-    if (password && licenceSignInAllowed(email)) {
+    if (password && licenceRoute(email)) {
       const r = await licenceSignIn({ email, password }, ip, { quiet: true, hasLocal: !!u });
       if (r) return r;
     }
     noteFail(email, ip);
-    console.warn(`[auth] failed sign-in for "${email}" from ${ip || '?'}`);
+    // why, for whoever reads the server log (the person signing in only sees "incorrect")
+    const why = u ? 'wrong password' : db.prepare('SELECT 1 FROM users WHERE lower(email)=?').get(email)
+      ? 'this user is disabled (Team > Enable)' : 'no dashboard user with this email (add them under Team, or assign them this connector\'s licence in Licentic)';
+    console.warn(`[auth] failed sign-in for "${email}" from ${ip || '?'}: ${why}`);
     throw err('Incorrect email or password.', 401);
   }
   fails.delete(`e:${email}|${ip}`);
@@ -82,19 +85,25 @@ function finish(u, { viaLicence = false } = {}) {
   return { token: sign(u), user: { id: u.id, name: u.name, email: u.email, role: u.role, overPlan: !!seat }, mustChange };
 }
 
-/* ---- Sign in with the Licentic account the licence was issued to ("licence owner").
-   The owner always gets in as an admin (their dashboard user is made, re-enabled or made admin as needed), so the
-   customer who was assigned a licence can sign in without anyone creating an account first. Allowed for:
-   - the licence owner's email (the Licentic account this connector is linked to), or
-   - a new connector (no admin has set their own password yet, nobody linked): the first Licentic account with an active
-     plan for this product claims it, and the default admin account with the printed password is switched off. */
+/* ---- Sign in with a Licentic account (its email and password), so nobody has to create accounts by hand:
+   - 'owner': the licence owner (the Licentic account this connector is linked to, or LICENCE_OWNER in .env, set by
+     the seller per connector) always gets in as an admin: their dashboard user is made, re-enabled or made admin.
+   - 'claim': a new connector (no admin has set their own password yet, no owner): the first Licentic account with an
+     active plan for this product becomes the owner, and the default admin with the printed password is switched off.
+   - 'member': anyone whose Licentic account holds the very licence this connector uses (same licence key, e.g. a
+     user the seller assigned to it) gets in as a team member, within the users the plan pays for. */
 const freshInstall = () => !db.prepare("SELECT 1 FROM users WHERE role='admin' AND active=1 AND must_change=0").get();
-function licenceSignInAllowed(email) {
+function licenceRoute(email) {
   const lic = require('./licence');
-  if (!lic.configured() || !EMAIL_RE.test(String(email || ''))) return false;
+  if (!lic.configured() || !EMAIL_RE.test(String(email || ''))) return null;
+  const e = String(email).trim().toLowerCase();
   const owner = lic.owner();
-  return owner ? owner === String(email).toLowerCase() : freshInstall();
+  if (owner === e || lic.envOwners().includes(e)) return 'owner';
+  if (!owner && freshInstall()) return 'claim';
+  if (lic.linkedKey()) return 'member';
+  return null;
 }
+const licenceSignInAllowed = (email) => !!licenceRoute(email);
 const mask = (e) => String(e || '').replace(/^(.{2})[^@]*(@.*)$/, (m, a, b) => a + '•••' + b);
 async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}) {
   const lic = require('./licence');
@@ -107,12 +116,26 @@ async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}
     throw err(`Could not check your Licentic account: ${e.message}`, 503);
   }
   if (sess.mfaRequired) return { mfaRequired: true, mfaToken: sess.mfaToken };
-  if (!licenceSignInAllowed(sess.email)) {
+  const route = licenceRoute(sess.email);
+  const refuse = (why, msg) => { console.warn(`[auth] Licentic account "${sess.email}" not let in from ${ip || '?'}: ${why}`); if (quiet) return null; throw err(msg, 403); };
+  if (!route) {
     const owner = lic.owner();
-    throw err(owner ? `This connector belongs to another Licentic account (${mask(owner)}). Sign in with that account, or with the email and password your admin gave you.`
-      : 'This connector is already set up. Sign in with the email and password your admin gave you.', 403);
+    return refuse('not the licence owner and this connector has no plan yet', owner ? `This connector belongs to another Licentic account (${mask(owner)}). Sign in with that account, or with the email and password your admin gave you.`
+      : 'This connector is already set up. Sign in with the email and password your admin gave you.');
   }
-  if (!lic.owner() && !sess.usable) {
+  if (route === 'member') {
+    const licKey = lic.linkedKey();
+    if (!sess.licences.some((l) => lic.usable(l) && l.licenseKey && l.licenseKey === licKey)) {
+      return refuse(sess.licenceError ? `licences could not be read (${sess.licenceError})` : 'their Licentic account does not hold this connector\'s licence',
+        'Your Licentic account does not have this connector\'s licence. Ask your admin to add you under Team, or ask your provider to assign this licence to you.');
+    }
+    fails.delete(key);
+    const u = memberUser(sess.email, sess.name); // throws when every paid user place is taken
+    console.log(`[auth] "${sess.email}" signed in with their Licentic account (holds this connector's licence) from ${ip || '?'}`);
+    return finish(u, { viaLicence: true });
+  }
+  if (route === 'claim' && !sess.usable) {
+    if (quiet) console.warn(`[auth] Licentic account "${sess.email}" has no active plan for this product`);
     throw err(sess.licenceError ? `Signed in to Licentic, but your plan could not be read: ${sess.licenceError}`
       : 'Your Licentic account has no active plan for Tally WhatsApp Connector yet. Buy a plan (or ask your provider to assign one to this email), then sign in again.', 403);
   }
@@ -121,6 +144,25 @@ async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}
   const u = ownerUser(sess.email, sess.name);
   console.log(`[auth] licence owner "${sess.email}" signed in with their Licentic account from ${ip || '?'}`);
   return finish(u, { viaLicence: true });
+}
+/** A team member who holds this connector's licence in Licentic: made (agent) or re-enabled, within the paid users */
+function memberUser(email, name) {
+  const lic = require('./licence');
+  let u = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(email);
+  if (!u) {
+    lic.assertUserSeat();
+    const id = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,0)')
+      .run(String(name || email.split('@')[0]).trim().slice(0, 80), email, bcrypt.hashSync(crypto.randomBytes(24).toString('base64url'), 10), 'agent').lastInsertRowid;
+    require('./accounts').setAccess(require('./accounts').defaultId(), [{ userId: id, level: 'assigned' }]);
+    console.log(`[auth] team member "${email}" added (holds this connector's licence in Licentic)`);
+    u = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+  } else if (!u.active || u.must_change) {
+    if (!u.active) lic.assertUserSeat();
+    db.prepare('UPDATE users SET active=1, must_change=0 WHERE id=?').run(u.id);
+    u = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+  }
+  require('./inbox').syncRooms?.();
+  return u;
 }
 /** The licence owner's dashboard user: made, re-enabled and made admin when needed */
 function ownerUser(email, name) {
@@ -263,4 +305,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { login, licenceSignInAllowed, freshInstall, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };
+module.exports = { login, licenceSignInAllowed, licenceRoute, freshInstall, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };

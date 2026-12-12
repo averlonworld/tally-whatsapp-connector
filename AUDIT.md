@@ -21,7 +21,20 @@ Run the checks with `npm test`. It starts a fake Licentic and a throwaway connec
 | 11 | Team page: *Make admin/agent* had no error handling, and the paid users counter was missing. | Silent failures, and admins could not see why *Add member* failed. | Errors are shown; the page reads "N of M paid users in use", with *Add users to the plan* when full. |
 | 12 | The data folder was fixed to `data/`. | Hard to run several clients or tests from one install. | `DATA_DIR` sets another folder (campaign media follows it). |
 
+| 13 | Behind Cloudflare, every visitor looked like a Cloudflare server (`172.64.0.0/13`...): only local proxies were trusted. | Wrong-password limits (30 per address) hit everyone behind the same Cloudflare server, and the 5-per-email lock moved between edge addresses. | Cloudflare's published ranges and local networks are trusted proxies (`src/proxies.js`, more via `TRUSTED_PROXIES`); the visitor's own address is used. |
+| 14 | Only the licence owner could sign in with Licentic, and only on a new connector or after an admin linked it. | Someone assigned the licence in Licentic (e.g. a colleague), or the owner of a connector set up earlier, still got "Incorrect email or password". | Anyone whose Licentic account holds this connector's licence (same key) signs in as a team member, within the paid users. The seller can name the owner per connector with `LICENCE_OWNER`. |
+| 15 | The log said only "failed sign-in". | Nobody could tell a wrong password from a missing or disabled user. | The log line names the reason: wrong password, user disabled, no such user, or licence not held. |
+
 Team changes (members added, role changes, enabling or disabling) are now written to the server log with who made them.
+
+## Reading the server log
+
+- `failed sign-in for "x": no dashboard user with this email`: add them under **Team**, or assign them this connector's licence in Licentic (they then sign in with their Licentic password).
+- `failed sign-in for "x": this user is disabled`: **Team → Enable** (needs a free paid place).
+- `failed sign-in for "x": wrong password`: they use **Forgot password?** (needs SMTP), an admin sets a password in **Team**, or on the server run `node scripts/reset-password.js x` (Docker: `docker exec -it <container> node scripts/reset-password.js x`).
+- `Licentic account "x" not let in: their Licentic account does not hold this connector's licence`: assign the licence to them, or add them under **Team**.
+- `reset requested for unknown "x"`: same as *no dashboard user*. Password reset only works for existing users.
+- `[licence] <plan> active till <date>: N WhatsApp number(s), M user(s)`: what the licence pays for, after each check.
 
 ## How seats are counted now
 

@@ -162,7 +162,7 @@ function renderLogin(notice = '') {
       <div id="lmfa" class="hidden"><label class="f" for="lcode">Code from your authenticator app</label>
       <input id="lcode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" spellcheck="false"></div>
       <button type="submit" id="lbtn" class="auth-btn">Sign in</button>
-      ${authOpts?.licence && !first ? `<div class="mut" style="font-size:12px;margin-top:10px;text-align:center">Licence owner? Your Licentic email and password also work here.</div>` : ''}
+      ${authOpts?.licence && !first ? `<div class="mut" style="font-size:12px;margin-top:10px;text-align:center">Assigned this connector's licence? Your Licentic email and password work here. New team member? Ask your admin to add you under Team.</div>` : ''}
       <div class="auth-foot">${ic('lock')}<span>Your connection is encrypted. You stay signed in on this browser for 7 days.</span></div>
     </form>`);
   let mfaToken = null;

@@ -12,9 +12,11 @@ const settings = require('./settings');
 const automation = require('./automation');
 
 const app = express();
-// behind a reverse proxy (nginx / Docker network) req.ip is the visitor's address from X-Forwarded-For;
-// the Tally add-on check uses the direct socket address and is not affected
-app.set('trust proxy', 'loopback, linklocal, uniquelocal');
+// behind a reverse proxy (nginx / Docker network) and Cloudflare, req.ip is the visitor's address from X-Forwarded-For:
+// proxies on this machine or network and Cloudflare's own servers are trusted, the first address before them is the
+// visitor's. (Trusting only local proxies made every visitor look like a Cloudflare server (172.64.0.0/13...), so
+// wrong-password limits hit whole offices at once.) The Tally add-on check uses the direct socket address.
+app.set('trust proxy', require('./proxies').trusted);
 app.disable('x-powered-by');
 // basic browser protections on every page and file (nginx may add HSTS on top)
 app.use((req, res, next) => {

@@ -18,9 +18,9 @@ const ROOT = path.join(__dirname, '..');
 let pass = 0, fail = 0;
 const check = (name, cond, detail) => { if (cond) { pass++; console.log(`PASS  ${name}`); } else { fail++; console.log(`FAIL  ${name}${detail ? `  ->  ${JSON.stringify(detail).slice(0, 300)}` : ''}`); } };
 
-/* ---- fake Licentic: accounts owner@acme.in and other@foo.in hold a licence, nolic@foo.in none */
+/* ---- fake Licentic: owner@acme.in and team@acme.in hold the same licence, other@foo.in another one, nolic@foo.in none */
 let licence = {};
-const ACCOUNTS = { 'owner@acme.in': 'Secret123', 'other@foo.in': 'Secret123', 'nolic@foo.in': 'Secret123' };
+const ACCOUNTS = { 'owner@acme.in': 'Secret123', 'team@acme.in': 'Secret123', 'other@foo.in': 'Secret123', 'nolic@foo.in': 'Secret123' };
 function fakeLicentic() {
   return http.createServer((req, res) => {
     let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => {
@@ -39,8 +39,9 @@ function fakeLicentic() {
       const has = who !== 'nolic@foo.in';
       const end = new Date(Date.now() + 200 * 86400000).toISOString();
       const status = licence.status || 'active';
-      const lic = { licenseKey: 'LIC-ABCD-1234-WXYZ', product: 'Tally WhatsApp Connector', licenseType: 'Yearly', status, endDate: end, maxLimits: licence.limits };
-      const full = { licenseKey: lic.licenseKey, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status, endDate: end, maxLimits: licence.limits };
+      const key = who === 'other@foo.in' ? 'LIC-OTHER-9999-QQQQ' : 'LIC-ABCD-1234-WXYZ';
+      const lic = { licenseKey: key, product: 'Tally WhatsApp Connector', licenseType: 'Yearly', status, endDate: end, maxLimits: licence.limits };
+      const full = { licenseKey: key, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status, endDate: end, maxLimits: licence.limits };
       if (req.url === '/api/renewal/my-licenses') return send(200, { licenses: { active: has && !licence.assigned ? [lic] : [], expiringSoon: [], expired: [] } });
       if (req.url === '/api/license/own-licenses') return send(200, { licenses: has ? [full] : [] });
       send(404, { message: 'not found' });
@@ -50,13 +51,13 @@ function fakeLicentic() {
 
 /* ---- the connector, fresh for each case */
 let child = null, base = '';
-async function startConnector(licPort, opts) {
+async function startConnector(licPort, opts, extraEnv = {}) {
   licence = opts;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twc-test-'));
   const port = 20000 + Math.floor(Math.random() * 20000);
   base = `http://127.0.0.1:${port}/api`;
   child = spawn(process.execPath, ['src/server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, DATA_DIR: dir, PORT: String(port), TALLY_MOCK: 'true', WA_MOCK: 'false', LICENTIC_URL: `http://127.0.0.1:${licPort}`, LICENTIC_API_URL: '', LICENTIC_PRODUCT: '', ADMIN_EMAIL: 'admin@local', ADMIN_PASSWORD: 'admin123', BACKUP_DAYS: '0' } });
+    env: { ...process.env, DATA_DIR: dir, PORT: String(port), TALLY_MOCK: 'true', WA_MOCK: 'false', LICENTIC_URL: `http://127.0.0.1:${licPort}`, LICENTIC_API_URL: '', LICENTIC_PRODUCT: '', ADMIN_EMAIL: 'admin@local', ADMIN_PASSWORD: 'admin123', BACKUP_DAYS: '0', LICENCE_OWNER: '', ...extraEnv } });
   let log = ''; child.stdout.on('data', (d) => (log += d)); child.stderr.on('data', (d) => (log += d));
   for (let i = 0; i < 60; i++) { try { await fetch(`${base}/auth/options`); return dir; } catch { await new Promise((r) => setTimeout(r, 250)); } }
   throw new Error(`connector did not start:\n${log}`);
@@ -65,8 +66,8 @@ async function stopConnector(dir) {
   if (child) { child.kill(); await new Promise((r) => child.once('exit', r)); child = null; }
   fs.rmSync(dir, { recursive: true, force: true });
 }
-async function api(method, p, body, token) {
-  const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+async function api(method, p, body, token, headers = {}) {
+  const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers }, body: body ? JSON.stringify(body) : undefined });
   return { status: r.status, ...(await r.json().catch(() => ({}))) };
 }
 const login = (email, password) => api('POST', '/auth/login', { email, password });
@@ -89,7 +90,9 @@ async function main() {
     check('plan active, 5 users and 5 numbers paid', st.active && st.users === 5 && st.numbers === 5, st);
     check('default admin switched off', (await login('admin@local', 'admin123')).status === 401);
     check('another licensed account cannot take over', (await login('other@foo.in', 'Secret123')).status === 401);
-    for (let i = 1; i <= 4; i++) check(`member ${i} added`, !!(await api('POST', '/users', { name: `M${i}`, email: `m${i}@acme.in`, password: 'Member123' }, T)).id);
+    r = await login('team@acme.in', 'Secret123');
+    check('a user assigned this licence in Licentic signs in as a member', r.user?.role === 'agent' && r.mustChange === false, r);
+    for (let i = 1; i <= 3; i++) check(`member ${i} added`, !!(await api('POST', '/users', { name: `M${i}`, email: `m${i}@acme.in`, password: 'Member123' }, T)).id);
     check('6th user refused (5 paid)', /pays for 5 users/.test((await api('POST', '/users', { name: 'M5', email: 'm5@acme.in', password: 'Member123' }, T)).error));
     check('invalid email refused', /valid email/.test((await api('POST', '/users', { name: 'X', email: 'nope', password: 'Member123' }, T)).error));
     r = await login('m1@acme.in', 'Member123');
@@ -108,6 +111,11 @@ async function main() {
     await api('PATCH', `/users/${m1.id}`, { active: false }, T);
     check('disabling frees a place', !!(await api('POST', '/users', { name: 'M5', email: 'm5@acme.in', password: 'Member123' }, T)).id);
     check('re-enabling beyond the plan refused', /pays for 5 users/.test((await api('PATCH', `/users/${m1.id}`, { active: true }, T)).error));
+    // behind Cloudflare: each visitor has their own wrong-password limit (not the Cloudflare server's address)
+    const cf = (ip) => ({ 'X-Forwarded-For': `${ip}, 172.71.4.9` });
+    for (let i = 0; i < 5; i++) await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'wrong' }, null, cf('49.36.1.2'));
+    check('visitor locked out after 5 wrong passwords', (await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'wrong' }, null, cf('49.36.1.2'))).status === 429);
+    check('another visitor through the same Cloudflare server is not', (await api('POST', '/auth/login', { email: 'm2@acme.in', password: 'Member123' }, null, cf('49.36.1.3'))).token !== undefined);
     await stopConnector(dir);
 
     console.log('\n# Bought at checkout: 2 numbers + Users add-on 3 (1 included + 2 extra)');
@@ -133,6 +141,15 @@ async function main() {
     check('the other admin is beyond the plan (limited view)', (await login('admin@local', 'Better1234')).user?.overPlan === true);
     check('signing out of Licentic keeps the owner', (await api('POST', '/license/logout', null, r.token)).owner === 'owner@acme.in');
     check('the owner can sign in again', (await login('owner@acme.in', 'Secret123')).user?.role === 'admin');
+    check('a different licence does not let in', (await login('other@foo.in', 'Secret123')).status === 401);
+    await stopConnector(dir);
+
+    console.log('\n# Seller sets LICENCE_OWNER for an installed connector');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 3 } }, { LICENCE_OWNER: 'owner@acme.in' });
+    await api('POST', '/auth/change-password', { current: 'admin123', password: 'Better1234' }, (await login('admin@local', 'admin123')).token);
+    r = await login('owner@acme.in', 'Secret123');
+    check('the owner named by the seller signs in as admin at once', r.user?.role === 'admin', r);
+    check('and the plan is linked (3 users)', (await api('GET', '/license', null, r.token)).users === 3);
   } finally {
     if (dir) await stopConnector(dir).catch(() => {});
     lic.close();

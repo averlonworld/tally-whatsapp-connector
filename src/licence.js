@@ -101,6 +101,10 @@ async function callAt(base, method, path, body, token) {
 const OWNER_KEY = 'licenceOwner';
 const lower = (e) => String(e || '').trim().toLowerCase();
 const owner = () => lower(settings.raw(OWNER_KEY) || load().email);
+/** Licence owners set by the seller for this connector (LICENCE_OWNER in its .env, several separated by commas) */
+const envOwners = () => String(process.env.LICENCE_OWNER || '').split(/[,;\s]+/).map(lower).filter(Boolean);
+/** The licence key this connector's plan uses (empty when no plan was read) */
+const linkedKey = () => load().licenseKey || '';
 const setOwner = (email) => settings.setRaw(OWNER_KEY, lower(email));
 
 /** Check a Licentic customer's email and password, and read their licences of this product, WITHOUT changing the
@@ -455,6 +459,7 @@ async function replyTicket(remoteId, message) {
 let warnedDay = '';
 function start() {
   if (!settings.raw(OWNER_KEY) && load().email) setOwner(load().email); // installs from before the owner was kept
+  if (envOwners().length) console.log(`  Licence owner(s) from LICENCE_OWNER: ${envOwners().join(', ')}`);
   applyState();
   if (!configured()) console.warn('  Subscription: LICENTIC_PRODUCT is not set in .env, so WhatsApp sending is paused.');
   setTimeout(() => check().catch(() => {}), 4000);
@@ -469,4 +474,4 @@ function start() {
 }
 
 module.exports = { numberLimit, userLimit, assertUserSeat, paidUsers, applyState, configured, start, check, status, login, register, logout, plans, submitTicket, syncTickets, replyTicket, assertActive,
-  verifyCustomer, adopt, owner, portal: () => URL_, _test: { usersOf, numbersOf, limitsOf, matchesProduct } };
+  verifyCustomer, adopt, owner, envOwners, linkedKey, usable, portal: () => URL_, _test: { usersOf, numbersOf, limitsOf, matchesProduct } };
