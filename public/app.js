@@ -108,7 +108,13 @@ const tick = (s) => ({ pending: '🕓', sent: '✓', delivered: '✓✓', read: 
 const isAdmin = () => me?.role === 'admin';
 
 async function api(path, opts = {}) {
-  const res = await fetch('/api' + path, { ...opts, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined });
+  // readings from Tally get an answer or a clear message within 90 s (the server gives up on Tally sooner)
+  const limit = opts.timeout ?? (/^\/(tally|documents)\//.test(path) ? 90000 : 0);
+  const ctrl = limit ? new AbortController() : null; const timer = limit ? setTimeout(() => ctrl.abort(), limit) : null;
+  let res;
+  try { res = await fetch('/api' + path, { ...opts, signal: ctrl?.signal, headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token }, body: opts.body ? JSON.stringify(opts.body) : undefined }); }
+  catch (e) { if (e.name === 'AbortError') throw new Error(`Tally did not answer within ${Math.round(limit / 1000)} seconds. Check that Tally is open with the company and not waiting in a voucher or message box, then retry.`); throw new Error('The connector cannot be reached. Check the internet connection.'); }
+  finally { clearTimeout(timer); }
   if (res.status === 401 && path !== '/auth/login') { logout(); throw new Error('Session expired, please log in again'); }
   if (res.status === 403 && path !== '/auth/change-password' && (await res.clone().json().catch(() => ({}))).mustChange) { logout(); throw new Error('Sign in again and set your own password'); }
   // the plan now pays for fewer users and this admin is beyond them: switch to the limited view (plan, team, support)
@@ -577,11 +583,17 @@ async function tabVouchers(params) {
       <div class="f1"><label class="f">Search</label><input id="vq" placeholder="Party or voucher no."></div>
       <div><label class="f">Show</label><div class="seg" id="sentF"><button data-k="all" class="on">All</button><button data-k="unsent">Not sent</button></div></div>
     </div></div><div class="card p0" style="margin-top:16px"><div id="vlist" style="padding:18px">${loading()}</div></div><div id="vbulk"></div>`;
-  let data = [];
+  let data = []; let seq = 0;
   const load = async () => {
-    $('#vlist').innerHTML = `<div style="padding:18px">${loading()}</div>`;
-    try { data = await api(`/tally/vouchers?type=${encodeURIComponent(st.type)}&from=${st.from}&to=${st.to}`); draw(); }
-    catch (e) { $('#vlist').innerHTML = empty('alert', 'Could not load from Tally', esc(e.message), `<button class="sec" onclick="location.reload()">${ic('refresh')} Retry</button>`); }
+    const mine = ++seq; // a later click (another period or type) wins over an earlier, slower answer
+    $('#vlist').innerHTML = `<div style="padding:18px">${loading()}<p class="mut hidden" id="vslow" style="margin:10px 0 0">${ic('clock')} Reading vouchers from Tally… A long period or a busy Tally takes longer.</p></div>`;
+    const slow = setTimeout(() => $('#vslow')?.classList.remove('hidden'), 6000);
+    try { const d = await api(`/tally/vouchers?type=${encodeURIComponent(st.type)}&from=${st.from}&to=${st.to}`); if (mine !== seq) return; data = d; draw(); }
+    catch (e) {
+      if (mine !== seq) return;
+      $('#vlist').innerHTML = empty('alert', 'Could not load from Tally', esc(e.message), `<button class="sec" id="vretry">${ic('refresh')} Retry</button>`);
+      $('#vretry').onclick = load;
+    } finally { clearTimeout(slow); }
   };
   const draw = () => {
     const q = st.q.toLowerCase();
