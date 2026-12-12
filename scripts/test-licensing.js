@@ -1,0 +1,143 @@
+/**
+ * Licensing, sign-in and team tests against a fake Licentic (nothing real is contacted, no real data is touched).
+ *
+ *   npm test
+ *
+ * Starts a fake Licentic on a free port, then the connector with demo Tally and a temporary data folder for each case,
+ * and checks: the licence owner signs in with their Licentic account, users paid follow the licence (user-limit,
+ * dashboard-users add-on, list-shaped limits, capital-letter status), seats are enforced, admins cannot lock
+ * themselves out, role changes apply at once, and an installed connector cannot be claimed by a stranger.
+ */
+const http = require('http');
+const os = require('os');
+const fs = require('fs');
+const path = require('path');
+const { spawn } = require('child_process');
+
+const ROOT = path.join(__dirname, '..');
+let pass = 0, fail = 0;
+const check = (name, cond, detail) => { if (cond) { pass++; console.log(`PASS  ${name}`); } else { fail++; console.log(`FAIL  ${name}${detail ? `  ->  ${JSON.stringify(detail).slice(0, 300)}` : ''}`); } };
+
+/* ---- fake Licentic: accounts owner@acme.in and other@foo.in hold a licence, nolic@foo.in none */
+let licence = {};
+const ACCOUNTS = { 'owner@acme.in': 'Secret123', 'other@foo.in': 'Secret123', 'nolic@foo.in': 'Secret123' };
+function fakeLicentic() {
+  return http.createServer((req, res) => {
+    let body = ''; req.on('data', (c) => (body += c)); req.on('end', () => {
+      const b = body ? JSON.parse(body) : {};
+      const send = (code, o, h = {}) => { res.writeHead(code, { 'Content-Type': 'application/json', ...h }); res.end(JSON.stringify(o)); };
+      const tok = (req.headers.authorization || '').slice(7);
+      if (req.url === '/api/user/login') {
+        if (ACCOUNTS[b.email] !== b.password) return send(401, { message: 'Invalid email or password' });
+        return send(200, { token: `T:${b.email}`, user: { email: b.email, name: 'Acme Owner' } }, { 'Set-Cookie': `refreshToken=R:${b.email}; HttpOnly` });
+      }
+      if (req.url === '/api/user/refresh') return send(200, { token: `T:${String(b.refreshToken).slice(2)}` });
+      if (req.url === '/api/user/logout') return send(200, {});
+      if (req.url.startsWith('/api/public/pricing')) return send(200, { plans: [] });
+      const who = tok.startsWith('T:') ? tok.slice(2) : null;
+      if (!who) return send(401, { message: 'unauthorized' });
+      const has = who !== 'nolic@foo.in';
+      const end = new Date(Date.now() + 200 * 86400000).toISOString();
+      const status = licence.status || 'active';
+      const lic = { licenseKey: 'LIC-ABCD-1234-WXYZ', product: 'Tally WhatsApp Connector', licenseType: 'Yearly', status, endDate: end, maxLimits: licence.limits };
+      const full = { licenseKey: lic.licenseKey, productId: { name: 'Tally WhatsApp Connector' }, licenseTypeId: { name: 'Yearly' }, status, endDate: end, maxLimits: licence.limits };
+      if (req.url === '/api/renewal/my-licenses') return send(200, { licenses: { active: has && !licence.assigned ? [lic] : [], expiringSoon: [], expired: [] } });
+      if (req.url === '/api/license/own-licenses') return send(200, { licenses: has ? [full] : [] });
+      send(404, { message: 'not found' });
+    });
+  });
+}
+
+/* ---- the connector, fresh for each case */
+let child = null, base = '';
+async function startConnector(licPort, opts) {
+  licence = opts;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'twc-test-'));
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  base = `http://127.0.0.1:${port}/api`;
+  child = spawn(process.execPath, ['src/server.js'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, DATA_DIR: dir, PORT: String(port), TALLY_MOCK: 'true', WA_MOCK: 'false', LICENTIC_URL: `http://127.0.0.1:${licPort}`, LICENTIC_API_URL: '', LICENTIC_PRODUCT: '', ADMIN_EMAIL: 'admin@local', ADMIN_PASSWORD: 'admin123', BACKUP_DAYS: '0' } });
+  let log = ''; child.stdout.on('data', (d) => (log += d)); child.stderr.on('data', (d) => (log += d));
+  for (let i = 0; i < 60; i++) { try { await fetch(`${base}/auth/options`); return dir; } catch { await new Promise((r) => setTimeout(r, 250)); } }
+  throw new Error(`connector did not start:\n${log}`);
+}
+async function stopConnector(dir) {
+  if (child) { child.kill(); await new Promise((r) => child.once('exit', r)); child = null; }
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+async function api(method, p, body, token) {
+  const r = await fetch(base + p, { method, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return { status: r.status, ...(await r.json().catch(() => ({}))) };
+}
+const login = (email, password) => api('POST', '/auth/login', { email, password });
+
+async function main() {
+  const lic = fakeLicentic();
+  await new Promise((r) => lic.listen(0, '127.0.0.1', r));
+  const licPort = lic.address().port;
+  let dir;
+  try {
+    console.log('\n# Licence assigned by hand in Licentic (user-limit 5), new connector');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 5 }, assigned: true });
+    check('first run offered', (await api('GET', '/auth/options')).firstRun === true);
+    check('account without a plan cannot claim', /no active plan/.test((await login('nolic@foo.in', 'Secret123')).error));
+    check('wrong Licentic password refused', (await login('owner@acme.in', 'nope')).status === 401);
+    let r = await login('owner@acme.in', 'Secret123');
+    check('licence owner signs in as admin with the Licentic account', r.user?.role === 'admin' && r.mustChange === false, r);
+    const T = r.token;
+    let st = await api('GET', '/license', null, T);
+    check('plan active, 5 users and 5 numbers paid', st.active && st.users === 5 && st.numbers === 5, st);
+    check('default admin switched off', (await login('admin@local', 'admin123')).status === 401);
+    check('another licensed account cannot take over', (await login('other@foo.in', 'Secret123')).status === 401);
+    for (let i = 1; i <= 4; i++) check(`member ${i} added`, !!(await api('POST', '/users', { name: `M${i}`, email: `m${i}@acme.in`, password: 'Member123' }, T)).id);
+    check('6th user refused (5 paid)', /pays for 5 users/.test((await api('POST', '/users', { name: 'M5', email: 'm5@acme.in', password: 'Member123' }, T)).error));
+    check('invalid email refused', /valid email/.test((await api('POST', '/users', { name: 'X', email: 'nope', password: 'Member123' }, T)).error));
+    r = await login('m1@acme.in', 'Member123');
+    check('member signs in and must choose a password', r.mustChange === true && !!r.token, r);
+    const MT = (await api('POST', '/auth/change-password', { current: 'Member123', password: 'Mine12345' }, r.token)).token;
+    check('member works after choosing a password', (await api('GET', '/me', null, MT)).role === 'agent');
+    check('member cannot add users', (await api('POST', '/users', { name: 'Z', email: 'z@acme.in', password: 'Member123' }, MT)).status === 403);
+    const me = await api('GET', '/me', null, T);
+    check('admin cannot disable themselves', /cannot remove your own/.test((await api('PATCH', `/users/${me.id}`, { active: false }, T)).error));
+    const users = await api('GET', '/users', null, T); const m1 = (Array.isArray(users) ? users : Object.values(users)).find((u) => u.email === 'm1@acme.in');
+    await api('PATCH', `/users/${m1.id}`, { role: 'admin' }, T);
+    check('promotion applies to an open session at once', (await api('GET', '/bridge', null, MT)).status === 200);
+    await api('PATCH', `/users/${m1.id}`, { role: 'agent' }, T);
+    check('demotion applies to an open session at once', (await api('GET', '/bridge', null, MT)).status === 403);
+    check('unknown user: 404', (await api('PATCH', '/users/9999', { name: 'x' }, T)).status === 404);
+    await api('PATCH', `/users/${m1.id}`, { active: false }, T);
+    check('disabling frees a place', !!(await api('POST', '/users', { name: 'M5', email: 'm5@acme.in', password: 'Member123' }, T)).id);
+    check('re-enabling beyond the plan refused', /pays for 5 users/.test((await api('PATCH', `/users/${m1.id}`, { active: true }, T)).error));
+    await stopConnector(dir);
+
+    console.log('\n# Bought at checkout: 2 numbers + Users add-on 3 (1 included + 2 extra)');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 2, 'dashboard-users': 3 } });
+    st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
+    check('2 numbers, 4 users (2 included + 2 extra)', st.numbers === 2 && st.users === 4, st);
+    await stopConnector(dir);
+
+    console.log('\n# Limits as a list, status in capitals');
+    dir = await startConnector(licPort, { limits: [{ slug: 'user-limit', value: 3 }], status: 'ACTIVE' });
+    st = await api('GET', '/license', null, (await login('owner@acme.in', 'Secret123')).token);
+    check('active, 3 users', st.active && st.users === 3, st);
+    await stopConnector(dir);
+
+    console.log('\n# Installed connector (admin chose a password), plan for 1 user');
+    dir = await startConnector(licPort, { limits: { 'user-limit': 1 } });
+    const A = (await api('POST', '/auth/change-password', { current: 'admin123', password: 'Better1234' }, (await login('admin@local', 'admin123')).token)).token;
+    check('no first run once an admin is set up', (await api('GET', '/auth/options')).firstRun === false);
+    check('a licensed stranger cannot claim it', (await login('owner@acme.in', 'Secret123')).status === 401);
+    check('admin links Licentic on the Subscription page', (await api('POST', '/license/login', { email: 'owner@acme.in', password: 'Secret123' }, A)).active === true);
+    r = await login('owner@acme.in', 'Secret123');
+    check('then the owner signs in with Licentic and takes the paid place', r.user?.role === 'admin' && r.user.overPlan === false, r);
+    check('the other admin is beyond the plan (limited view)', (await login('admin@local', 'Better1234')).user?.overPlan === true);
+    check('signing out of Licentic keeps the owner', (await api('POST', '/license/logout', null, r.token)).owner === 'owner@acme.in');
+    check('the owner can sign in again', (await login('owner@acme.in', 'Secret123')).user?.role === 'admin');
+  } finally {
+    if (dir) await stopConnector(dir).catch(() => {});
+    lic.close();
+  }
+  console.log(`\n${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}
+main().catch((e) => { console.error(e); if (child) child.kill(); process.exit(1); });

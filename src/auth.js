@@ -44,28 +44,102 @@ setInterval(() => { for (const k of fails.keys()) if (!recent(k).length) fails.d
 const DUMMY = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10); // same work when the email does not exist
 const sign = (u) => jwt.sign({ id: u.id, role: u.role, name: u.name }, SECRET, { expiresIn: '7d' });
 
-/** Sign in. Returns { token, user, mustChange } or throws { status, message } */
-function login(email, password, ip = '') {
+const err = (message, status) => Object.assign(new Error(message), { status });
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/** Sign in. Returns { token, user, mustChange }, or { mfaRequired, mfaToken } when Licentic asks for a code; throws { status, message }.
+ *  The email and password of a dashboard user, or else of the Licentic account the licence was issued to (licenceSignIn). */
+async function login(email, password, ip = '', { code, mfaToken } = {}) {
   email = String(email || '').trim().toLowerCase();
+  if (mfaToken) return licenceSignIn({ code, mfaToken }, ip); // second step of a Licentic sign-in
   const wait = lockedFor(email, ip);
-  if (wait) throw Object.assign(new Error(`Too many attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`), { status: 429 });
+  if (wait) throw err(`Too many attempts. Try again in ${wait} minute${wait === 1 ? '' : 's'}.`, 429);
   const u = email && db.prepare('SELECT * FROM users WHERE lower(email)=? AND active=1').get(email);
   const ok = bcrypt.compareSync(String(password || ''), u ? u.password : DUMMY);
   if (!u || !ok) {
+    if (password && licenceSignInAllowed(email)) {
+      const r = await licenceSignIn({ email, password }, ip, { quiet: true, hasLocal: !!u });
+      if (r) return r;
+    }
     noteFail(email, ip);
     console.warn(`[auth] failed sign-in for "${email}" from ${ip || '?'}`);
-    throw Object.assign(new Error('Incorrect email or password.'), { status: 401 });
+    throw err('Incorrect email or password.', 401);
   }
   fails.delete(`e:${email}|${ip}`);
+  return finish(u);
+}
+
+/** The session for a user whose password (or Licentic account) was checked */
+function finish(u, { viaLicence = false } = {}) {
   // per-user plan: members beyond the users the plan pays for cannot sign in. An admin always can (else nobody
   // could add users or free a place), but only into Subscription, Team and Support (see requireAuth)
   const seat = require('./licence').userLimit(u.id);
-  if (seat && u.role !== 'admin') throw Object.assign(new Error(seat), { status: 403 });
+  if (seat && u.role !== 'admin') throw err(seat, 403);
   db.prepare("UPDATE users SET last_login=datetime('now') WHERE id=?").run(u.id);
-  const mustChange = !!u.must_change || isDefaultPassword(u.password);
+  const mustChange = !viaLicence && (!!u.must_change || isDefaultPassword(u.password));
   // the server holds this session to "change your password" only (requireAuth), not just the dashboard
   if (mustChange && !u.must_change) db.prepare('UPDATE users SET must_change=1 WHERE id=?').run(u.id);
   return { token: sign(u), user: { id: u.id, name: u.name, email: u.email, role: u.role, overPlan: !!seat }, mustChange };
+}
+
+/* ---- Sign in with the Licentic account the licence was issued to ("licence owner").
+   The owner always gets in as an admin (their dashboard user is made, re-enabled or made admin as needed), so the
+   customer who was assigned a licence can sign in without anyone creating an account first. Allowed for:
+   - the licence owner's email (the Licentic account this connector is linked to), or
+   - a new connector (no admin has set their own password yet, nobody linked): the first Licentic account with an active
+     plan for this product claims it, and the default admin account with the printed password is switched off. */
+const freshInstall = () => !db.prepare("SELECT 1 FROM users WHERE role='admin' AND active=1 AND must_change=0").get();
+function licenceSignInAllowed(email) {
+  const lic = require('./licence');
+  if (!lic.configured() || !EMAIL_RE.test(String(email || ''))) return false;
+  const owner = lic.owner();
+  return owner ? owner === String(email).toLowerCase() : freshInstall();
+}
+const mask = (e) => String(e || '').replace(/^(.{2})[^@]*(@.*)$/, (m, a, b) => a + '•••' + b);
+async function licenceSignIn(creds, ip, { quiet = false, hasLocal = false } = {}) {
+  const lic = require('./licence');
+  const key = creds.email ? `e:${creds.email}|${ip}` : `ip:${ip}`;
+  let sess;
+  try { sess = await lic.verifyCustomer(creds); } catch (e) {
+    if (e.status) { if (quiet) return null; noteFail(creds.email || '', ip); throw err(creds.mfaToken ? 'The code is not correct or has expired. Sign in again.' : 'Incorrect email or password.', 401); }
+    // Licentic cannot be reached: a dashboard user with a wrong password just gets "incorrect"
+    if (quiet && hasLocal) return null;
+    throw err(`Could not check your Licentic account: ${e.message}`, 503);
+  }
+  if (sess.mfaRequired) return { mfaRequired: true, mfaToken: sess.mfaToken };
+  if (!licenceSignInAllowed(sess.email)) {
+    const owner = lic.owner();
+    throw err(owner ? `This connector belongs to another Licentic account (${mask(owner)}). Sign in with that account, or with the email and password your admin gave you.`
+      : 'This connector is already set up. Sign in with the email and password your admin gave you.', 403);
+  }
+  if (!lic.owner() && !sess.usable) {
+    throw err(sess.licenceError ? `Signed in to Licentic, but your plan could not be read: ${sess.licenceError}`
+      : 'Your Licentic account has no active plan for Tally WhatsApp Connector yet. Buy a plan (or ask your provider to assign one to this email), then sign in again.', 403);
+  }
+  fails.delete(key);
+  await lic.adopt(sess); // link the connector to this account and read the plan (users, numbers, end date)
+  const u = ownerUser(sess.email, sess.name);
+  console.log(`[auth] licence owner "${sess.email}" signed in with their Licentic account from ${ip || '?'}`);
+  return finish(u, { viaLicence: true });
+}
+/** The licence owner's dashboard user: made, re-enabled and made admin when needed */
+function ownerUser(email, name) {
+  let u = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(email);
+  if (!u) {
+    const id = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,0)')
+      .run(String(name || email.split('@')[0]).trim().slice(0, 80), email, bcrypt.hashSync(crypto.randomBytes(24).toString('base64url'), 10), 'admin').lastInsertRowid;
+    console.log(`[auth] admin account made for the licence owner "${email}"`);
+    u = db.prepare('SELECT * FROM users WHERE id=?').get(id);
+  } else if (!u.active || u.role !== 'admin' || u.must_change) {
+    db.prepare('UPDATE users SET active=1, role=?, must_change=0 WHERE id=?').run('admin', u.id);
+    u = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+  }
+  // the default admin (printed password, never changed) is not needed any more: switch it off
+  const config = require('./config');
+  const def = db.prepare("SELECT id, password FROM users WHERE lower(email)=lower(?) AND role='admin' AND active=1 AND must_change=1 AND id!=?").get(config.adminEmail, u.id);
+  if (def) { db.prepare('UPDATE users SET active=0 WHERE id=?').run(def.id); console.log(`[auth] default admin "${config.adminEmail}" switched off (the licence owner is the admin now)`); }
+  require('./inbox').syncRooms?.();
+  return u;
 }
 
 /** Change one's own password (needs the current one) */
@@ -161,7 +235,8 @@ function verify(token) {
     const over = !!require('./licence').userLimit(p.id); // beyond the paid users (plan reduced)
     if (over && u.role !== 'admin') return null; // a member is signed out; an admin keeps a limited session
     if (u.pw_changed_at && p.iat < Math.floor(Date.parse(u.pw_changed_at.replace(' ', 'T') + 'Z') / 1000)) return null;
-    return { ...p, mustChange: !!u.must_change, overPlan: over };
+    // the role in force now, not the one written in the session when it was made (a demoted admin loses admin at once)
+    return { ...p, role: u.role, mustChange: !!u.must_change, overPlan: over };
   } catch { return null; }
 }
 
@@ -188,4 +263,4 @@ function requireAdmin(req, res, next) {
   next();
 }
 
-module.exports = { login, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };
+module.exports = { login, licenceSignInAllowed, freshInstall, changePassword, setPassword, passwordProblem, requestReset, checkReset, resetWithToken, emailReady: mailer.configured, sign, verify, requireAuth, requireAdmin };

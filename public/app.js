@@ -146,31 +146,47 @@ function wireAuthForm(root) {
 const authError = (msg) => { const el = $('#authErr'); el.innerHTML = msg ? `${ic('alert')}<span>${esc(msg)}</span>` : ''; el.classList.toggle('hidden', !msg); };
 function busy(btn, on, label) { btn.disabled = on; btn.innerHTML = on ? `<span class="spin"></span> ${label}` : label; }
 
+let authOpts = null; // { emailReset, licence, firstRun } from the server
 function renderLogin(notice = '') {
+  if (!authOpts) fetch('/api/auth/options').then((r) => r.json()).then((o) => { authOpts = o; if ($('#lform') && $('#lemail').value === lastEmail() && !$('#lpass').value) renderLogin(notice); }).catch(() => { authOpts = {}; });
+  const first = authOpts?.firstRun;
   $('#root').innerHTML = authShell(`<form class="card auth-card" id="lform" novalidate>
-      ${authHead('Sign in', 'to your Tally WhatsApp Connector')}
+      ${authHead(first ? 'Welcome' : 'Sign in', first ? 'Set up your Tally WhatsApp Connector' : 'to your Tally WhatsApp Connector')}
       ${notice ? `<div class="auth-note">${ic('info')}<span>${esc(notice)}</span></div>` : ''}
+      ${first ? `<div class="auth-note">${ic('lock')}<span>First time here? Sign in with the <b>Licentic account your licence was issued to</b> (its email and password). You become the admin and your plan is linked at once.</span></div>` : ''}
       <div id="authErr" class="auth-alert hidden" role="alert" aria-live="assertive"></div>
       <label class="f" for="lemail">Email</label>
       <input id="lemail" type="email" value="${esc(lastEmail())}" placeholder="name@company.com" autocomplete="username" required maxlength="254" spellcheck="false" autocapitalize="off">
       ${pwField('lpass', 'Password', 'current-password', '<a href="#" id="lforgot" class="auth-link">Forgot password?</a>')}
       <div id="authCaps" class="auth-caps hidden">${ic('alert')} Caps Lock is on</div>
+      <div id="lmfa" class="hidden"><label class="f" for="lcode">Code from your authenticator app</label>
+      <input id="lcode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" spellcheck="false"></div>
       <button type="submit" id="lbtn" class="auth-btn">Sign in</button>
+      ${authOpts?.licence && !first ? `<div class="mut" style="font-size:12px;margin-top:10px;text-align:center">Licence owner? Your Licentic email and password also work here.</div>` : ''}
       <div class="auth-foot">${ic('lock')}<span>Your connection is encrypted. You stay signed in on this browser for 7 days.</span></div>
     </form>`);
+  let mfaToken = null;
   const f = $('#lform'); wireAuthForm(f);
   f.onsubmit = async (e) => {
     e.preventDefault(); authError('');
     const email = $('#lemail').value.trim(), password = $('#lpass').value;
-    if (!/^[^\s@]+@[^\s@]+$/.test(email)) { authError('Enter a valid email address.'); return $('#lemail').focus(); }
-    if (!password) { authError('Enter your password.'); return $('#lpass').focus(); }
+    if (!mfaToken && !/^[^\s@]+@[^\s@]+$/.test(email)) { authError('Enter a valid email address.'); return $('#lemail').focus(); }
+    if (!mfaToken && !password) { authError('Enter your password.'); return $('#lpass').focus(); }
+    if (mfaToken && !$('#lcode').value.trim()) { authError('Enter the code from your authenticator app.'); return $('#lcode').focus(); }
     busy($('#lbtn'), true, 'Signing in…');
     try {
-      const d = await api('/auth/login', { method: 'POST', body: { email, password } });
+      const d = await api('/auth/login', { method: 'POST', body: mfaToken ? { mfaToken, code: $('#lcode').value.trim() } : { email, password } });
+      if (d.mfaRequired) { // Licentic asks for a code (licence owner signing in with their Licentic account)
+        mfaToken = d.mfaToken; $('#lmfa').classList.remove('hidden'); busy($('#lbtn'), false, 'Verify and sign in'); return $('#lcode').focus();
+      }
       try { localStorage.setItem('lastEmail', d.user.email || email); } catch { /* */ }
       if (d.mustChange) return renderSetPassword(d, password);
       startSession(d);
-    } catch (err) { authError(err.message); busy($('#lbtn'), false, 'Sign in'); $('#lpass').select(); }
+    } catch (err) {
+      authError(err.message); busy($('#lbtn'), false, 'Sign in');
+      if (mfaToken) { mfaToken = null; $('#lmfa').classList.add('hidden'); $('#lcode').value = ''; }
+      $('#lpass').select();
+    }
   };
   $('#lforgot').onclick = (e) => { e.preventDefault(); renderForgot($('#lemail').value.trim()); };
   ($('#lemail').value ? $('#lpass') : $('#lemail')).focus();
@@ -1218,9 +1234,10 @@ async function pageSubscription() {
       <div class="mut" style="font-size:12px">YOUR PLAN</div><h2 style="margin:2px 0 6px">${esc(lic.plan || 'No plan yet')} ${lic.active ? '<span class="pill ok">Active</span>' : '<span class="pill bad">Not active</span>'}</h2>
       ${lic.endDate ? `<div>${lic.daysLeft !== null && lic.daysLeft <= 0 ? 'Ended on' : 'Valid till'} <b>${esc(lic.endText)}</b>${lic.daysLeft > 0 ? ` · ${lic.daysLeft} day${lic.daysLeft === 1 ? '' : 's'} left` : ''}${lic.autoRenew ? ' · auto-renew on' : ''}</div>` : ''}
       <div class="mut" style="font-size:12.5px;margin-top:6px">Account: ${esc(lic.email)}${lic.licenseKey ? ` · Licence ${esc(lic.licenseKey)}` : ''}${lic.lastCheck ? ` · checked ${ago(lic.lastCheck)}` : ''}</div>
-      ${lic.users ? `<div style="margin-top:6px">${ic('users')} Users: <b>${lic.users} paid</b> (${lic.includedUsers || 1} included${lic.extraUsers ? ` + ${lic.extraUsers} extra` : ''}) · ${lic.usersUsed} active${lic.usersUsed > lic.users ? ` <span class="pill bad">${lic.usersUsed - lic.users} cannot sign in</span>` : ''}</div>` : ''}
+      ${lic.users ? `<div style="margin-top:6px">${ic('users')} Users: <b>${lic.users} paid</b> (${lic.includedUsers || 1} included with the WhatsApp number${lic.numbers === 1 ? '' : 's'}${lic.extraUsers ? ` + ${lic.extraUsers} extra` : ''}) · ${lic.usersUsed} active${lic.usersUsed > lic.users ? ` <span class="pill bad">${lic.usersUsed - lic.users} cannot sign in</span>` : ''}</div>` : ''}
+      ${lic.owner ? `<div class="mut" style="font-size:12.5px;margin-top:4px">${ic('lock')} Licence owner <b>${esc(lic.owner)}</b> can always sign in to this dashboard as admin with the Licentic password.</div>` : ''}
       ${lic.numbers ? `<div style="margin-top:4px">${ic('phone')} WhatsApp numbers: <b>${lic.numbers} paid</b> · ${lic.numbersUsed} set up${lic.numbersUsed > lic.numbers ? ` <span class="pill bad">${lic.numbersUsed - lic.numbers} paused</span>` : ''}</div>` : ''}
-      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies. It is priced per WhatsApp number and includes ${lic.includedUsers || 1} user (dashboard login); buy more numbers and users in the Licentic portal, then press <b>Check again</b>.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
+      <div class="mut" style="font-size:12.5px;margin-top:4px">${ic('book')} One plan covers one Tally serial number with all its companies. It is priced per WhatsApp number and each number includes ${lic.usersPerNumber ?? 1} user (dashboard login); buy more numbers and users in the Licentic portal, then press <b>Check again</b>.${lic.boundSerial ? ` This plan: Tally serial <b>${esc(lic.boundSerial)}</b>.` : ''}${lic.tallySerial && lic.tallySerial !== lic.boundSerial ? ` This Tally: serial <b>${esc(lic.tallySerial)}</b>.` : ''}${!lic.tallySerial ? ' Open TallyPrime with a company to link the plan to its serial number.' : ''}</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;flex:0 1 auto;max-width:100%">${admin && lic.active ? `<a class="btn" id="lcUsers" href="${esc(lic.addUsersUrl || lic.portalUrl)}" target="_blank" rel="noopener" title="Opens your licence in the Licentic portal: sign in, choose how many, pay online">${ic('plus')} Add users</a><a class="btn" id="lcAdd" href="${esc(lic.addNumbersUrl || lic.portalUrl)}" target="_blank" rel="noopener" title="Opens your licence in the Licentic portal: sign in, choose how many, pay online">${ic('plus')} Add WhatsApp numbers</a>` : ''}<button class="sec" id="lcCheck">${ic('refresh')} Check again</button><a class="btn sec" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener">${ic('link')} Licentic portal</a>${admin ? `<button class="ghost" id="lcOut">Sign out</button>` : ''}</div></div>
     ${!lic.active ? `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--red-l, #fde8e8);color:var(--red, #b91c1c)"><b>WhatsApp is paused.</b> ${esc(lic.message)} Queued documents go out automatically once the plan is active.</div>` : ''}
     ${lic.notice ? `<div class="hint" style="margin-top:8px">${esc(lic.notice)}</div>` : ''}</div>`;
@@ -1274,7 +1291,7 @@ async function pageSubscription() {
         <div class="mut" style="font-size:12px">${t ? `${money(t.total)} incl. GST · ` : ''}valid ${p.fixedDays} days · one ${esc(per)} each</div>`
         : `<div style="font-size:20px;font-weight:700">${y ? money(y.perMonth || (y.total / 12)) : money(m?.total ?? p.price)}<span class="mut" style="font-size:12px;font-weight:400"> / month</span></div>
         ${y ? `<div class="mut" style="font-size:12px">${money(y.total)} billed yearly incl. GST${y.discountPct ? ` · save ${y.discountPct}%` : ''}</div>` : ''}`}
-        <div class="mut" style="font-size:12px">Per WhatsApp number · includes ${lic.includedUsers || 1} user (login)${(p.userPrice ?? lic.userPrice) ? ` · extra users ₹${Number(p.userPrice ?? lic.userPrice).toLocaleString('en-IN')} + GST / ${p.fixedDays ? esc(termText) : 'month'}` : ''}</div>
+        <div class="mut" style="font-size:12px">Per WhatsApp number · includes ${lic.usersPerNumber ?? 1} user (login)${(p.userPrice ?? lic.userPrice) ? ` · extra users ₹${Number(p.userPrice ?? lic.userPrice).toLocaleString('en-IN')} + GST / ${p.fixedDays ? esc(termText) : 'month'}` : ''}</div>
         <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 6).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
         ${cur && lic.active ? `<a class="btn sec" style="margin-top:auto;text-align:center" href="${esc(lic.portalUrl)}" target="_blank" rel="noopener" title="Sign in to the Licentic portal and use Renew now (your users and numbers carry over)">Renew in Licentic portal</a>`
         : p.checkoutUrl ? `<a class="btn${cur ? ' sec' : ''}" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">${cur ? 'Renew' : 'Buy'} ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px;margin-top:auto">Contact us for this plan</span>'}</div>`; }).join('')}</div>`
@@ -1323,8 +1340,9 @@ async function pageSupport() {
 
 /* ---------- Team ---------- */
 async function pageTeam() {
-  users = await api('/users');
-  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center"><h3 class="grow" style="margin:0">${users.length} team member${users.length > 1 ? 's' : ''}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'}</span>` : ''}</h3>${isAdmin() ? `<button id="uadd">${ic('plus')} Add member</button>` : ''}</div>
+  [users, lic] = await Promise.all([api('/users'), api('/license').catch(() => lic)]);
+  const activeN = users.filter((u) => u.active).length; const full = !!lic.users && activeN >= lic.users;
+  $('#main').innerHTML = `<div class="card p0"><div style="padding:16px 18px;display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h3 class="grow" style="margin:0">${users.length} team member${users.length === 1 ? '' : 's'}${lic.users ? `<span class="mut" style="font-size:13px;font-weight:400"> · ${activeN} of ${lic.users} paid user${lic.users === 1 ? '' : 's'} in use</span>` : ''}</h3>${isAdmin() ? `${full ? `<a class="btn sec" href="#subscription" title="Every paid user place is taken">${ic('plus')} Add users to the plan</a>` : ''}<button id="uadd"${full ? ' class="sec"' : ''}>${ic('plus')} Add member</button>` : ''}</div>
     <table class="tbl"><thead><tr><th>Member</th><th>Role</th><th>Open chats</th><th>Messages sent</th><th>Status</th><th></th></tr></thead><tbody>
     ${users.map((u) => `<tr><td><div style="display:flex;gap:10px;align-items:center">${avatar(u.name)}<div><b>${esc(u.name)}</b>${u.id === me.id ? ' <span class="pill">You</span>' : ''}<div class="mut" style="font-size:12px">${esc(u.email)}</div></div></div></td>
       <td>${u.role === 'admin' ? '<span class="pill blue">Admin</span>' : '<span class="pill">Agent</span>'}</td><td>${u.open_chats}</td><td>${u.sent}</td><td>${!u.active ? '<span class="pill bad">Disabled</span>' : u.overPlan ? `<span class="pill bad" title="Beyond the users your plan pays for: ${u.role === 'admin' ? 'can sign in only to Subscription, Team and Support' : 'cannot sign in'}. Add users under Subscription, or disable a member.">Not in plan</span>` : '<span class="pill ok">Active</span>'}</td>
@@ -1333,13 +1351,15 @@ async function pageTeam() {
     <div class="card"><h3>Roles</h3><div class="grid g2"><div><b>Admin</b><p class="mut" style="margin:4px 0 0">Everything, including the subscription, automation, settings, team and every WhatsApp number with all its chats.</p></div><div><b>Agent</b><p class="mut" style="margin:4px 0 0">Send documents and reply to chats on the WhatsApp numbers an admin gives them: all chats of a number, or its unassigned chats and chats assigned to them. Their own WhatsApp, if linked, is theirs to see.</p></div></div>
       ${isAdmin() ? `<p class="hint" style="margin-bottom:0">${ic('phone')} Choose who sees which number in <a href="#settings?tab=numbers">Settings → WhatsApp numbers</a>.</p>` : ''}</div>`;
   $('#uadd')?.addEventListener('click', () => {
-    const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un"><label class="f">Email (login)</label><input id="ue" type="email"><label class="f">Password</label><input id="up" type="password">
+    if (full) return toast(`Your plan pays for ${lic.users} user${lic.users === 1 ? '' : 's'} and all are in use. Add users under Subscription, or disable a member first.`, 'err');
+    const m = modal({ title: 'Add team member', body: `<label class="f">Full name</label><input id="un" maxlength="80"><label class="f">Email (login)</label><input id="ue" type="email" maxlength="254"><label class="f">First password</label><input id="up" type="password" maxlength="128" autocomplete="new-password">
+      <div class="hint">At least 8 characters with letters and numbers. They choose their own password at the first sign-in.</div>
       <label class="f">Role</label><select id="ur"><option value="agent">Agent: chats & sending</option><option value="admin">Admin: full access</option></select>`, foot: '<button class="sec" data-c>Cancel</button><button data-ok>Add member</button>' });
     $('[data-c]', m.el).onclick = () => m.close();
     $('[data-ok]', m.el).onclick = async () => { try { await api('/users', { method: 'POST', body: { name: $('#un').value, email: $('#ue').value, password: $('#up').value, role: $('#ur').value } }); m.close(); toast('Member added', 'ok'); pageTeam(); } catch (e) { toast(e.message, 'err'); } };
   });
   $$('[data-tog]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.tog, { method: 'PATCH', body: { active: b.dataset.a === '1' } }); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
-  $$('[data-role]').forEach((b) => (b.onclick = async () => { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); pageTeam(); }));
+  $$('[data-role]').forEach((b) => (b.onclick = async () => { try { await api('/users/' + b.dataset.role, { method: 'PATCH', body: { role: b.dataset.r } }); toast('Role changed', 'ok'); } catch (e) { toast(e.message, 'err'); } pageTeam(); }));
   $$('[data-pw]').forEach((b) => (b.onclick = async () => { const p = await promptBox('Change password', 'New password (at least 8 characters, letters and numbers)'); if (!p) return; if (p.length < 8) return toast('Use at least 8 characters', 'err');
     try { const r = await api('/users/' + b.dataset.pw, { method: 'PATCH', body: { password: p } }); if (r.token) { token = r.token; try { localStorage.setItem('token', token); } catch { /* */ } } toast(Number(b.dataset.pw) === me.id ? 'Password updated' : 'Password set. They will choose their own at the next sign-in.', 'ok'); } catch (e) { toast(e.message, 'err'); } }));
 }

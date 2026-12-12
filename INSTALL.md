@@ -87,7 +87,7 @@ Each client is its own container with its own data volume and address. In the re
 
    `-p twc-<client>` gives the client its own data volume (`twc-<client>_tally_whatsapp_data`). The first client can simply use the existing `tally-whatsapp-connector` container.
 3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
-4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` (or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file) and choose a new password at once. Until that is done the server answers nothing else for that sign-in.
+4. Assign the client's licence in Licentic to the client's email (`user-limit` = number of WhatsApp numbers; each number includes one user, the *Users* add-on `dashboard-users` adds more). Then the client opens `https://<client>.tallywhatsapp.averlonworld.org` and **signs in with that Licentic email and password**: they become the admin, the plan is linked and the default admin is switched off. No account has to be made for them. (Without a licence: sign in with `admin@local` / `admin123`, or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file, and choose a new password at once. Until that is done the server answers nothing else for that sign-in.)
 
 ### Reaching Licentic from the container
 
@@ -146,7 +146,7 @@ Use the PC where Tally runs. With multi-user Tally, use the main PC (the one tha
    - Host: `localhost`. Port: `3500`. Key: leave empty. Accept.
    - Expected: *"Configuration saved – Connected to the WhatsApp Connector at localhost:3500"*.
 8. **Set up the dashboard** at http://localhost:3500:
-   - Sign in with `admin@local` / `admin123`, then choose a new password.
+   - Sign in with the Licentic email and password the licence was issued to (you become the admin). Without a licence yet: `admin@local` / `admin123`, then choose a new password.
    - Fill in **Settings → Business profile** (name, GSTIN, UPI ID, logo).
    - **Subscription**: buy the plan for as many WhatsApp numbers as you will link (₹2,400 + GST per number per year), then sign in. One plan covers one Tally serial number; more numbers can be added later (Subscription > Add WhatsApp numbers).
 9. **Link WhatsApp:** in Tally **W: WhatsApp → Alt+L**, or in the dashboard **Settings → WhatsApp numbers**. On the phone: *Linked devices → Link a device → Link with phone number instead*, and type the code.

@@ -13,13 +13,18 @@ const accounts = require('./accounts');
 const r = express.Router();
 const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
 
-r.post('/auth/login', (req, res) => {
-  try { res.json(auth.login(req.body?.email, req.body?.password, req.ip)); }
+// the email and password of a dashboard user, or of the Licentic account the licence was issued to (+ code when Licentic asks)
+r.post('/auth/login', async (req, res) => {
+  try { res.json(await auth.login(req.body?.email, req.body?.password, req.ip, { code: req.body?.code, mfaToken: req.body?.mfaToken })); }
   catch (e) { res.status(e.status || 400).json({ error: e.message }); }
 });
 
 // Forgot password (email link). The link's address comes from APP_URL, or else the address the page was opened on.
-r.get('/auth/options', (req, res) => res.json({ emailReset: auth.emailReady() }));
+r.get('/auth/options', (req, res) => {
+  const lic = require('./licence');
+  // licence: the licence owner can sign in with their Licentic account; firstRun: nobody has set up this connector yet
+  res.json({ emailReset: auth.emailReady(), licence: lic.configured(), firstRun: lic.configured() && !lic.owner() && auth.freshInstall(), portal: lic.portal() });
+});
 r.post('/auth/forgot', async (req, res) => {
   try {
     await auth.requestReset(req.body?.email, req.ip, process.env.APP_URL || `${req.protocol}://${req.get('host')}`);
@@ -586,33 +591,48 @@ r.get('/users', (req, res) => res.json(db.prepare(`SELECT u.id,u.name,u.email,u.
   (SELECT COUNT(*) FROM conversations WHERE assigned_to=u.id AND status='open') open_chats,
   (SELECT COUNT(*) FROM messages WHERE sent_by=u.id) sent FROM users u ORDER BY u.id`).all()
   .map((u) => ({ ...u, overPlan: !!(u.active && licence.userLimit(u.id)) })))); // beyond the paid users: cannot sign in
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const activeAdmins = () => db.prepare("SELECT COUNT(*) n FROM users WHERE role='admin' AND active=1").get().n;
 r.post('/users', auth.requireAdmin, wrap(async (req, res) => {
-  const { name, email, password, role } = req.body;
-  if (!name || !email || !password) throw new Error('Name, email and password required');
+  const name = String(req.body.name || '').trim().slice(0, 80); const email = String(req.body.email || '').trim().toLowerCase();
+  const { password, role } = req.body;
+  if (!name || !email || !password) throw new Error('Enter the name, email and a first password.');
+  if (!EMAIL_RE.test(email) || email.length > 254) throw new Error('Enter a valid email address (it is their login).');
   const bad = auth.passwordProblem(password, email); if (bad) throw new Error('Password: ' + bad);
-  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=lower(?)').get(String(email).trim())) throw new Error('A user with this email already exists');
-  licence.assertUserSeat(); // one user included, more bought: only as many active members as the plan pays for
+  if (db.prepare('SELECT 1 FROM users WHERE lower(email)=?').get(email)) throw new Error('A user with this email already exists. Enable that user in the list instead.');
+  licence.assertUserSeat(); // only as many active users as the plan pays for
   // a password chosen by the admin is temporary: the new member sets their own at the first sign-in
   const x = db.prepare('INSERT INTO users (name,email,password,role,must_change) VALUES (?,?,?,?,1)')
-    .run(String(name).trim(), String(email).trim().toLowerCase(), bcrypt.hashSync(password, 10), role === 'admin' ? 'admin' : 'agent');
+    .run(name, email, bcrypt.hashSync(String(password), 10), role === 'admin' ? 'admin' : 'agent');
   // like before several numbers existed: a new member sees the main number's unassigned chats and their own
   // (change it in Settings > WhatsApp numbers > Who can see)
   if (role !== 'admin') accounts.setAccess(accounts.defaultId(), [{ userId: x.lastInsertRowid, level: 'assigned' }]);
+  console.log(`[team] ${req.user.name || req.user.id} added ${role === 'admin' ? 'admin' : 'member'} "${email}"`);
   res.json({ id: x.lastInsertRowid });
 }));
 r.patch('/users/:id', (req, res, next) => (req.user.role === 'admin' || (Number(req.params.id) === req.user.id && Object.keys(req.body).every((k) => k === 'password')) ? next() : res.status(403).json({ error: 'Admin only' })), wrap(async (req, res) => {
-  const { name, role, active, password } = req.body;
-  if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, req.params.id);
-  if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', req.params.id);
-  if (active && !db.prepare('SELECT active FROM users WHERE id=?').get(req.params.id)?.active) licence.assertUserSeat(); // re-enabling takes a paid place
-  if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, req.params.id);
-  if (role !== undefined || active !== undefined) inbox.syncRooms(); // what their open browsers receive
+  const { role, active, password } = req.body;
+  const target = db.prepare('SELECT * FROM users WHERE id=?').get(req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found' });
+  const self = target.id === req.user.id;
+  const name = req.body.name === undefined ? undefined : String(req.body.name).trim().slice(0, 80);
+  if (name === '') throw new Error('Enter a name.');
+  // never leave the connector without an admin who can sign in
+  const losesAdmin = target.role === 'admin' && target.active && ((role !== undefined && role !== 'admin') || (active !== undefined && !active));
+  if (losesAdmin && self) throw new Error('You cannot remove your own admin access or disable yourself. Ask another admin.');
+  if (losesAdmin && activeAdmins() <= 1) throw new Error('This is the only admin. Make another member admin first.');
+  if (active && !target.active) licence.assertUserSeat(); // re-enabling takes a paid place
+  if (name !== undefined) db.prepare('UPDATE users SET name=? WHERE id=?').run(name, target.id);
+  if (role !== undefined) db.prepare('UPDATE users SET role=? WHERE id=?').run(role === 'admin' ? 'admin' : 'agent', target.id);
+  if (active !== undefined) db.prepare('UPDATE users SET active=? WHERE id=?').run(active ? 1 : 0, target.id);
+  if (role !== undefined || active !== undefined) {
+    inbox.syncRooms(); // what their open browsers receive
+    console.log(`[team] ${req.user.name || req.user.id} changed "${target.email}":${role !== undefined ? ` role ${role === 'admin' ? 'admin' : 'agent'}` : ''}${active !== undefined ? (active ? ' enabled' : ' disabled') : ''}`);
+  }
   if (password) {
-    const target = db.prepare('SELECT email FROM users WHERE id=?').get(req.params.id);
-    const bad = auth.passwordProblem(password, target?.email); if (bad) throw new Error('Password: ' + bad);
+    const bad = auth.passwordProblem(password, target.email); if (bad) throw new Error('Password: ' + bad);
     // set by an admin for someone else = temporary; they choose their own at the next sign-in. Their open sessions end.
-    const self = Number(req.params.id) === req.user.id;
-    auth.setPassword(req.params.id, password, { mustChange: !self });
+    auth.setPassword(target.id, password, { mustChange: !self });
     if (self) return res.json({ ok: true, token: auth.sign(db.prepare('SELECT * FROM users WHERE id=?').get(req.user.id)) });
   }
   res.json({ ok: true });
