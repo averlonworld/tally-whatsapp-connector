@@ -91,6 +91,21 @@ function realPhone(lidJid, phone) {
   db.prepare("UPDATE contacts SET phone=? WHERE jid=? AND (phone IS NULL OR phone != ?)").run(d, lidJid, d);
 }
 
+/** WhatsApp's contact list: for people it knows both ways (hidden id "...@lid" and phone number), keep the real number
+ *  and, when the chat has no name yet, the name saved on the phone */
+function learnContacts(list) {
+  let n = 0;
+  for (const c of list || []) {
+    const ids = [c?.id, c?.lid, c?.jid].filter(Boolean);
+    const lid = ids.find((x) => /@lid$/.test(x)); const pn = ids.find((x) => /@s\.whatsapp\.net$/.test(x));
+    if (!lid) continue;
+    if (pn) { realPhone(lid, pn.split('@')[0]); n++; }
+    const name = String(c.name || c.notify || c.verifiedName || '').trim().slice(0, 80);
+    if (name) db.prepare('UPDATE contacts SET name=? WHERE jid=? AND (name IS NULL OR name=\'\')').run(name, lid);
+  }
+  return n;
+}
+
 /** opts.at: original time (history import); opts.silent: no unread count, no live update */
 function addMessage({ conversationId, waId, direction, kind = 'text', body, fileName, docType, docRef, docVtype, status, sentBy, meta, party, author, at, silent }) {
   const r = db.prepare(`INSERT INTO messages (conversation_id,wa_id,direction,kind,body,file_name,doc_type,doc_ref,doc_vtype,status,sent_by,meta,party,author,created_at)
@@ -176,4 +191,4 @@ function sentDocs(docType, company) {
   return { has: (ref, vtype) => !!find(ref, vtype), last: find };
 }
 
-module.exports = { realPhone, sentDocs, setIO, emit, emitTo, emitConv, accRooms, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };
+module.exports = { realPhone, learnContacts, sentDocs, setIO, emit, emitTo, emitConv, accRooms, joinRooms, syncRooms, jidFromPhone, isGroup, upsertContact, addMessage, updateStatusByWaId, markWaChange, notify };

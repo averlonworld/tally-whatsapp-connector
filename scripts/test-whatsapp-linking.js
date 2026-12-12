@@ -94,6 +94,11 @@ const close = (sock, code, message) => sock.ev.emit('connection.update', { conne
     require('../src/inbox').realPhone('63827660021897@lid', '919876543210');
     const c = require('../src/db').prepare("SELECT phone FROM contacts WHERE jid='63827660021897@lid'").get();
     check('when WhatsApp tells the real number behind a hidden id, it is kept', c?.phone === '919876543210', c);
+    const inbox = require('../src/inbox');
+    inbox.upsertContact('111222333444555@lid', {}, 1);
+    live.ev.emit('contacts.upsert', [{ id: '111222333444555@lid', jid: '919811111111@s.whatsapp.net', name: 'Ravi Traders' }, { id: '919822222222@s.whatsapp.net' }]);
+    const c2 = require('../src/db').prepare("SELECT phone, name FROM contacts WHERE jid='111222333444555@lid'").get();
+    check("the phone's contact list gives the real number and saved name of a hidden contact", c2?.phone === '919811111111' && c2?.name === 'Ravi Traders', c2);
   } catch (e) { console.error(e); fail++; }
   console.log(`\n${pass} passed, ${fail} failed`);
   try { fs.rmSync(DIR, { recursive: true, force: true }); } catch { /* */ }

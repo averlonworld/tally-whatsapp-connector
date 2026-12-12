@@ -358,6 +358,16 @@ r.get('/conversations/:id/profile', wrap(async (req, res) => {
     WHERE m.conversation_id=? AND ${mv.sql}`).get(req.params.id, ...mv.args);
   res.json({ contact: c, ledger, vouchers, outstanding, stats, tallyError });
 }));
+// the real number of a chat whose number WhatsApp hides (contact jid "...@lid"): typed by an admin, e.g. from the customer
+r.post('/conversations/:id/phone', auth.requireAdmin, (req, res) => {
+  const c = db.prepare('SELECT c.id, c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
+  if (!c) return res.status(404).json({ error: 'Not found' });
+  if (!/@lid$/.test(c.jid)) return res.status(400).json({ error: 'This chat already shows its real number.' });
+  let d = String(req.body.phone || '').replace(/\D/g, ''); if (d.length === 10) d = '91' + d;
+  if (!/^\d{10,15}$/.test(d)) return res.status(400).json({ error: 'Enter the mobile number with country code, e.g. 919876543210.' });
+  inbox.realPhone(c.jid, d);
+  res.json({ ok: true, phone: d });
+});
 r.post('/conversations/:id/link', (req, res) => {
   const c = db.prepare('SELECT cv.contact_id, c.phone, c.jid FROM conversations cv JOIN contacts c ON c.id=cv.contact_id WHERE cv.id=?').get(req.params.id);
   if (!c) return res.status(404).json({ error: 'Not found' });

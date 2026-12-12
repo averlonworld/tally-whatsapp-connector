@@ -931,7 +931,8 @@ async function loadProfile(id, c) {
   if (p.error) { el.innerHTML = `<p class="mut">${esc(p.error)}</p>`; return; }
   const name = p.contact.name || p.contact.ledger || phoneText(p.contact);
   const bal = p.ledger?.closingBalance;
-  el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">+${esc(p.contact.phone)}</div>
+  el.innerHTML = `<div style="text-align:center"><div style="display:flex;justify-content:center;margin-bottom:8px">${avatar(name, 64)}</div><h3>${esc(name)}</h3><div class="mut">${esc(phoneText(p.contact))}</div>
+      ${hiddenNo(p.contact) ? `<div class="hint" style="margin:4px 0 0">WhatsApp hides this person's number.${p.ledger?.phone ? ` Tally ledger: <b>+${esc(p.ledger.phone)}</b>.` : ''}${isAdmin() ? ` <a href="#" id="setPh">Add the real number</a>` : ''}</div>` : ''}
       ${p.contact.ledger ? `<span class="pill ok" style="margin-top:6px">📒 ${esc(p.contact.ledger)}</span>` : `<button class="sec sm" id="linkL" style="margin-top:8px">${ic('link')} Link Tally ledger</button>`}</div>
     ${p.tallyError ? `<div class="sec"><span class="pill bad">Tally: ${esc(p.tallyError)}</span></div>` : ''}
     ${p.ledger ? `<div class="sec"><div class="mut" style="font-size:12px">Closing balance</div><div class="big-bal" style="color:${bal < 0 ? 'var(--red)' : 'var(--brand-d)'}">${inr(Math.abs(bal))} <span style="font-size:14px">${bal < 0 ? 'Dr' : 'Cr'}</span></div>
@@ -942,6 +943,12 @@ async function loadProfile(id, c) {
     ${p.vouchers?.length ? `<div class="sec"><b>Recent vouchers</b>${p.vouchers.map((v) => `<div class="list-item" style="padding:7px 0"><div class="grow"><div style="font-weight:600;font-size:13px">${esc(v.number)}</div><div class="mut" style="font-size:11.5px">${esc(v.type)} · ${fmtDate(v.date)} · ${inr(v.total)}</div></div>
       ${v.sent ? `<span title="${esc(v.sent.status)}">${tick(v.sent.status) || '✓'}</span>` : ''}<button class="ghost sm" data-v="${esc(v.number)}" data-t="${esc(v.type)}" title="Send">${ic('send')}</button></div>`).join('')}</div>` : ''}
     <div class="sec"><div class="kv"><span>Messages</span><b>${p.stats.total}</b></div><div class="kv"><span>Documents sent</span><b>${p.stats.docs || 0}</b></div></div>`;
+  $('#setPh')?.addEventListener('click', async (e) => {
+    e.preventDefault();
+    const ph = await promptBox('Real number of this chat', 'Mobile number with country code (WhatsApp hides it; ask the customer or take it from Tally)', p.ledger?.phone || '91', '919876543210');
+    if (!ph) return;
+    try { await api(`/conversations/${id}/phone`, { method: 'POST', body: { phone: ph } }); toast('Number saved', 'ok'); loadConvs(); loadProfile(id, c); } catch (err) { toast(err.message, 'err'); }
+  });
   $('#linkL')?.addEventListener('click', () => pickLedger(id));
   $$('[data-act]', el).forEach((b) => (b.onclick = () => openSend({ docType: b.dataset.act, ledger: p.contact.ledger, phone: p.contact.phone }, () => openConv(id))));
   $$('[data-v]', el).forEach((b) => (b.onclick = () => openSend({ docType: 'voucher', number: b.dataset.v, voucherType: b.dataset.t, phone: p.contact.phone }, () => openConv(id))));

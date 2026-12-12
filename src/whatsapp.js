@@ -245,8 +245,12 @@ async function startAccount(id) {
   // handled: chats and messages kept by the connector are never removed because of what happens on WhatsApp.
 
   // recent chats WhatsApp shares right after linking
-  sock.ev.on('messaging-history.set', ({ chats = [], messages = [] }) => {
+  // the phone's contacts: real numbers behind hidden ids ("...@lid") and saved names
+  sock.ev.on('contacts.upsert', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
+  sock.ev.on('contacts.update', (list) => { if (live()) try { inbox.learnContacts(list); } catch (e) { console.error('[whatsapp] contacts', e.message); } });
+  sock.ev.on('messaging-history.set', ({ chats = [], messages = [], contacts = [] }) => {
     if (!live()) return;
+    try { const n = inbox.learnContacts(contacts); if (n) console.log(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: real numbers of ${n} hidden contact(s) from the phone`); } catch (e) { console.error('[whatsapp] contacts', e.message); }
     try { importHistory(s, chats, messages); } catch (e) { console.error('[whatsapp] history', e.message); }
   });
   sock.ev.on('groups.update', (list) => {
