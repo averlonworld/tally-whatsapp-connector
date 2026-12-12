@@ -265,12 +265,14 @@ function headersFor(req) {
   h['x-forwarded-host'] = h['x-forwarded-host'] || h.host || '';
   return h;
 }
-async function proxy(req, res, w, url) {
+async function proxy(req, res, w, url, setCookie = null) {
   // a workspace still starting (just made, restarted, or the gateway just started): wait for it briefly
   const st = procs.get(w.slug);
   if (st && !st.ready && !stopping) await whenReady(w, 20000);
   const p = http.request({ host: '127.0.0.1', port: w.port, method: req.method, path: url, headers: headersFor(req) }, (r) => {
-    res.writeHead(r.statusCode, r.headers); r.pipe(res);
+    const h = { ...r.headers };
+    if (setCookie) h['set-cookie'] = [...[].concat(h['set-cookie'] || []), setCookie];
+    res.writeHead(r.statusCode, h); r.pipe(res);
   });
   p.on('error', () => {
     if (!res.headersSent) {
@@ -312,14 +314,11 @@ const server = http.createServer(async (req, res) => {
       return res.end(page('Not found', '<h2>No workspace at this address</h2><p>Check the address with your admin, or <a href="/portal">open the portal</a>.</p>'));
     }
     if (!r) { res.writeHead(302, { Location: '/portal' }); return res.end(); }
-    // a page opened at /w/<name>/... (portal link, reset link, Bridge pop-up): remember the workspace and continue at
-    // the normal address, where the dashboard's own requests find it through the cookie
+    // a page opened at /w/<name>/... (portal link, reset link, Bridge pop-up, bookmark): served there, and the workspace
+    // is remembered in a cookie, so the dashboard's own requests (/api, /socket.io, /app.js) reach the same workspace.
+    // The address bar keeps /w/<name>/ (a reload or bookmark opens the same workspace).
     const isPage = req.method === 'GET' && /text\/html/.test(String(req.headers.accept || '')) && !ADDON.test(r.url) && !/^\/(api|socket\.io|download)\//.test(r.url);
-    if (r.viaPath && isPage) {
-      res.writeHead(302, { Location: r.url, 'Set-Cookie': cookie(req, 'twc_ws', r.w.slug, 30 * 86400) });
-      return res.end();
-    }
-    return proxy(req, res, r.w, r.url);
+    return proxy(req, res, r.w, r.url, r.viaPath && isPage ? cookie(req, 'twc_ws', r.w.slug, 30 * 86400) : null);
   } catch (e) {
     if (!res.headersSent) send(res, e.status || 500, { error: e.status ? e.message : 'Something went wrong.' });
     if (!e.status) console.error('[gateway]', e);

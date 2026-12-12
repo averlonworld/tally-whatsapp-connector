@@ -122,7 +122,7 @@ async function main() {
     r = await owner.post('/gw/api/workspaces', { name: 'Acme Traders', licence: licId('LIC-ACME-0001-AAAA') });
     check('workspace created at /w/acme-traders', r.status === 200 && /^\/w\/acme-traders\/#handoff=/.test(r.body.url || ''), r.body);
     const f = await owner.follow(r.body.url);
-    check('opening it remembers the workspace and continues at /', f.visit.status === 302 && f.visit.location === '/' && owner.jar.twc_ws === 'acme-traders', f.visit);
+    check('opening it shows the workspace at its own address and remembers it', f.visit.status === 200 && /<div id="root">/.test(f.visit.body) && owner.jar.twc_ws === 'acme-traders', f.visit.status);
     check('the owner lands in the dashboard as admin, no password to set', f.handoff.body.user?.role === 'admin' && f.handoff.body.mustChange === false, f.handoff.body);
     r = await owner.get('/api/license');
     check('the workspace reads its own licence: active, 2 numbers, 3 users', r.body.active && r.body.numbers === 2 && r.body.users === 3, r.body);
