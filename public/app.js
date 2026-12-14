@@ -1650,7 +1650,14 @@ async function pageSettings(params) {
     const render = () => { clearTimeout(tmr); tmr = setTimeout(async () => {
       try { const blob = await api('/invoice/preview', { method: 'POST', body: { design: cur(), number: $('#iNum').value.trim() || undefined } });
         if (lastUrl) URL.revokeObjectURL(lastUrl); lastUrl = URL.createObjectURL(blob); $('#iFrame').src = lastUrl + '#toolbar=0&view=FitH'; } catch (e) { toast(e.message, 'err'); } }, 350); };
-    $$('#iSrc button').forEach((b) => (b.onclick = () => { $$('#iSrc button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); src = b.dataset.k; hint(); }));
+    // the format takes effect at once (it used to wait for "Save invoice design" at the foot of the page, so choosing
+    // Tally's own print looked done but Tally kept getting the connector design); unsaved design edits are not saved here
+    $$('#iSrc button').forEach((b) => (b.onclick = async () => {
+      if (src === b.dataset.k) return;
+      $$('#iSrc button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); src = b.dataset.k; hint();
+      if (!isAdmin()) return;
+      await save('invoice', { ...appSettings.invoice, source: src }, src === 'tally' ? "Saved: invoices from inside a voucher go in Tally's own print format" : "Saved: invoices go in the connector's design");
+    }));
     $$('#iStyle button').forEach((b) => (b.onclick = () => { $$('#iStyle button').forEach((x) => x.classList.remove('on')); b.classList.add('on'); style = b.dataset.k; render(); }));
     P.querySelectorAll('#iDesign input, #iDesign textarea').forEach((x) => x.addEventListener(x.type === 'checkbox' || x.type === 'color' ? 'change' : 'input', render));
     $('#iRef').onclick = render; $('#iNum').onchange = render;
