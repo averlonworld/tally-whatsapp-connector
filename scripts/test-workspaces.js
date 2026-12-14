@@ -206,6 +206,14 @@ async function main() {
     check('a new customer starts the free trial (account made, password link emailed)', r.body.ok && /set your password/.test(r.body.message), r.body);
     r = await tr.post('/gw/api/trial', { name: 'Trial Owner', mobile: '9876543210', email: 'trial@new.in' });
     check('a second trial for the same email is refused with what to do', r.status === 409 && /already have a Licentic account/.test(r.body.error), r.body);
+    // the sign-up limit (5 per visitor in 15 minutes) cannot be dodged with a made-up X-Forwarded-For: nginx adds the real
+    // address on the right, and only that one counts
+    const spoof = (i, real) => ({ 'X-Forwarded-For': `9.9.9.${i}, ${real}` });
+    for (let i = 1; i <= 5; i++) await (new Browser()).post('/gw/api/trial', { name: 'Trial Owner', email: 'trial@new.in' }, spoof(i, '49.36.1.2'));
+    r = await (new Browser()).post('/gw/api/trial', { name: 'Trial Owner', email: 'trial@new.in' }, spoof(6, '49.36.1.2'));
+    check('a visitor making up X-Forwarded-For addresses is still limited', r.status === 429, r);
+    r = await (new Browser()).post('/gw/api/trial', { name: 'Trial Owner', email: 'trial@new.in' }, spoof(7, '49.36.1.3'));
+    check('another real visitor is not', r.status === 409, r);
     await tr.post('/gw/api/login', { email: 'trial@new.in', password: 'Secret123' });
     r = await tr.post('/gw/api/workspaces', { name: 'Trial Co', licence: licId('LIC-TRIA-0009-TTTT') });
     check('the trial licence makes a workspace', r.status === 200, r.body);

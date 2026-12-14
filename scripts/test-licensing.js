@@ -141,6 +141,16 @@ async function main() {
     const TM = (await login('team@acme.in', 'Secret123')).token; // an active member
     const shareAs = await api('POST', '/share', { docType: 'voucher', number: '1', accountId: own.id }, TM);
     check("a member cannot send from someone's own number", /do not have access/.test(shareAs.error || ''), shareAs);
+    // a member the admin switched off stays off, even though their Licentic account holds the licence
+    const userList = async () => { const x = await api('GET', '/users', null, T); return Array.isArray(x) ? x : Object.values(x); };
+    const teamU = (await userList()).find((u) => u.email === 'team@acme.in');
+    await api('PATCH', `/users/${teamU.id}`, { active: false }, T);
+    r = await login('team@acme.in', 'Secret123');
+    check('a switched-off member cannot switch themselves on by signing in with Licentic', !r.token && r.status === 403 && /switched off/.test(r.error || ''), r);
+    check('and stays switched off', (await userList()).find((u) => u.email === 'team@acme.in')?.active === 0);
+    check('a session made before switching off stops working', (await api('GET', '/me', null, TM)).status === 401);
+    await api('PATCH', `/users/${teamU.id}`, { active: true }, T);
+    check('switched on again by the admin, they sign in with Licentic', !!(await login('team@acme.in', 'Secret123')).token);
     check('a chat cannot be assigned to a user who does not exist', (await api('POST', '/conversations/1/assign', { userId: 9999 }, T)).status >= 400);
     check('health check answers', (await fetch(base.replace('/api', '/healthz')).then((x) => x.json())).ok === true);
     check('unknown API address: JSON 404', (await api('GET', '/does-not-exist', null, T)).status === 404);

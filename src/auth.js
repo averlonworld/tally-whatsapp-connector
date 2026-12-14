@@ -175,7 +175,7 @@ async function handoff(token, ip) {
   return admit(sess, ip, {});
 }
 
-/** A team member who holds this connector's licence in Licentic: made (agent) or re-enabled, within the paid users */
+/** A team member who holds this connector's licence in Licentic: made (agent) within the paid users; a member an admin switched off stays off */
 function memberUser(email, name) {
   const lic = require('./licence');
   let u = db.prepare('SELECT * FROM users WHERE lower(email)=?').get(email);
@@ -186,9 +186,12 @@ function memberUser(email, name) {
     require('./accounts').setAccess(require('./accounts').defaultId(), [{ userId: id, level: 'assigned' }]);
     console.log(`[auth] team member "${email}" added (holds this connector's licence in Licentic)`);
     u = db.prepare('SELECT * FROM users WHERE id=?').get(id);
-  } else if (!u.active || u.must_change) {
-    if (!u.active) lic.assertUserSeat();
-    db.prepare('UPDATE users SET active=1, must_change=0 WHERE id=?').run(u.id);
+  } else if (!u.active) {
+    // switched off by an admin under Team: holding the licence in Licentic does not switch them back on
+    console.warn(`[auth] "${email}" holds this connector's licence in Licentic but is switched off under Team: not let in`);
+    throw err('This account is switched off. Ask your admin to enable it under Team.', 403);
+  } else if (u.must_change) {
+    db.prepare('UPDATE users SET must_change=0 WHERE id=?').run(u.id); // the Licentic password was checked
     u = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
   }
   require('./inbox').syncRooms?.();

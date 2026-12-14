@@ -181,7 +181,16 @@ async function readJson(req) {
   try { return chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}; } catch { throw Object.assign(new Error('Bad request'), { status: 400 }); }
 }
 const send = (res, status, obj, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers }); res.end(JSON.stringify(obj)); };
-const clientIp = (req) => String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || req.socket.remoteAddress || '';
+// The visitor's own address, for the sign-in and sign-up limits. X-Forwarded-For is read from the right, and only as far as
+// the hops are proxies we trust (this machine, nginx/Docker, Cloudflare, TRUSTED_PROXIES): its leftmost entries are typed
+// by the visitor, so taking the first one let anyone dodge the limits with a made-up header.
+const { trusted } = require('./proxies');
+function clientIp(req) {
+  let ip = String(req.socket.remoteAddress || '');
+  const hops = String(req.headers['x-forwarded-for'] || '').split(',').map((x) => x.trim()).filter(Boolean);
+  while (hops.length && trusted(ip)) ip = hops.pop();
+  return ip.startsWith('::ffff:') ? ip.slice(7) : ip;
+}
 
 async function gwApi(req, res, p) {
   const s = portalSession(req);
