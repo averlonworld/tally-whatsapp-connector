@@ -34,6 +34,30 @@ function signatureBlock(file) {
 }
 
 /**
+ * A leftover signature entry that no longer fits the program: node.exe comes signed by nodejs.org, and putting the
+ * Bridge inside it (postject) leaves that signature behind, no longer at the end of the file and no longer valid.
+ * Windows then calls the program unsigned, and its signing tool refuses it ("not a valid Win32 application").
+ * Clears the entry (the old bytes stay, unused), so the program can be signed. Returns true when it cleared one.
+ */
+function clearStaleSignature(file) {
+  const h = Buffer.alloc(1024);
+  const fd = fs.openSync(file, 'r+');
+  try {
+    fs.readSync(fd, h, 0, h.length, 0);
+    if (h.toString('latin1', 0, 2) !== 'MZ') return false;
+    const pe = h.readUInt32LE(0x3c);
+    if (pe + 24 + 160 > h.length || h.toString('latin1', pe, pe + 4) !== 'PE\0\0') return false;
+    const opt = pe + 24; const magic = h.readUInt16LE(opt);
+    if (magic !== 0x20b && magic !== 0x10b) return false;
+    const dirAt = opt + (magic === 0x20b ? 112 : 96) + 4 * 8;
+    if (!h.readUInt32LE(dirAt) && !h.readUInt32LE(dirAt + 4)) return false; // no entry
+    if (signatureBlock(file)) return false; // a proper signature at the end: leave it
+    fs.writeSync(fd, Buffer.alloc(8), 0, 8, dirAt);
+    return true;
+  } finally { fs.closeSync(fd); }
+}
+
+/**
  * The download with `tail` (the code) in it, as parts to send in order: { start, end } are byte ranges of the
  * file (end inclusive), Buffers are sent as they are. Also returns the total length.
  */
@@ -75,4 +99,4 @@ function send(file, parts, out) {
   next();
 }
 
-module.exports = { signatureBlock, withTail, send };
+module.exports = { signatureBlock, clearStaleSignature, withTail, send };

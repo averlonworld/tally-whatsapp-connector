@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
-const { signatureBlock, withTail, send } = require('../src/exetag');
+const { signatureBlock, clearStaleSignature, withTail, send } = require('../src/exetag');
 
 let pass = 0, fail = 0;
 const check = (name, cond, detail) => { if (cond) { pass++; console.log(`PASS  ${name}`); } else { fail++; console.log(`FAIL  ${name}${detail !== undefined ? `  ->  ${JSON.stringify(detail).slice(0, 300)}` : ''}`); } };
@@ -49,6 +49,12 @@ const winStatus = (file) => execFileSync('powershell', ['-NoProfile', '-Command'
     check(`signed + code ${code}: sizes add up (block multiple of 8, Content-Length right)`, o.signed && sz === o.length && now && now.size % 8 === 0 && now.size === sig.size + (sz - fs.statSync(signed).size));
     check(`signed + code ${code}: the signed part is unchanged`, fs.readFileSync(d).subarray(sig.certAt + 4, sig.certAt + sig.size).equals(fs.readFileSync(signed).subarray(sig.certAt + 4)));
   }
+  // a built Bridge: node.exe's signature entry left behind with the program added after it (no longer at the end)
+  const stale = path.join(TMP, 'stale.exe'); fs.writeFileSync(stale, Buffer.concat([fs.readFileSync(signed), Buffer.alloc(4096, 7)]));
+  check('leftover signature entry: not taken for a signature', !signatureBlock(stale));
+  check('leftover signature entry: cleared', clearStaleSignature(stale) && !clearStaleSignature(stale));
+  check('cleared: the code is simply added at the end', withTail(stale, tail('ABCD-2345')).signed === false);
+  check('a proper signature is never cleared', !clearStaleSignature(signed) && !!signatureBlock(signed));
   // what the old download did: the code after the block. Windows rejects it, so the check above means something
   const naive = path.join(TMP, 'naive.exe'); fs.writeFileSync(naive, Buffer.concat([fs.readFileSync(signed), tail('ABCD-2345')]));
   const ns = winStatus(naive);
