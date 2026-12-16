@@ -19,7 +19,7 @@
 const fs = require('fs');
 const path = require('path');
 const { execSync, execFileSync } = require('child_process');
-const { signatureBlock } = require('../src/exetag');
+const { signatureBlock, clearStaleSignature } = require('../src/exetag');
 
 const root = path.join(__dirname, '..');
 const exe = path.resolve(process.argv[2] || path.join(root, 'bridge-dist', 'TallyWhatsAppBridge.exe'));
@@ -31,6 +31,7 @@ function signBridge(file = exe) {
   if (!fs.existsSync(file)) fail(`Not found: ${file}\nBuild it first: npm run build:bridge`);
   if (!cmd.includes('{file}')) fail('Set BRIDGE_SIGN_CMD to your signing command, with {file} where the program goes (see the top of scripts/sign-bridge.js).');
   if (signatureBlock(file)) fail(`${file} is already signed. Build it again (npm run build:bridge), then sign it once.`);
+  if (clearStaleSignature(file)) console.log('Cleared the leftover node.exe signature entry (it no longer fit the program).');
   console.log('Signing', file);
   execSync(cmd.split('{file}').join(file), { stdio: 'inherit' });
 

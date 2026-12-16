@@ -51,6 +51,8 @@ async function main() {
     const s = Buffer.alloc(2); s.writeUInt16LE(2, 0);
     fs.writeSync(fd, s, 0, 2, subsystemAt);
   } finally { fs.closeSync(fd); }
+  // node.exe's own nodejs.org signature no longer fits the program: clear it, so the Bridge can be signed (sign-bridge.js)
+  require('../src/exetag').clearStaleSignature(out);
   fs.rmSync(tmp, { recursive: true, force: true });
   const version = (fs.readFileSync(path.join(root, 'bridge', 'bridge.js'), 'utf8').match(/const VERSION = '([\d.]+)'/) || [])[1] || '';
   fs.writeFileSync(path.join(path.dirname(out), 'version.json'), JSON.stringify({ version })); // the connector tells Bridges about updates
