@@ -74,9 +74,55 @@ Download the new `TallyWhatsAppBridge.exe` from the dashboard and run it: it rep
 
 ---
 
+## Workspaces: one address for every customer (recommended for selling)
+
+Set `MULTI_WORKSPACE=true` (and `APP_URL=https://tallywhatsapp.averlonworld.org`) in the env file the container uses (the `.env` next to `docker-compose.yaml`, or the file named by `ENV_FILE`), then `docker compose up -d --build`. Check: `/healthz` answers with `"gateway":true`, and the log shows `Tally WhatsApp Connector (workspaces)`. The address then opens the **portal**:
+
+- **Buyer or admin:** signs in with their Licentic account (email, password, and code if Licentic asks for one). The portal lists their licences of this product. **Create a workspace** (company name, licence) makes the company's own connector and opens its dashboard, signed in as admin. No account has to be made by hand.
+- **New customer:** sees the plans (₹2,400 + GST per WhatsApp number per year, the admin included; as many extra users as needed at ₹500 + GST each) with **Buy** buttons (Licentic checkout). After paying, they sign in and create their workspace.
+- **Free 1-month trial** (when `LICENTIC_FREE_PLAN` names a ₹0 licence type in Licentic, e.g. `Free Trial` with 30 days, 2 WhatsApp numbers and 5 users): a new customer enters name, mobile and email on the portal. Licentic creates their account and free licence and emails a link to choose the password. They sign in and create their workspace. When the trial ends and they buy the paid plan, the workspace moves to the new licence by itself, with all its data. Each Licentic account can start the trial once.
+- **Team member:** enters the company's workspace name, or opens `https://tallywhatsapp.averlonworld.org/w/<name>/`, and signs in with the email and password their admin gave them in Team.
+- **Someone assigned the licence in Licentic** (same licence key) can open that workspace from the portal and comes in as a team member, within the paid users.
+
+Each workspace is a complete connector of its own: its own process, database, WhatsApp numbers, Tally Bridges, backups and licence (`data/workspaces/<name>`). No company can see another's data, and one licence makes one workspace. The connector that ran here before becomes the **main** workspace, unchanged: its users sign in as before at `/w/main/` (or at `/` while it is the only workspace), and its paired Bridges keep working.
+
+- **Tally Bridge:** the connection code in a workspace (Settings > Tally connection) is `tallywhatsapp.averlonworld.org/w/<name>/CODE`. Bridge 1.3 keeps that address for every call. Bridges paired before workspaces (no `/w/…`) belong to the main workspace.
+- **Sub-domains (optional):** with a wildcard DNS record and certificate for `*.tallywhatsapp.averlonworld.org`, set `WORKSPACE_DOMAIN=tallywhatsapp.averlonworld.org`. Workspaces then also open at `<name>.tallywhatsapp.averlonworld.org`, each at its own browser address (the strongest separation between companies in one browser). Point the wildcard to the same container as the main address.
+- **Size:** each workspace is one Node.js process (about 150–250 MB of memory with WhatsApp linked). Plan the server for the number of companies.
+- **Logs:** every workspace's lines start with `[<name>]`. The portal's lines start with `[portal]`, for example `[portal] workspace "acme-traders" (Acme Traders) made by "owner@acme.in"`.
+- `GET /healthz` on the gateway answers `{ ok, workspaces, running }`.
+
+The other way, one container per customer (below), still works and needs no portal.
+
 ## Adding a client on the server (for your devops)
 
-Each client is its own container with its own data volume and address. In the repository folder on the server:
+Each client (each company that buys a licence) gets **its own connector**: its own container, data, WhatsApp numbers and address. One shared connector cannot serve several companies, because it holds one company's Tally data, numbers and chats. That is why a second company's Licentic login is refused on someone else's connector.
+
+### How selling works
+
+| Who | Pays | Where it comes from |
+|---|---|---|
+| The buyer (admin) | ₹2,400 + GST per WhatsApp number per year; **the admin's login is included** | Licentic licence, limit `user-limit` = number of WhatsApp numbers |
+| Each extra user | ₹500 + GST per user per year, as many as needed, on any number of WhatsApp numbers | Licentic plan add-on `dashboard-users` (its limit counts the admin: limit 4 = admin + 3 bought) |
+
+1. The customer buys in Licentic (or you assign the licence to their email).
+2. You run **one command** on the server (below). It gives them `https://<client>.tallywhatsapp.averlonworld.org`.
+3. The customer opens that address and signs in with **their Licentic email and password**. They are the admin and their plan is read from Licentic.
+4. They add their team in **Team → Add member** (the team members do not need Licentic accounts). When all paid places are taken, **Buy more users** opens Licentic; after paying, **Subscription → Check again**.
+
+### One command per client (recommended)
+
+Once, on the server: a wildcard DNS record `*.tallywhatsapp.averlonworld.org` pointing to the server, a wildcard certificate, and `deploy/nginx-clients.conf` in the central Nginx. Every client address then works without touching nginx again. Then for each new client:
+
+```bash
+scripts/new-client.sh <client> <licence-owner-email>
+```
+
+For example, `scripts/new-client.sh sharma owner@sharmatraders.in` makes `clients/sharma.env` (address, `LICENCE_OWNER`), starts `twc-sharma` and prints the address to send to the customer. Run it again after a `git pull` to update that client; its data is kept.
+
+### By hand
+
+In the repository folder on the server:
 
 1. Make the client's settings file `clients/<client>.env` (copy `.env.example`; at least `APP_URL=https://<client>.tallywhatsapp.averlonworld.org`). The `clients/` folder is not in git.
 2. Start the client's container:
@@ -87,7 +133,7 @@ Each client is its own container with its own data volume and address. In the re
 
    `-p twc-<client>` gives the client its own data volume (`twc-<client>_tally_whatsapp_data`). The first client can simply use the existing `tally-whatsapp-connector` container.
 3. In the central Nginx add a server block for `<client>.tallywhatsapp.averlonworld.org` like the one in `nginx.conf`, with `proxy_pass http://twc-<client>:3500;`. Keep the WebSocket headers (`Upgrade` / `Connection`) on `location /`: the Bridge connects at `/bridge/ws`, the dashboard at `/socket.io/`. A wildcard DNS record and certificate (`*.tallywhatsapp.averlonworld.org`) saves a step per client.
-4. Open `https://<client>.tallywhatsapp.averlonworld.org`, sign in with `admin@local` / `admin123` (or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file) and choose a new password at once. Until that is done the server answers nothing else for that sign-in.
+4. Assign the client's licence in Licentic to the client's email (`user-limit` = number of WhatsApp numbers; the admin is included, and users are bought with the *Users* add-on `dashboard-users`). Put the same email in the client's env file as `LICENCE_OWNER=<email>` (needed when the connector was already set up before; harmless otherwise). Then the client opens `https://<client>.tallywhatsapp.averlonworld.org` and **signs in with that Licentic email and password**: they become the admin, the plan is linked and the default admin is switched off. No account has to be made for them. (Without a licence: sign in with `admin@local` / `admin123`, or the `ADMIN_EMAIL` / `ADMIN_PASSWORD` set in the client's file, and choose a new password at once. Until that is done the server answers nothing else for that sign-in.)
 
 ### Reaching Licentic from the container
 
@@ -146,7 +192,7 @@ Use the PC where Tally runs. With multi-user Tally, use the main PC (the one tha
    - Host: `localhost`. Port: `3500`. Key: leave empty. Accept.
    - Expected: *"Configuration saved – Connected to the WhatsApp Connector at localhost:3500"*.
 8. **Set up the dashboard** at http://localhost:3500:
-   - Sign in with `admin@local` / `admin123`, then choose a new password.
+   - Sign in with the Licentic email and password the licence was issued to (you become the admin). Without a licence yet: `admin@local` / `admin123`, then choose a new password.
    - Fill in **Settings → Business profile** (name, GSTIN, UPI ID, logo).
    - **Subscription**: buy the plan for as many WhatsApp numbers as you will link (₹2,400 + GST per number per year), then sign in. One plan covers one Tally serial number; more numbers can be added later (Subscription > Add WhatsApp numbers).
 9. **Link WhatsApp:** in Tally **W: WhatsApp → Alt+L**, or in the dashboard **Settings → WhatsApp numbers**. On the phone: *Linked devices → Link a device → Link with phone number instead*, and type the code.

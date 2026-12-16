@@ -24,7 +24,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '1.2.0'; // raise with every change: a newer .exe takes over from the running one
+const VERSION = '1.3.0'; // raise with every change: a newer .exe takes over from the running one
 const PORT = Number(process.env.BRIDGE_PORT || 3500);
 // shared server (many Windows logins): see the top of this file. BRIDGE_SHARED=1/0 forces it; BRIDGE_TEST=1 lets tests
 // say which "login" a call comes from (x-test-session header), as one PC has only one login to test with
@@ -64,6 +64,8 @@ cfg.tally = cfg.tally || 'http://127.0.0.1:9000';
 cfg.name = cfg.name || os.hostname();
 const saveCfg = () => fs.writeFileSync(CFG, JSON.stringify(cfg, null, 2));
 
+/** An address on the connector. The server address can carry a path (a workspace: https://host/w/<name>), kept on every call */
+const at = (p) => { const s = new URL(cfg.server); return new URL(s.pathname.replace(/\/+$/, '') + p, s.origin); };
 const state = { server: cfg.token ? 'connecting' : 'not set up', serverMsg: '', business: '', tally: { ok: false, msg: 'Checking…' }, since: null };
 
 /* ------------------------------------------------------------------ helpers */
@@ -157,7 +159,7 @@ async function uninstall() {
   if (ws) { try { ws.onclose = null; ws.close(); } catch { /* */ } ws = null; }
   if (WIN) await run('reg', ['delete', RUN_KEY, '/v', RUN_NAME, '/f']);
   if (cfg.token && cfg.server) {
-    try { await fetch(new URL('/bridge/unpair', cfg.server), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(8000) }); } catch { /* offline: the admin removes it in the dashboard */ }
+    try { await fetch(at('/bridge/unpair'), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(8000) }); } catch { /* offline: the admin removes it in the dashboard */ }
   }
   log('Removed from this PC');
   unregister();
@@ -264,7 +266,7 @@ function connect() {
   if (!cfg.token || !cfg.server) { state.server = 'not set up'; return; }
   if (ws) { const s = ws; ws = null; s.onopen = s.onmessage = s.onclose = s.onerror = null; try { s.close(); } catch { /* */ } }
   heartbeat = false;
-  const u = new URL('/bridge/ws', cfg.server);
+  const u = at('/bridge/ws');
   u.protocol = u.protocol === 'https:' ? 'wss:' : 'ws:';
   state.server = 'connecting';
   let sock;
@@ -329,7 +331,7 @@ async function setup(code, name, tally) {
   let d = {};
   try { d = await r.json(); } catch { /* */ }
   if (!r.ok || !d.token) throw new Error(d.error || `${u.host} did not accept the code (is it the WhatsApp Connector's address?).`);
-  if (cfg.token && cfg.server) { try { await fetch(new URL('/bridge/unpair', cfg.server), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(5000) }); } catch { /* */ } }
+  if (cfg.token && cfg.server) { try { await fetch(at('/bridge/unpair'), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(5000) }); } catch { /* */ } }
   Object.assign(cfg, { server, token: d.token, deviceId: d.id, name: d.name });
   if (tally && String(tally).trim() !== cfg.tally) { cfg.tally = String(tally).trim(); cfg.tallySet = true; tallyMine.c = null; }
   saveCfg();
@@ -347,7 +349,7 @@ async function uploadPdf(f) {
     const st = fs.statSync(p);
     const inOurs = p.toLowerCase().startsWith(path.resolve(PDF).toLowerCase() + path.sep);
     if (!st.isFile() || st.size > 25 * 1024 * 1024 || (!inOurs && Date.now() - st.mtimeMs > 5 * 60000)) return '';
-    const r = await fetch(new URL('/tdl/upload?name=' + encodeURIComponent(path.basename(p)), cfg.server), {
+    const r = await fetch(at('/tdl/upload?name=' + encodeURIComponent(path.basename(p))), {
       method: 'POST', headers: { 'Content-Type': 'application/pdf', 'x-bridge-token': cfg.token }, body: fs.readFileSync(p), signal: AbortSignal.timeout(60000) });
     const d = await r.json();
     return r.ok ? d.file || '' : '';
@@ -381,7 +383,7 @@ async function proxyTdl(req, res, u) {
 async function forwardTdl(res, u) {
   const q = u.searchParams;
   if (q.get('file')) { const f = await uploadPdf(q.get('file')); if (f) q.set('file', f); else q.delete('file'); }
-  const target = new URL(u.pathname + (q.toString() ? '?' + q.toString() : ''), cfg.server);
+  const target = at(u.pathname + (q.toString() ? '?' + q.toString() : ''));
   let r;
   try {
     r = await fetch(target, { method: 'GET', headers: { 'x-bridge-token': cfg.token, 'x-bridge-pdfdir': encodeURIComponent(PDF + path.sep) }, signal: AbortSignal.timeout(120000), redirect: 'manual' });
@@ -390,7 +392,7 @@ async function forwardTdl(res, u) {
   }
   const h = { 'Content-Type': r.headers.get('content-type') || 'text/plain' };
   if (r.headers.get('content-disposition')) h['Content-Disposition'] = r.headers.get('content-disposition');
-  if (r.status >= 300 && r.status < 400 && r.headers.get('location')) h.Location = new URL(r.headers.get('location'), cfg.server).href;
+  if (r.status >= 300 && r.status < 400 && r.headers.get('location')) h.Location = (r.headers.get('location').startsWith('/') ? at(r.headers.get('location')) : new URL(r.headers.get('location'), cfg.server)).href;
   res.writeHead(r.status, h);
   res.end(Buffer.from(await r.arrayBuffer()));
 }
@@ -440,7 +442,7 @@ async function handle(req, res) {
       return await proxyTdl(req, res, u);
     }
     // the dashboard and Tally's pop-up pages (/tally/send, /tally/chat, ...) are on the connector's website
-    res.writeHead(302, { Location: cfg.server ? new URL(u.pathname + u.search, cfg.server).href : '/bridge' });
+    res.writeHead(302, { Location: cfg.server ? at(u.pathname + u.search).href : '/bridge' });
     res.end();
   } catch (e) {
     log('Request failed:', u.pathname, e);

@@ -37,7 +37,7 @@ if (!ccols.includes('opted_out')) db.exec('ALTER TABLE contacts ADD COLUMN opted
 // WhatsApp number the campaign is sent from (empty = the main number)
 if (!db.prepare('PRAGMA table_info(campaigns)').all().some((c) => c.name === 'account_id')) db.exec('ALTER TABLE campaigns ADD COLUMN account_id INTEGER');
 
-const MEDIA_DIR = path.join(__dirname, '..', 'data', 'campaign-media');
+const MEDIA_DIR = path.join(require('./config').dataDir, 'campaign-media');
 const inr = (n) => '₹' + Number(n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const digits = (p) => { let d = String(p || '').replace(/[^0-9]/g, ''); if (d.length === 10) d = '91' + d; return d.length >= 11 && d.length <= 15 ? d : ''; };
 const fill = (tpl, v) => String(tpl || '').replace(/\{(\w+)\}/g, (m, k) => (v[k] !== undefined ? v[k] : m)).replace(/\n{3,}/g, '\n\n').trim();

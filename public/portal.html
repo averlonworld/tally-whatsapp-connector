@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Tally WhatsApp Connector · Workspaces</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>💬</text></svg>">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch(e){}</script>
+<link rel="stylesheet" href="/portal/styles.css">
+<style>
+  .pt-wrap{max-width:1080px;margin:0 auto;padding:28px 20px 60px}
+  .pt-top{display:flex;align-items:center;gap:12px;margin-bottom:22px}
+  .pt-top .mark{width:40px;height:40px;border-radius:10px;background:var(--brand,#00a884);color:#fff;display:grid;place-items:center;font-size:20px}
+  .pt-top h1{font-size:20px;margin:0}.pt-top .grow{flex:1}
+  .pt-hero{padding:26px;border-radius:16px;background:linear-gradient(135deg,#00a884,#075e54);color:#fff;margin-bottom:20px}
+  .pt-hero h2{margin:0 0 6px;font-size:24px}.pt-hero p{margin:0;opacity:.92}
+  .pt-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px;align-items:start}
+  .pt-plan{border:1px solid var(--bd);border-radius:12px;padding:14px;display:flex;flex-direction:column;gap:6px}
+  .pt-price{font-size:22px;font-weight:700}
+  .pt-ws{display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--bd)}.pt-ws:last-child{border-bottom:0}
+  .pt-slug{font-family:ui-monospace,monospace;font-size:12.5px}
+  table.pt{width:100%;border-collapse:collapse;font-size:13px}table.pt td,table.pt th{padding:8px 6px;border-bottom:1px solid var(--bd);text-align:left}
+  .pt-steps{margin:8px 0 0;padding-left:20px;line-height:1.7}
+</style></head>
+<body>
+<div class="pt-wrap">
+  <div class="pt-top"><div class="mark">💬</div><div class="grow"><h1>Tally WhatsApp Connector</h1><div class="mut" style="font-size:13px">Workspaces · one for each company</div></div><div id="who"></div></div>
+  <div id="app"><div class="card">Loading…</div></div>
+</div>
+<div class="toasts" id="toasts"></div>
+<script>
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const money = (n) => (n || n === 0 ? '₹' + Number(n).toLocaleString('en-IN', { maximumFractionDigits: 0 }) : '');
+const day = (d) => (d ? new Date(d).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }) : '');
+function toast(msg, type = '') { const t = document.createElement('div'); t.className = 'toast ' + type; t.textContent = msg; $('#toasts').appendChild(t); setTimeout(() => t.remove(), type === 'err' ? 7000 : 3500); }
+async function api(p, o = {}) {
+  const r = await fetch('/gw/api' + p, { method: o.method || 'GET', headers: { 'Content-Type': 'application/json' }, body: o.body ? JSON.stringify(o.body) : undefined, credentials: 'same-origin' });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok && r.status !== 202) throw new Error(d.error || 'Request failed');
+  return d;
+}
+const busy = (b, on, label) => { b.disabled = on; b.textContent = on ? 'Please wait…' : label; };
+let me = null, plans = null;
+
+async function load() {
+  try { me = await api('/me'); } catch (e) { $('#app').innerHTML = `<div class="card"><b>Could not load:</b> ${esc(e.message)}</div>`; return; }
+  $('#who').innerHTML = me.signedIn ? `<span class="mut" style="font-size:13px">${esc(me.email)}</span> <button class="ghost sm" id="out">Sign out</button>` : '';
+  $('#out')?.addEventListener('click', async () => { await api('/logout', { method: 'POST' }); load(); });
+  me.signedIn ? signedIn() : signedOut();
+}
+
+/* ---------- plans (Licentic price list, checkout links) ---------- */
+async function plansHtml() {
+  if (!plans) { try { plans = await api('/plans'); } catch (e) { plans = { plans: [], error: e.message }; } }
+  const list = plans.plans || [];
+  const head = `<div class="mut" style="font-size:13px;margin-bottom:10px">${money(plans.numberPrice || 2400)} + GST per WhatsApp number per year, the admin included. Add as many users as you need, ${money(plans.userPrice || 500)} + GST each per year.</div>`;
+  if (!list.length) return head + `<div>Plans could not be shown here${plans.error ? ` (${esc(plans.error)})` : ''}. <a href="${esc(me.portal)}" target="_blank" rel="noopener">Buy in the Licentic portal</a>.</div>`;
+  return head + `<div class="pt-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">${list.map((p) => {
+    const t = p.term; const y = p.cycles?.yearly; const price = p.fixedDays ? (t?.subtotal ?? p.price) : (y ? y.total : p.price);
+    if (p.free || !(Number(price) > 0)) return `<div class="pt-plan"><b>${esc(p.name)}</b><div class="pt-price">Free<span class="mut" style="font-size:12px;font-weight:400"> for ${p.fixedDays || 30} days</span></div>
+      <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 5).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
+      ${me.freePlan && !me.signedIn ? '<a class="btn" style="margin-top:auto;text-align:center" href="#trial">Start free trial</a>' : p.checkoutUrl ? `<a class="btn" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">Start free trial</a>` : ''}</div>`;
+    return `<div class="pt-plan"><b>${esc(p.name)}</b><div class="pt-price">${money(price)}<span class="mut" style="font-size:12px;font-weight:400"> + GST ${p.fixedDays ? (p.fixedDays === 365 ? 'per number / year' : `per number / ${p.fixedDays} days`) : 'per year'}</span></div>
+      ${p.userPrice ? `<div class="mut" style="font-size:12px">Extra users ${money(p.userPrice)} + GST each</div>` : ''}
+      <ul style="margin:4px 0;padding-left:18px;font-size:12.5px">${(p.features || []).slice(0, 5).map((f) => `<li>${esc(typeof f === 'string' ? f : f.label || f.name || '')}</li>`).join('')}</ul>
+      ${p.checkoutUrl ? `<a class="btn" style="margin-top:auto;text-align:center" href="${esc(p.checkoutUrl)}" target="_blank" rel="noopener">Buy ${esc(p.name)}</a>` : '<span class="mut" style="font-size:12px">Contact us for this plan</span>'}</div>`; }).join('')}</div>`;
+}
+
+/* ---------- signed out ---------- */
+function signedOut() {
+  $('#app').innerHTML = `
+    <div class="pt-hero"><h2>WhatsApp inside Tally, for your whole team</h2><p>Sign in with your Licentic account to open or create your company's workspace.</p></div>
+    <div class="pt-grid">
+      <form class="card" id="lf" novalidate><h3 style="margin-top:0">Buyer or admin: sign in</h3>
+        <p class="mut" style="margin-top:0;font-size:13px">Use the email and password of the Licentic account your licence was bought with or assigned to.</p>
+        <div id="lerr" class="auth-alert hidden" role="alert"></div>
+        <label class="f" for="le">Email</label><input id="le" type="email" autocomplete="username" required maxlength="254">
+        <label class="f" for="lp">Password</label><input id="lp" type="password" autocomplete="current-password" required maxlength="128">
+        <div id="lm" class="hidden"><label class="f" for="lc">Code from your authenticator app</label><input id="lc" inputmode="numeric" autocomplete="one-time-code" maxlength="8"></div>
+        <button class="auth-btn" id="lb" style="margin-top:14px">Sign in</button>
+        <div style="margin-top:10px;font-size:12.5px"><a href="${esc(me.portal)}/forgot-password" target="_blank" rel="noopener">Forgot your Licentic password?</a></div>
+      </form>
+      <div class="card"><h3 style="margin-top:0">Team member</h3>
+        <p class="mut" style="margin-top:0;font-size:13px">Your admin added you to the company's workspace. Enter its name (the address your admin shared, e.g. <span class="pt-slug">sharma-traders</span>).</p>
+        <label class="f" for="ts">Workspace</label><input id="ts" placeholder="company-name" autocapitalize="off" spellcheck="false">
+        <button class="sec" id="tb" style="margin-top:12px;width:100%">Go to my workspace</button>
+        ${me.main ? `<p class="hint" style="margin-top:12px">Using the connector from before workspaces? <a href="/w/main/">Open it here</a>.</p>` : ''}</div>
+      ${me.freePlan ? `<form class="card" id="trial" novalidate style="grid-column:1/-1"><h3 style="margin-top:0">New here? Start your free 1-month trial</h3>
+        <p class="mut" style="margin-top:0;font-size:13px">No payment. We create your account and email you a link to choose your password; then sign in above and create your workspace.</p>
+        <div id="terr" class="auth-alert hidden" role="alert"></div>
+        <div class="pt-grid" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px">
+          <div><label class="f" for="tn">Your name</label><input id="tn" maxlength="30" autocomplete="name"></div>
+          <div><label class="f" for="tm">Mobile</label><input id="tm" inputmode="tel" maxlength="16" placeholder="9876543210" autocomplete="tel"></div>
+          <div><label class="f" for="te">Email</label><input id="te" type="email" maxlength="200" autocomplete="email"></div></div>
+        <button class="auth-btn" id="tbn" style="margin-top:14px">Start free trial</button></form>` : ''}
+      <div class="card" style="grid-column:1/-1"><h3 style="margin-top:0">New customer? Buy a plan</h3><div id="pl" class="mut">Loading plans…</div>
+        <ol class="pt-steps mut" style="font-size:13px"><li>Buy the plan for as many WhatsApp numbers as you need (secure checkout by Licentic; GST invoice by email).</li><li>Licentic emails your account. Set its password.</li><li>Sign in here and create your workspace. You are its admin.</li><li>Add your team in the workspace (Team), and install the Tally add-on and Bridge.</li></ol></div>
+    </div>`;
+  plansHtml().then((h) => { $('#pl').innerHTML = h; $('#pl').classList.remove('mut'); });
+  let mfaToken = null;
+  const err = (m) => { const e = $('#lerr'); e.textContent = m || ''; e.classList.toggle('hidden', !m); };
+  $('#lf').onsubmit = async (ev) => {
+    ev.preventDefault(); err('');
+    const b = $('#lb'); busy(b, true, 'Sign in');
+    try {
+      const r = await api('/login', { method: 'POST', body: mfaToken ? { mfaToken, code: $('#lc').value.trim() } : { email: $('#le').value.trim(), password: $('#lp').value } });
+      if (r.mfaRequired) { mfaToken = r.mfaToken; $('#lm').classList.remove('hidden'); $('#lc').focus(); busy(b, false, 'Verify and sign in'); return; }
+      return load();
+    } catch (e) { err(e.message); mfaToken = null; $('#lm').classList.add('hidden'); }
+    busy(b, false, 'Sign in');
+  };
+  const go = async () => {
+    const v = $('#ts').value.trim(); if (!v) return $('#ts').focus();
+    try { const r = await api('/find?slug=' + encodeURIComponent(v)); if (!r.exists) return toast(`There is no workspace "${r.slug || v}". Check the name with your admin.`, 'err'); location.href = r.url; } catch (e) { toast(e.message, 'err'); }
+  };
+  $('#tb').onclick = go; $('#ts').onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  $('#trial')?.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const e = $('#terr'); e.classList.add('hidden'); const b = $('#tbn'); busy(b, true, 'Start free trial'); const email = $('#te').value.trim();
+    try {
+      const r = await api('/trial', { method: 'POST', body: { name: $('#tn').value.trim(), mobile: $('#tm').value.trim(), email } });
+      $('#trial').innerHTML = `<h3 style="margin-top:0">Check your email</h3><p>${esc(r.message)}</p><p class="mut">Choose your password from that email, then sign in above with ${esc(email)} and create your workspace.</p>`;
+      $('#le').value = ''; return;
+    } catch (err) { e.textContent = err.message; e.classList.remove('hidden'); }
+    busy(b, false, 'Start free trial');
+  });
+  $('#le').focus();
+}
+
+/* ---------- signed in ---------- */
+function signedIn() {
+  const free = (me.licences || []).filter((l) => l.usable && !l.workspace);
+  if ((me.moved || []).length) setTimeout(() => toast(`Your workspace now uses your new licence: ${me.moved.join(', ')}. It is restarting (a few seconds).`, 'ok'), 300);
+  $('#app').innerHTML = `
+    <div class="pt-grid">
+      <div class="card"><h3 style="margin-top:0">Your workspaces</h3>
+        ${(me.workspaces || []).length ? me.workspaces.map((w) => `<div class="pt-ws"><div class="grow"><b>${esc(w.name)}</b><div class="mut pt-slug">${esc(location.host)}${esc(w.url.startsWith('/') ? w.url : '')}</div></div>
+          <span class="pill ${w.running ? 'ok' : ''}">${w.running ? 'Running' : 'Starting'}</span><button data-open="${esc(w.slug)}">Open</button></div>`).join('')
+          : '<p class="mut">No workspace yet. Create one for your company on the right.</p>'}
+      </div>
+      <div class="card"><h3 style="margin-top:0">Create a workspace</h3>
+        ${free.length ? `<p class="mut" style="margin-top:0;font-size:13px">One workspace per company, each with its own licence, WhatsApp numbers, team and Tally.</p>
+          <label class="f" for="wn">Company name</label><input id="wn" maxlength="80" placeholder="Sharma Traders">
+          <div class="hint">Address: <span class="pt-slug" id="wsl">${esc(location.host)}/w/…</span></div>
+          <label class="f" for="wl">Licence</label><select id="wl">${free.map((l) => `<option value="${esc(l.id)}">${esc(l.plan || 'Plan')} · ${esc(l.key)} · ${l.numbers} number${l.numbers === 1 ? '' : 's'}, ${l.users} user${l.users === 1 ? '' : 's'} · till ${esc(day(l.endDate))}</option>`).join('')}</select>
+          <button id="wc" style="margin-top:14px;width:100%">Create workspace and open it</button>`
+          : `<p style="margin-top:0">You have no free licence for a new workspace.${(me.licences || []).some((l) => !l.usable) ? ' (Your other licences have ended or are not active.)' : ''}</p>
+             <p class="mut" style="font-size:13px">Buy the plan below. After paying, press <b>Check again</b>.</p><button class="sec" id="again">Check again</button>`}
+        ${me.licenceError ? `<p style="color:var(--red)">Licences could not be read: ${esc(me.licenceError)}</p>` : ''}
+      </div>
+    </div>
+    ${(me.licences || []).length ? `<div class="card"><h3 style="margin-top:0">Your licences</h3><table class="pt"><thead><tr><th>Plan</th><th>Licence</th><th>Status</th><th>Valid till</th><th>Numbers</th><th>Users</th><th>Workspace</th></tr></thead><tbody>
+      ${me.licences.map((l) => `<tr><td>${esc(l.plan)}</td><td class="pt-slug">${esc(l.key)}</td><td>${l.usable ? '<span class="pill ok">Active</span>' : `<span class="pill bad">${esc(l.status)}</span>`}</td><td>${esc(day(l.endDate))}</td><td>${l.numbers}</td><td>${l.users}</td><td>${l.workspace ? esc(l.workspace) : '<span class="mut">none</span>'}</td></tr>`).join('')}</tbody></table>
+      <p class="hint">More users or WhatsApp numbers are added to a licence in the <a href="${esc(me.portal)}" target="_blank" rel="noopener">Licentic portal</a>; the workspace picks them up (Subscription > Check again).</p></div>` : ''}
+    <div class="card"><h3 style="margin-top:0">Buy a plan</h3><div id="pl" class="mut">Loading plans…</div></div>`;
+  plansHtml().then((h) => { $('#pl').innerHTML = h; $('#pl').classList.remove('mut'); });
+  document.querySelectorAll('[data-open]').forEach((b) => (b.onclick = async () => {
+    busy(b, true, 'Open');
+    try { const r = await api(`/workspaces/${b.dataset.open}/open`, { method: 'POST' }); location.href = r.url; } catch (e) { toast(e.message, 'err'); busy(b, false, 'Open'); }
+  }));
+  $('#again')?.addEventListener('click', load);
+  let t = null;
+  $('#wn')?.addEventListener('input', () => { clearTimeout(t); t = setTimeout(async () => {
+    const v = $('#wn').value.trim(); if (!v) return ($('#wsl').textContent = `${location.host}/w/…`);
+    const r = await api('/slug?name=' + encodeURIComponent(v)).catch(() => null);
+    if (r) { $('#wsl').textContent = `${location.host}/w/${r.slug}`; $('#wsl').style.color = r.ok ? '' : 'var(--red)'; $('#wsl').title = r.ok ? '' : 'Taken or not allowed: change the name'; }
+  }, 300); });
+  $('#wc')?.addEventListener('click', async (e) => {
+    const b = e.currentTarget; busy(b, true, 'Create workspace and open it');
+    try {
+      const r = await api('/workspaces', { method: 'POST', body: { name: $('#wn').value.trim(), licence: $('#wl').value } });
+      if (r.starting) { toast(r.message); return load(); }
+      toast('Workspace created', 'ok'); location.href = r.url;
+    } catch (err) { toast(err.message, 'err'); busy(b, false, 'Create workspace and open it'); }
+  });
+}
+load();
+</script>
+</body></html>

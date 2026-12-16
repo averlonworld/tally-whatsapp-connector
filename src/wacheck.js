@@ -30,7 +30,7 @@ async function check() {
   catch (e) { step('Open https://web.whatsapp.com', false, why(e)); }
 
   // a fresh session: WhatsApp should answer with a QR code
-  const b = require('@whiskeysockets/baileys');
+  const b = require('./walib').load(); // the same library the sessions use
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-check-'));
   try {
     let version;

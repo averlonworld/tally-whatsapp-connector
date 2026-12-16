@@ -73,7 +73,16 @@ async function assertOpen(xml) {
 
 async function post(xml) {
   await assertOpen(xml);
-  const text = await rawPost(xml);
+  const t0 = Date.now();
+  let text;
+  try { text = await rawPost(xml); } catch (e) {
+    const what = /<ID>([^<]+)<\/ID>/.exec(xml)?.[1] || 'request';
+    console.warn(`[tally] ${what} failed after ${((Date.now() - t0) / 1000).toFixed(1)} s: ${e.name === 'AbortError' ? 'Tally did not answer in time' : e.message}`);
+    if (e.name === 'AbortError') throw new Error(`Tally did not answer in time (${what}). Check that Tally is open with the company, not busy in a voucher or message box, and that its XML port answers.`);
+    throw e;
+  }
+  const ms = Date.now() - t0;
+  if (ms > 5000) console.warn(`[tally] ${/<ID>([^<]+)<\/ID>/.exec(xml)?.[1] || 'request'} took ${(ms / 1000).toFixed(1)} s (${Math.round(text.length / 1024)} KB)`);
   if (/<LINEERROR>/i.test(text)) throw new Error('Tally: ' + (text.match(/<LINEERROR>([^<]*)/i)?.[1] || 'request error'));
   return normalise(parser.parse(text));
 }

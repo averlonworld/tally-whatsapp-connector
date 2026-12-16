@@ -72,7 +72,8 @@ const fail = (res, e) => send(res, { STATUS: 'ERROR', MESSAGE: e.message || Stri
 // Allow only this computer, or a caller with the shared key (when Tally runs on another PC)
 r.use((req, res, next) => {
   const ip = req.socket.remoteAddress || '';
-  const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
+  // a workspace behind the gateway (gateway.js) gets every request from 127.0.0.1: there "this computer" proves nothing
+  const local = !process.env.WORKSPACE && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(ip);
   const key = process.env.TDL_KEY || '';
   // the Tally Bridge app on the client's PC forwards the add-on's calls with its device token (see bridge.js)
   const dev = bridge.deviceByToken(req.get('x-bridge-token'));
@@ -81,7 +82,9 @@ r.use((req, res, next) => {
     // files from a bridge are uploaded first (/upload) and named without a folder: never a path on this server
     if (/[\\/]/.test(String(req.query.file || ''))) delete req.query.file;
   }
-  if (local || (key && req.query.key === key) || dev) {
+  const keyOk = key && typeof req.query.key === 'string' && req.query.key.length === key.length
+    && require('crypto').timingSafeEqual(Buffer.from(req.query.key), Buffer.from(key));
+  if (local || keyOk || dev) {
     // Tally is calling us, so the add-on is installed: tick "Install the Tally add-on" on the dashboard
     if (settings.raw('tdlDownloaded') !== 'true') settings.setRaw('tdlDownloaded', 'true');
     // the company the user is working in (sent by the add-on): every Tally request of this call goes to it
@@ -432,7 +435,7 @@ r.get('/status', (req, res) => {
     WHATSAPP: s.status === 'expired' ? 'PAUSED - no active subscription (Alt+D > Subscription)' : s.status === 'connected' ? 'Linked' : s.status === 'qr' ? 'Not linked - press Alt+L to link' : 'Offline (check internet)',
     NUMBER: s.me?.id ? '+' + s.me.id.split(':')[0].split('@')[0] : '-', PLAN: planText(),
     TALLY: tally.currentCompany() ? `${tally.currentCompany()}${companies.isEnabled(tally.currentCompany()) ? '' : '  (WhatsApp is OFF for this company - F12 to turn on)'}` : tallyState.connected ? (tallyState.company || 'Connected') : 'XML port not reachable (F1 > Settings > Connectivity)',
-    SENTTODAY: n(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.direction='out' AND date(m.created_at)=date('now') AND ${COMPANY_ONLY}`),
+    SENTTODAY: n(`SELECT COUNT(*) n FROM messages m JOIN conversations cv ON cv.id=m.conversation_id WHERE m.direction='out' AND m.created_at >= datetime('now','localtime','start of day','utc') AND ${COMPANY_ONLY}`),
     UNREAD: n(`SELECT COALESCE(SUM(cv.unread),0) n FROM conversations cv WHERE ${COMPANY_ONLY}`),
     QUEUE: n("SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','sending')"),
     FAILED: n("SELECT COUNT(*) n FROM jobs WHERE status='failed' AND created_at >= datetime('now','-1 day')"),
@@ -522,7 +525,8 @@ r.get('/sent', (req, res) => {
     at: ts(m.created_at), TIME: when(m.created_at), PARTY: m.who,
     // vouchers by their type and number ("Sales 4", "Receipt 5"), like Tally shows them
     WHAT: m.doc_type ? (m.doc_type === 'voucher' ? `${m.doc_vtype || LABEL.voucher}${m.doc_ref ? ' ' + m.doc_ref : ''}` : LABEL[m.doc_type] || m.doc_type) : cut(m.body, 40),
-    STATUS: STATUS[m.status] || m.status, NOTE: m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
+    // a failed message says why (e.g. "not on WhatsApp"); others say where they came from
+    STATUS: STATUS[m.status] || m.status, NOTE: m.status === 'failed' && m.error ? cut(m.error, 80) : m.meta && m.meta.includes('"source":"tally"') ? 'from Tally' : (m.sent_by ? 'dashboard' : 'automatic'),
   }));
   const rows = [...jobs, ...msgs].sort((a, b) => (b.at || 0) - (a.at || 0)).map(({ at, ...x }) => x);
   sendRows(res, rows.length ? rows : [{ TIME: '', PARTY: 'Nothing sent yet', WHAT: '', STATUS: '', COST: '', NOTE: '' }]);

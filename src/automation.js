@@ -169,7 +169,7 @@ async function buildSummary(date = today()) {
   const out = await tally.getOutstanding().catch(() => []);
   const recv = out.reduce((s, o) => s + o.amount, 0);
   const overdue = out.filter((o) => o.maxOverdue > 0);
-  const wam = db.prepare(`SELECT SUM(status!='failed') ok, SUM(status='failed') bad FROM messages WHERE direction='out' AND date(created_at)=date('now') AND ${wa.realOnly()}`).get();
+  const wam = db.prepare(`SELECT SUM(status!='failed') ok, SUM(status='failed') bad FROM messages WHERE direction='out' AND created_at >= datetime('now','localtime','start of day','utc') AND ${wa.realOnly()}`).get();
   const d = new Date(date);
   const lines = [`📊 *Daily summary – ${name}*`, d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }), ''];
   if (types.length) types.forEach((t) => lines.push(`*${t}:* ${byType[t].n} – ${inr(byType[t].amt)}`));

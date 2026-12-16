@@ -16,5 +16,6 @@ module.exports = {
     upiName: process.env.BUSINESS_UPI_NAME || process.env.BUSINESS_NAME || 'Business',
   },
   razorpay: { keyId: process.env.RAZORPAY_KEY_ID || '', keySecret: process.env.RAZORPAY_KEY_SECRET || '' },
-  dataDir: require('path').join(__dirname, '..', 'data'),
+  // DATA_DIR: another folder for the database and WhatsApp sessions (default: data/ next to src/)
+  dataDir: process.env.DATA_DIR ? require('path').resolve(process.env.DATA_DIR) : require('path').join(__dirname, '..', 'data'),
 };
