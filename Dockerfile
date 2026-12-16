@@ -24,6 +24,8 @@ WORKDIR /b
 RUN wget -q -O node.exe "https://nodejs.org/dist/v${NODE_VERSION}/win-x64/node.exe" &&     wget -q -O SHASUMS256.txt "https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" &&     grep " win-x64/node.exe$" SHASUMS256.txt | awk '{print $1 "  node.exe"}' | sha256sum -c - &&     npm install --no-save --prefix /b/tools postject@1.0.0-alpha.6
 COPY bridge ./bridge
 COPY scripts/build-bridge.js ./scripts/build-bridge.js
+# clears node.exe's leftover nodejs.org signature after building, so the Bridge can be code-signed
+COPY src/exetag.js ./src/exetag.js
 RUN NODE_PATH=/b/tools/node_modules node scripts/build-bridge.js --node node.exe --out /b/dist/TallyWhatsAppBridge.exe
 
 # --- Stage 3: Production Runtime ---
