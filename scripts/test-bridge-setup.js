@@ -45,7 +45,7 @@ async function bridge({ dirs, exe, home }) {
 
 (async () => {
   // ---- the connector
-  start(['src/server.js'], { PORT: String(CPORT), DATA_DIR: path.join(TMP, 'data'), WA_MOCK: 'true', TALLY_MOCK: 'true', APP_URL: '', WORKSPACE: '', MULTI_WORKSPACE: '' }, 'connector');
+  start(['src/server.js'], { PORT: String(CPORT), DATA_DIR: path.join(TMP, 'data'), WA_MOCK: 'true', TALLY_MOCK: 'true', APP_URL: '', WORKSPACE: '', MULTI_WORKSPACE: '', BRIDGE_SIGNED_DIR: path.join(TMP, 'signed') }, 'connector');
   const C = `http://127.0.0.1:${CPORT}`;
   await until(() => fetch(C + '/healthz').then((r) => r.ok), 30000);
   let r = await fetch(C + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'admin@local', password: 'admin123' }) }).then((x) => x.json());
@@ -135,7 +135,33 @@ async function bridge({ dirs, exe, home }) {
   const ini1b = fs.readFileSync(path.join(d1, 'tally.ini'), 'latin1');
   check('Remove from this PC: the add-on line is taken out of tally.ini', !ini1b.includes(b1.tdl) && ini1b.includes('Client Server=Both'), ini1b);
 
-  // ---- 6. a Bridge started before (paired with a used code) ignores the code inside the program
+  // ---- 6. a code-signed Bridge in data/bridge-signed/: offered instead, and the code inside keeps the signature valid
+  // (Windows only: a copy of this PC's node.exe, which nodejs.org signs, stands in for the signed Bridge)
+  const { signatureBlock } = require('../src/exetag');
+  if (process.platform === 'win32' && signatureBlock(process.execPath)) {
+    const { execFileSync } = require('child_process');
+    const winStatus = (file) => execFileSync('powershell', ['-NoProfile', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${file.replace(/'/g, "''")}').Status`], { encoding: 'utf8' }).trim();
+    const sd = path.join(TMP, 'signed'); fs.mkdirSync(sd, { recursive: true });
+    fs.copyFileSync(process.execPath, path.join(sd, 'TallyWhatsAppBridge.exe'));
+    fs.writeFileSync(path.join(sd, 'version.json'), JSON.stringify({ version: '99.0.0' }));
+    const info = () => fetch(C + '/api/bridge', { headers: { Authorization: 'Bearer ' + tok } }).then((x) => x.json());
+    const i1 = await info();
+    check('signed copy (newer): offered, and the dashboard knows it is signed', i1.latest === '99.0.0' && i1.signed === true && i1.download === true, i1);
+    const c6 = await code();
+    const res = await fetch(`${C}/download/bridge?code=${c6.code}`);
+    const buf = Buffer.from(await res.arrayBuffer()); const dl = path.join(TMP, 'signed-dl.exe'); fs.writeFileSync(dl, buf);
+    check('signed download with a code: Content-Length right', res.ok && Number(res.headers.get('content-length')) === buf.length);
+    const st = winStatus(dl);
+    check('signed download with a code: Windows still calls the signature Valid', st === 'Valid', st);
+    const b6 = await bridge({ dirs: [tallyDir('tally6')], exe: dl });
+    const s6 = await until(async () => { const s = await b6.state(); return s.paired ? s : null; });
+    check('signed download with a code: the Bridge reads the code and connects by itself', !!s6);
+    fs.writeFileSync(path.join(sd, 'version.json'), JSON.stringify({ version: '0.0.1' }));
+    const i2 = await info();
+    if (haveExe) check('signed copy older than the built one: the built one is offered', i2.latest !== '0.0.1' && !i2.signed, i2);
+  } else console.log('SKIP  signed download: needs Windows with the signed node.exe from nodejs.org');
+
+  // ---- 7. a Bridge started before (paired with a used code) ignores the code inside the program
   check('no Bridge log shows an unexpected error', !procs.some((p) => /Unexpected error|Background error/.test(p.out)), procs.map((p) => (p.out.match(/(Unexpected|Background) error.*/) || [])[0]).filter(Boolean));
 })().catch((e) => { fail++; console.log('FAIL  test crashed: ' + (e.stack || e)); }).finally(async () => {
   for (const p of procs) { try { p.kill(); } catch { /* */ } }

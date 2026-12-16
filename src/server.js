@@ -55,6 +55,7 @@ app.use('/tdl', require('./tdl')); // called from inside Tally by the TDL add-on
 
 // Tally Bridge (Tally on the client's PC, connector online): pairing with a one-time code from the dashboard
 const bridge = require('./bridge');
+const exetag = require('./exetag');
 app.post('/bridge/pair', (req, res) => {
   try { res.json(bridge.pair(req.body || {}, req.ip)); } catch (e) { res.status(400).json({ error: e.message }); }
 });
@@ -63,11 +64,12 @@ app.post('/bridge/unpair', (req, res) => {
   if (d) bridge.remove(d.id);
   res.json({ ok: true });
 });
-// the Windows app (built by scripts/build-bridge.js; the Docker image builds it into bridge-dist/)
-const bridgeExe = path.join(__dirname, '..', 'bridge-dist', 'TallyWhatsAppBridge.exe');
+// the Windows app (built by scripts/build-bridge.js; the Docker image builds it into bridge-dist/; a code-signed copy
+// in data/bridge-signed/ is offered instead, see src/bridge.js)
 app.get('/download/bridge', (req, res) => {
-  if (!fs.existsSync(bridgeExe)) return res.status(404).type('text/plain').send('The Tally Bridge app is not built on this server yet (see INSTALL.md: npm run build:bridge).');
-  if (!req.query.code) return res.download(bridgeExe, 'TallyWhatsAppBridge.exe');
+  const exe = bridge.bridgeApp();
+  if (!exe) return res.status(404).type('text/plain').send('The Tally Bridge app is not built on this server yet (see INSTALL.md: npm run build:bridge).');
+  if (!req.query.code) return res.download(exe.file, 'TallyWhatsAppBridge.exe');
   // with a connection code made in the dashboard: the code and this connector's own address go at the end of the
   // program, so it connects by itself. Only a code made here, and only this connector's address (never one from the link).
   if (!bridge.codeValid(req.query.code)) return res.status(410).type('text/plain').send('This download link has expired. Open the dashboard again (Settings > Tally connection) and click Download the Bridge app.');
@@ -75,14 +77,13 @@ app.get('/download/bridge', (req, res) => {
   const server = (process.env.APP_URL || `${req.protocol}://${req.get('host')}${ws && !String(req.hostname).startsWith(ws + '.') ? '/w/' + ws : ''}`).replace(/\/+$/, '');
   const code = String(req.query.code).toUpperCase().replace(/[^A-Z0-9]/g, '');
   const tail = Buffer.from(`\n<<TWB-PAIR>>${JSON.stringify({ server, code: code.slice(0, 4) + '-' + code.slice(4) })}<<END>>\n`, 'latin1');
+  let out;
+  try { out = exetag.withTail(exe.file, tail); } catch { return res.status(500).type('text/plain').send('The Tally Bridge app could not be read on this server.'); }
   res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
   res.setHeader('Content-Disposition', 'attachment; filename="TallyWhatsAppBridge.exe"');
   res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Content-Length', fs.statSync(bridgeExe).size + tail.length);
-  const s = fs.createReadStream(bridgeExe);
-  s.on('error', () => res.destroy());
-  s.on('end', () => res.end(tail));
-  s.pipe(res, { end: false });
+  res.setHeader('Content-Length', out.length);
+  exetag.send(exe.file, out.parts, res);
 });
 
 // Entry points used by the Tally TDL add-on buttons (Alt+W)

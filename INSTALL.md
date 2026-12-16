@@ -5,6 +5,8 @@ There are two ways to set up a client:
 - **A. Online (recommended):** the connector runs on your server (for example `https://tallywhatsapp.averlonworld.org`). On the client's PC you install only the small **Tally WhatsApp Bridge** app and the Tally add-on. No Node.js, no router or firewall changes.
 - **B. Local:** the whole connector runs on the client's PC with Node.js.
 
+> **Tell every buyer before they pay:** the connector links their own WhatsApp number the way WhatsApp Web does. It is not Meta's official WhatsApp Business API and is not made or approved by WhatsApp. WhatsApp can restrict or ban a number that sends many messages to people who do not know it, or that many people block or report. The built-in sending limits lower this risk but cannot remove it. The portal, the linking screens (dashboard and Tally) and the feature sheet say this too.
+
 Each connector serves **one business** (one database, one set of WhatsApp numbers). With option A every client gets their own copy on the server (see *Adding a client on the server* below).
 
 ---
@@ -21,7 +23,7 @@ Each connector serves **one business** (one database, one set of WhatsApp number
 ### On the client's PC (about 5 minutes)
 
 1. **Download and run the Bridge:** on the Tally PC, open the dashboard (`https://<client>.your-domain`, or the workspace address), sign in as admin, open **Settings → Tally connection** and click **Download the Bridge app**. Run `TallyWhatsAppBridge.exe` within 30 minutes: the download carries a one-time connection code.
-   - Windows may show *"Windows protected your PC"* (the app is not code-signed yet): **More info → Run anyway**.
+   - If the Bridge is not code-signed on your server, Windows may show *"Windows protected your PC"*: **More info → Run anyway**. To avoid this, sign it (see *Code-signing the Bridge*).
    - It connects by itself (nothing to paste), copies itself to `%LOCALAPPDATA%\TallyWhatsAppBridge` and starts with Windows from now on. Its page opens in the browser (`http://localhost:3500/bridge`). The downloaded file can be deleted.
 2. **Tally is set up by itself:** the Bridge finds TallyPrime (the running copy, the installed one in Windows, or the usual folders), saves the add-on to `C:\ProgramData\TallyWhatsAppBridge\WhatsAppConnector.tdl`, adds it to Tally's `tally.ini` (*User TDL = Yes*) and turns on Tally's XML port there (*Client Server = Both*, port 9000 unless another is set).
    - Tally reads `tally.ini` when it starts, so the file is changed only while Tally is closed. If Tally is open, the Bridge page says **Close Tally**: the set-up finishes by itself as soon as Tally is closed. Then open Tally: the Gateway of Tally shows **WhatsApp**.
@@ -175,6 +177,34 @@ It checks DNS, the version list on GitHub, `https://web.whatsapp.com`, and that 
 To update every client: `git pull`, then run the command of step 2 again for each client (the image is shared; `--build` is needed only once).
 
 The Docker image builds `TallyWhatsAppBridge.exe` itself (it downloads Windows `node.exe` from nodejs.org and checks its SHA-256), so **Download the Bridge app** works on every client's dashboard. To build it on a Windows PC instead: `npm run build:bridge` (output: `bridge-dist\TallyWhatsAppBridge.exe`).
+
+### Code-signing the Bridge
+
+Unsigned, the Bridge shows as *Unknown publisher*, and Windows SmartScreen may say *"Windows protected your PC"*, which puts buyers off at the first step. Signed, Windows shows your company as the publisher. A new certificate can still get the SmartScreen warning for a while, until enough people have downloaded the signed app. Microsoft no longer lets EV certificates skip this.
+
+**1. Get a code-signing certificate.** Buy an OV or EV code-signing certificate issued to your company from a certificate authority, such as Sectigo, DigiCert, SSL.com or Certum. Its key comes on a USB token or in the CA's cloud signing service; CAs no longer issue keys as files. So the Docker build cannot sign by itself: you sign on a Windows PC, once per Bridge version.
+
+**2. Build and sign on a Windows PC** (with this repository and Node.js; the token or the cloud tool set up):
+```
+npm ci
+npm run build:bridge
+set BRIDGE_SIGN_CMD=signtool sign /fd sha256 /tr http://timestamp.digicert.com /td sha256 /a "{file}"
+npm run sign:bridge
+```
+`BRIDGE_SIGN_CMD` is your CA's signing command, with `{file}` where the program goes; `scripts/sign-bridge.js` has more examples. The script signs, checks that Windows calls the signature *Valid*, and puts `TallyWhatsAppBridge.exe` and `version.json` in `bridge-signed\`.
+
+**3. Put both files on the server**, in the data folder (it is shared by all workspaces and kept across updates):
+```
+docker exec tally-whatsapp-connector mkdir -p /app/data/bridge-signed
+docker cp bridge-signed/. tally-whatsapp-connector:/app/data/bridge-signed/
+```
+For a local install (option B): the connector's `data\bridge-signed\` folder. `BRIDGE_SIGNED_DIR` can point elsewhere.
+
+**4. Check:** the dashboard's Bridge pane no longer says the app is not signed. Download it and open **Properties → Digital Signatures** in Windows.
+
+The server keeps adding each buyer's connection code to the download. With a signed app the code goes inside the signature block, so Windows still calls the signature valid. On the rare PCs where an admin has turned on Windows' strict signature check (`EnableCertPaddingCheck`), the download with a code shows as not signed. There, use the plain download (`/download/bridge`) and **Add a Tally PC** for a code to paste.
+
+**Each new Bridge version:** build, sign and copy again. Until you do, the server offers the newer unsigned build, never an older signed one, so updates are not held back.
 
 ---
 
