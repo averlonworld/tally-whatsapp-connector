@@ -52,6 +52,8 @@ const ICONS = {
 const ic = (n, cls = '') => `<svg class="i ${cls}" viewBox="0 0 24 24">${ICONS[n] || ''}</svg>`;
 
 let token = null, me = null;
+// shown wherever a number is linked, and on the portal: the risk to the number, up front
+const WA_RISK = `<div class="auth-note" style="margin:10px 0">${ic('alert')}<span><b>Before you link a number:</b> the connector links it the way WhatsApp Web does. It is not Meta's official WhatsApp Business API and is not made or approved by WhatsApp. WhatsApp can restrict or ban a number that sends many messages to people who do not know you, or that many people block or report. The built-in sending limits lower this risk but cannot remove it. Message customers who know you, and do not use your only business number for bulk marketing.</span></div>`;
 try { token = localStorage.getItem('token'); me = JSON.parse(localStorage.getItem('me') || 'null'); } catch { /* storage blocked */ }
 let socket, waState = {}, tallyState = null, users = [], appSettings = {}, page = 'home';
 let waAccounts = []; // WhatsApp numbers this user can see (Company or a team member's own)
@@ -491,7 +493,7 @@ function renderWACard() {
   } else if (s.status === 'qr') {
     el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill warn">Waiting for scan</span></div>
       <div class="qr-box"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on your phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b></li><li>Tap <b>Linked devices → Link a device</b></li><li>Point your phone at this code</li></ol></div>
-      <p class="hint">Works with WhatsApp and WhatsApp Business. Your phone does not need to stay online after linking.
+      ${WA_RISK}<p class="hint">Works with WhatsApp and WhatsApp Business. Your phone does not need to stay online after linking.
       <a href="#" id="pairLink">Link with phone number instead</a> (also available inside Tally: Gateway → WhatsApp → Link WhatsApp).</p>`;
     $('#pairLink').onclick = async (e) => {
       e.preventDefault();
@@ -1500,7 +1502,7 @@ async function paneNumbers(P) {
     return `<div class="card" data-acc="${a.id}"><div class="card-h">${avatar(a.name, 40)}<div class="grow" style="min-width:0;margin-left:10px"><b>${esc(a.name)}</b> ${a.is_default ? '<span class="pill blue">Main</span>' : ''}
         <div class="mut" style="font-size:12.5px">${a.kind === 'personal' ? `${ic('user')} ${esc(a.owner_name || '')}'s own WhatsApp` : `${ic('store')} Company number`}${num ? ` · +${esc(num)}` : ''} · ${a.chats} chat${a.chats === 1 ? '' : 's'}</div></div>${waPill(a)}</div>
       ${a.paused ? `<div class="auth-note" style="margin-bottom:10px">${ic('alert')}<span>${esc(a.paused)}</span></div>` : ''}
-      ${a.manage && s.status === 'qr' && s.qr ? `<div class="qr-box" style="margin-bottom:8px"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on ${a.kind === 'personal' ? `${esc(a.owner_name || 'the')}'s` : 'the company'} phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b> → <b>Linked devices</b></li><li>Tap <b>Link a device</b> and point the phone at this code</li></ol></div>` : ''}
+      ${a.manage && s.status === 'qr' && s.qr ? `<div class="qr-box" style="margin-bottom:8px"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on ${a.kind === 'personal' ? `${esc(a.owner_name || 'the')}'s` : 'the company'} phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b> → <b>Linked devices</b></li><li>Tap <b>Link a device</b> and point the phone at this code</li></ol></div>${WA_RISK}` : ''}
       ${a.kind === 'company' ? `<div class="hint" style="margin:0 0 4px">${ic('book')} Tally companies sending from it: ${a.companies?.length ? a.companies.map(esc).join(', ') : '<span class="mut">none</span>'}</div>` : ''}
       ${admin ? `<div class="hint" style="margin:0 0 10px">Who can see its chats: ${seen(a)}</div>` : `<div class="hint" style="margin:0 0 10px">Your access: ${LEVEL_TXT[a.level] || ''} · ${SCOPE_TXT[a.scope] || SCOPE_TXT.full}</div>`}
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -1552,7 +1554,7 @@ function numberForm(team, a, done) {
         <button type="button" class="ghost sm" id="nall" style="margin-left:auto">Select all</button></label>
       <div style="max-height:220px;overflow:auto;border:1px solid var(--bd);border-radius:10px;padding:4px 10px">${members.map((u) => `<label style="display:flex;align-items:center;gap:10px;padding:6px 0;cursor:pointer"><input type="checkbox" data-see="${u.id}" checked style="width:auto">${avatar(u.name, 26)}<span><b>${esc(u.name)}</b> <span class="mut" style="font-size:12px">${esc(u.email)}</span></span></label>`).join('')}</div>
       <div class="hint">Ticked members see <b>every chat and group</b> on this number with its <b>full history</b>. Change it any time under “Who can see”.</div></div>
-    <p class="hint">After adding, link it by scanning the QR code with that phone (or with a pairing code). The phone's chat history is copied in while it links.</p>`}`,
+    <p class="hint">After adding, link it by scanning the QR code with that phone (or with a pairing code). The phone's chat history is copied in while it links.</p>${WA_RISK}`}`,
   foot: `<button class="sec" data-c>Cancel</button><button data-ok>${a ? 'Save' : 'Add number'}</button>` });
   let kind = a?.kind || 'company';
   $$('#nkind button', m.el).forEach((b) => (b.onclick = () => { kind = b.dataset.k; $$('#nkind button', m.el).forEach((x) => x.classList.toggle('on', x === b)); $('#nown', m.el).classList.toggle('hidden', kind !== 'personal'); $('#nwho', m.el)?.classList.toggle('hidden', kind !== 'company' || !members.length);
@@ -1812,7 +1814,7 @@ async function paneBridge() {
         : `Last seen ${x.last_seen ? esc(ago(x.last_seen)) : 'never'}`}${x.version ? ` · Bridge ${esc(x.version)}` : ''}${x.version && d.latest && verNewer(d.latest, x.version) ? ` · <b style="color:var(--amber, #b7791f)">update to ${esc(d.latest)}: download the Bridge app below and open it on that PC</b>` : ''}</div></div>
       <button class="ghost sm" data-ren="${x.id}">Rename</button><button class="ghost sm" data-del="${x.id}">Remove</button></div>`;
   box.innerHTML = `<div style="display:flex;align-items:start;gap:12px;flex-wrap:wrap"><div class="grow" style="min-width:260px"><h3 style="margin-top:0">Tally Bridge</h3>
-      <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. On the Tally PC, open this page, click <b>Download the Bridge app</b> and run it: it connects to this connector by itself and sets up Tally (the WhatsApp add-on and Tally's XML port; close Tally when it asks). No Node.js, no router or firewall changes.</p></div>
+      <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. On the Tally PC, open this page, click <b>Download the Bridge app</b> and run it: it connects to this connector by itself and sets up Tally (the WhatsApp add-on and Tally's XML port; close Tally when it asks). No Node.js, no router or firewall changes.</p>${d.download && !d.signed ? `<p class="hint" style="margin:0">This server's Bridge app is not code-signed, so Windows may say <i>Windows protected your PC</i>: click <b>More info → Run anyway</b>. To sign it, see INSTALL.md, <i>Code-signing the Bridge</i>.</p>` : ''}</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${d.download ? `<button id="brDl">${ic('download')} Download the Bridge app</button>` : '<span class="pill warn" title="See INSTALL.md">Bridge app not built on this server</span>'}<button class="sec" id="brAdd" title="A connection code to paste in a Bridge that is already installed">${ic('plus')} Add a Tally PC</button></div></div>
     ${codeLeft ? `<div style="background:var(--brand-l);border-radius:10px;padding:14px;margin:6px 0 10px">
       <div class="hint" style="margin:0 0 6px">On the Tally PC, open the Bridge app and paste this connection code (works once, for ${d.minutes} minutes):</div>

@@ -30,11 +30,25 @@ let seq = 0;
 
 const offlineError = () => new Error('Tally Bridge is offline: start "Tally WhatsApp Bridge" on the Tally PC (it starts with Windows) and check its internet connection.');
 
-/** Version of the Bridge app this server offers for download (bridge-dist/version.json, written when it is built) */
+/* ------------------------------------------------------------------ the Bridge app offered for download */
+// bridge-dist/: built with the image (scripts/build-bridge.js). A code-signed copy (TallyWhatsAppBridge.exe and its
+// version.json) put in data/bridge-signed/ (or BRIDGE_SIGNED_DIR) is offered instead, unless the built one is newer.
 const path = require('path'); const fs = require('fs');
+const BUILT_DIR = path.join(__dirname, '..', 'bridge-dist');
+const SIGNED_DIR = process.env.BRIDGE_SIGNED_DIR ? path.resolve(process.env.BRIDGE_SIGNED_DIR) : path.join(__dirname, '..', 'data', 'bridge-signed');
+const verOf = (dir) => { try { return String(JSON.parse(fs.readFileSync(path.join(dir, 'version.json'), 'utf8')).version || ''); } catch { return ''; } };
+const sourceVersion = () => { try { return (fs.readFileSync(path.join(__dirname, '..', 'bridge', 'bridge.js'), 'utf8').match(/const VERSION = '([\d.]+)'/) || [])[1] || ''; } catch { return ''; } };
+const olderThan = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) < (y[i] || 0); } return false; };
+/** { file, version, signed } of the Bridge to offer, or null when none is built */
+function bridgeApp() {
+  const built = fs.existsSync(path.join(BUILT_DIR, 'TallyWhatsAppBridge.exe')) ? { file: path.join(BUILT_DIR, 'TallyWhatsAppBridge.exe'), version: verOf(BUILT_DIR) || sourceVersion(), signed: false } : null;
+  const sv = verOf(SIGNED_DIR); const sf = path.join(SIGNED_DIR, 'TallyWhatsAppBridge.exe');
+  if (sv && fs.existsSync(sf) && !(built && built.version && olderThan(sv, built.version))) return { file: sf, version: sv, signed: true };
+  return built;
+}
+/** Version of the Bridge app this server offers for download */
 function latestVersion() {
-  try { return String(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'bridge-dist', 'version.json'), 'utf8')).version || ''); }
-  catch { try { return (fs.readFileSync(path.join(__dirname, '..', 'bridge', 'bridge.js'), 'utf8').match(/const VERSION = '([\d.]+)'/) || [])[1] || ''; } catch { return ''; } }
+  const a = bridgeApp(); return a?.version || sourceVersion();
 }
 
 /* ------------------------------------------------------------------ pairing */
@@ -198,4 +212,4 @@ function onConnection(ws, req) {
   ws.on('error', () => { /* close follows */ });
 }
 
-module.exports = { latestVersion, attach, newCode, codeValid, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };
+module.exports = { latestVersion, bridgeApp, attach, newCode, codeValid, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };

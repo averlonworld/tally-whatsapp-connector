@@ -1973,7 +1973,7 @@
     On    : Form Accept : Yes : Call : WACDoPair
 
 [Part: WAC Pair Part]
-    Lines : WAC PL1, WAC PL2, WAC PL3
+    Lines : WAC PL1, WAC PL2, WAC PL3, WAC PL4, WAC PL5
 
 [Line: WAC PL1]
     Field : WAC Info Field
@@ -1984,6 +1984,12 @@
 [Line: WAC PL3]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : "Include country code, e.g. 919876543210, then accept (Ctrl+A)."
+[Line: WAC PL4]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "Note: this links the number like WhatsApp Web. It is not the official Meta WhatsApp Business API."
+[Line: WAC PL5]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "WhatsApp can ban a number that sends many messages to people who do not know you. Message customers who know you."
 
 [Function: WACDoPair]
     Variable : vR : String

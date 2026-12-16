@@ -92,7 +92,7 @@ function signedOut() {
           <div><label class="f" for="te">Email</label><input id="te" type="email" maxlength="200" autocomplete="email"></div></div>
         <button class="auth-btn" id="tbn" style="margin-top:14px">Start free trial</button></form>` : ''}
       <div class="card" style="grid-column:1/-1"><h3 style="margin-top:0">New customer? Buy a plan</h3><div id="pl" class="mut">Loading plans…</div>
-        <ol class="pt-steps mut" style="font-size:13px"><li>Buy the plan for as many WhatsApp numbers as you need (secure checkout by Licentic; GST invoice by email).</li><li>Licentic emails your account. Set its password.</li><li>Sign in here and create your workspace. You are its admin.</li><li>Add your team in the workspace (Team), and install the Tally add-on and Bridge.</li></ol></div>
+        <ol class="pt-steps mut" style="font-size:13px"><li>Buy the plan for as many WhatsApp numbers as you need (secure checkout by Licentic; GST invoice by email).</li><li>Licentic emails your account. Set its password.</li><li>Sign in here and create your workspace. You are its admin.</li><li>Add your team in the workspace (Team), and install the Tally add-on and Bridge.</li></ol><p class="hint" style="margin-top:10px"><b>Good to know before you buy:</b> the connector links your own WhatsApp number the way WhatsApp Web does. It is not Meta's official WhatsApp Business API and is not made or approved by WhatsApp. WhatsApp can restrict or ban a number that sends many messages to people who do not know you, or that many people block or report. The built-in sending limits lower this risk but cannot remove it.</p></div>
     </div>`;
   plansHtml().then((h) => { $('#pl').innerHTML = h; $('#pl').classList.remove('mut'); });
   let mfaToken = null;
@@ -150,7 +150,7 @@ function signedIn() {
     ${(me.licences || []).length ? `<div class="card"><h3 style="margin-top:0">Your licences</h3><table class="pt"><thead><tr><th>Plan</th><th>Licence</th><th>Status</th><th>Valid till</th><th>Numbers</th><th>Users</th><th>Workspace</th></tr></thead><tbody>
       ${me.licences.map((l) => `<tr><td>${esc(l.plan)}</td><td class="pt-slug">${esc(l.key)}</td><td>${l.usable ? '<span class="pill ok">Active</span>' : `<span class="pill bad">${esc(l.status)}</span>`}</td><td>${esc(day(l.endDate))}</td><td>${l.numbers}</td><td>${l.users}</td><td>${l.workspace ? esc(l.workspace) : '<span class="mut">none</span>'}</td></tr>`).join('')}</tbody></table>
       <p class="hint">More users or WhatsApp numbers are added to a licence in the <a href="${esc(me.portal)}" target="_blank" rel="noopener">Licentic portal</a>; the workspace picks them up (Subscription > Check again).</p></div>` : ''}
-    <div class="card"><h3 style="margin-top:0">Buy a plan</h3><div id="pl" class="mut">Loading plans…</div></div>`;
+    <div class="card"><h3 style="margin-top:0">Buy a plan</h3><div id="pl" class="mut">Loading plans…</div><p class="hint" style="margin-top:10px"><b>Good to know before you buy:</b> the connector links your own WhatsApp number the way WhatsApp Web does. It is not Meta's official WhatsApp Business API and is not made or approved by WhatsApp. WhatsApp can restrict or ban a number that sends many messages to people who do not know you, or that many people block or report. The built-in sending limits lower this risk but cannot remove it.</p></div>`;
   plansHtml().then((h) => { $('#pl').innerHTML = h; $('#pl').classList.remove('mut'); });
   document.querySelectorAll('[data-open]').forEach((b) => (b.onclick = async () => {
     busy(b, true, 'Open');
