@@ -67,7 +67,22 @@ app.post('/bridge/unpair', (req, res) => {
 const bridgeExe = path.join(__dirname, '..', 'bridge-dist', 'TallyWhatsAppBridge.exe');
 app.get('/download/bridge', (req, res) => {
   if (!fs.existsSync(bridgeExe)) return res.status(404).type('text/plain').send('The Tally Bridge app is not built on this server yet (see INSTALL.md: npm run build:bridge).');
-  res.download(bridgeExe, 'TallyWhatsAppBridge.exe');
+  if (!req.query.code) return res.download(bridgeExe, 'TallyWhatsAppBridge.exe');
+  // with a connection code made in the dashboard: the code and this connector's own address go at the end of the
+  // program, so it connects by itself. Only a code made here, and only this connector's address (never one from the link).
+  if (!bridge.codeValid(req.query.code)) return res.status(410).type('text/plain').send('This download link has expired. Open the dashboard again (Settings > Tally connection) and click Download the Bridge app.');
+  const ws = process.env.WORKSPACE;
+  const server = (process.env.APP_URL || `${req.protocol}://${req.get('host')}${ws && !String(req.hostname).startsWith(ws + '.') ? '/w/' + ws : ''}`).replace(/\/+$/, '');
+  const code = String(req.query.code).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const tail = Buffer.from(`\n<<TWB-PAIR>>${JSON.stringify({ server, code: code.slice(0, 4) + '-' + code.slice(4) })}<<END>>\n`, 'latin1');
+  res.setHeader('Content-Type', 'application/vnd.microsoft.portable-executable');
+  res.setHeader('Content-Disposition', 'attachment; filename="TallyWhatsAppBridge.exe"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Content-Length', fs.statSync(bridgeExe).size + tail.length);
+  const s = fs.createReadStream(bridgeExe);
+  s.on('error', () => res.destroy());
+  s.on('end', () => res.end(tail));
+  s.pipe(res, { end: false });
 });
 
 // Entry points used by the Tally TDL add-on buttons (Alt+W)
@@ -77,9 +92,10 @@ app.get('/tally/outstanding', (req, res) => res.redirect('/#send?tab=outstanding
 
 // Download the TDL add-on pre-configured with this connector's address
 app.get('/download/tdl', (req, res) => {
-  const tdl = fs.readFileSync(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector.tdl'), 'utf8')
-    .replace(/localhost:3500/g, `localhost:${config.port}`)
-    .replace(/(vWACPort\s*:\s*)"3500"/, `$1"${config.port}"`);
+  // Tally calls localhost:3500: the Tally Bridge answers there (a workspace, or the Bridge setting Tally up); a connector
+  // installed on the Tally PC itself answers on its own port
+  let tdl = fs.readFileSync(path.join(__dirname, '..', 'tdl', 'WhatsAppConnector.tdl'), 'utf8');
+  if (!process.env.WORKSPACE && !req.query.bridge) tdl = tdl.replace(/localhost:3500/g, `localhost:${config.port}`).replace(/(vWACPort\s*:\s*)"3500"/, `$1"${config.port}"`);
   settings.setRaw('tdlDownloaded', 'true');
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tdl"');

@@ -16,6 +16,11 @@
  *    then listens on a private port and lists itself in %ProgramData%\TallyWhatsAppBridge\sessions; whichever Bridge
  *    holds port 3500 looks up which Windows login every call comes from (netstat + tasklist) and passes it to that
  *    login's Bridge, or refuses it. Each Bridge reads only the Tally running in its own login.
+ *  - Downloaded from the dashboard, the program carries a one-time connection code at its end (added by the
+ *    connector): it connects by itself, with nothing to paste.
+ *  - Sets up Tally by itself (one PC, not a shared server): finds TallyPrime, saves the add-on and adds it to tally.ini,
+ *    and turns on Tally's XML port there. tally.ini is changed only while Tally is closed (Tally reads it when it
+ *    starts), with a copy of the original kept; Windows asks for permission when Tally is in Program Files.
  */
 'use strict';
 const http = require('http');
@@ -24,7 +29,7 @@ const path = require('path');
 const os = require('os');
 const { spawn, execFile } = require('child_process');
 
-const VERSION = '1.3.0'; // raise with every change: a newer .exe takes over from the running one
+const VERSION = '1.4.0'; // raise with every change: a newer .exe takes over from the running one
 const PORT = Number(process.env.BRIDGE_PORT || 3500);
 // shared server (many Windows logins): see the top of this file. BRIDGE_SHARED=1/0 forces it; BRIDGE_TEST=1 lets tests
 // say which "login" a call comes from (x-test-session header), as one PC has only one login to test with
@@ -161,6 +166,7 @@ async function uninstall() {
   if (cfg.token && cfg.server) {
     try { await fetch(at('/bridge/unpair'), { method: 'POST', headers: { 'x-bridge-token': cfg.token }, signal: AbortSignal.timeout(8000) }); } catch { /* offline: the admin removes it in the dashboard */ }
   }
+  await unsetupTally();
   log('Removed from this PC');
   unregister();
   try { fs.rmSync(CFG, { force: true }); } catch { /* */ }
@@ -288,6 +294,7 @@ function connect() {
       if (m.name && m.name !== cfg.name) { cfg.name = m.name; saveCfg(); }
       log(`Connected to ${cfg.server}`);
       checkTally.sent = 0; checkTally();
+      if (cfg.tdlAuto) saveTdl().then((ch) => ch && log('Tally add-on updated (Tally uses it from its next start)')).catch((e) => log('Tally add-on not updated:', e));
     } else if (m.t === 'tally') {
       try { sendWs({ t: 'res', id: m.id, ok: true, text: await tallyRequest(String(m.xml || '')) }); } catch (e) {
         sendWs({ t: 'res', id: m.id, ok: false, error: e.name === 'TimeoutError' ? 'Tally did not answer in time' : e.message, code: e.code || e.cause?.code || '' });
@@ -338,6 +345,7 @@ async function setup(code, name, tally) {
   log(`Paired with ${server} as "${d.name}"`);
   connect();
   await install();
+  setupTally('connected').catch((e) => { state.setup = { status: 'failed', msg: e.message + ' ' + MANUAL }; log('Tally set-up:', e); });
   return { ok: true };
 }
 
@@ -357,6 +365,225 @@ async function uploadPdf(f) {
 }
 function tidyPdfs() {
   try { for (const f of fs.readdirSync(PDF)) { const p = path.join(PDF, f); if (Date.now() - fs.statSync(p).mtimeMs > 2 * 86400000) fs.rmSync(p, { force: true }); } } catch { /* */ }
+}
+
+/* ------------------------------------------------------------------ connection code inside the program */
+// The dashboard's download carries a one-time code at the very end of the file (after the program itself, which
+// Windows ignores): <<TWB-PAIR>>{"server":"https://host/w/name","code":"ABCD-2345"}<<END>>
+function embeddedCode(file = process.env.BRIDGE_EXE || (isSea ? process.execPath : '')) {
+  if (!file) return null;
+  try {
+    const fd = fs.openSync(file, 'r');
+    try {
+      const size = fs.fstatSync(fd).size; const n = Math.min(4096, size); const b = Buffer.alloc(n);
+      fs.readSync(fd, b, 0, n, size - n);
+      const m = b.toString('latin1').match(/<<TWB-PAIR>>(\{[^<>]{1,1000}\})<<END>>\s*$/);
+      if (!m) return null;
+      const d = JSON.parse(m[1]);
+      return /^https?:\/\//i.test(d.server || '') && /^[A-Z0-9]{4}-?[A-Z0-9]{4}$/i.test(d.code || '') ? { server: String(d.server).replace(/\/+$/, ''), code: String(d.code) } : null;
+    } finally { fs.closeSync(fd); }
+  } catch { return null; }
+}
+/** not connected yet and this program came with a code: connect with it (once; a used or expired code asks for a new one) */
+async function autoPair() {
+  const e = embeddedCode();
+  if (!e || cfg.token || cfg.triedCode === e.code) return false;
+  cfg.triedCode = e.code; saveCfg();
+  try { await setup(`${e.server}/${e.code}`, cfg.name); log('Connected with the code inside the download'); return true; } catch (err) {
+    state.serverMsg = `The connection code inside this download could not be used (${err.message}). Download the Bridge again from the dashboard, or paste a new code below.`;
+    state.server = 'not set up';
+    log('Code inside the download not accepted:', err);
+    return false;
+  }
+}
+
+/* ------------------------------------------------------------------ set up Tally (add-on + XML port) */
+const TDL_NAME = 'WhatsAppConnector.tdl';
+// %ProgramData%: a plain path (no user name with special letters) that stays when the Bridge is updated
+const TDL_DIR = process.env.BRIDGE_TDL_DIR || path.join(process.env.ProgramData || 'C:\\ProgramData', 'TallyWhatsAppBridge');
+const TDL_FILE = path.join(TDL_DIR, TDL_NAME);
+state.setup = { status: 'idle', msg: '' };
+
+/**
+ * tally.ini with the add-on and the XML port turned on. Only adds or changes those lines; everything else is kept
+ * byte for byte. Returns { text, changes: [what changed], port }.
+ */
+function patchIni(text, tdlFile, isOurs = sameAddon) {
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const changes = [];
+  const find = (key) => lines.findIndex((l) => new RegExp(`^\\s*${key}\\s*=`, 'i').test(l));
+  const val = (i) => lines[i].slice(lines[i].indexOf('=') + 1).trim();
+  const head = Math.max(0, lines.findIndex((l) => /^\s*\[TALLY\]\s*$/i.test(l))) + (lines.some((l) => /^\s*\[TALLY\]\s*$/i.test(l)) ? 1 : 0);
+  // the add-on
+  let ut = find('User TDL');
+  if (ut < 0) { lines.splice(head, 0, 'User TDL=Yes'); ut = head; changes.push('User TDL=Yes added'); }
+  else if (!/^yes$/i.test(val(ut))) { lines[ut] = 'User TDL=Yes'; changes.push('User TDL set to Yes'); }
+  const tdls = lines.map((l, i) => (/^\s*TDL\s*=/i.test(l) ? i : -1)).filter((i) => i >= 0);
+  const ours = tdls.find((i) => isOurs(val(i)));
+  let tdlAt = ours === undefined ? null : val(ours);
+  if (ours === undefined) {
+    const at = tdls.length ? tdls[tdls.length - 1] + 1 : ut + 1;
+    lines.splice(at, 0, `TDL=${tdlFile}`); tdlAt = tdlFile; changes.push(`add-on added (${tdlFile})`);
+  }
+  // Tally's XML port (Client/Server: Both, or Server; port 9000 unless one is set)
+  const cs = find('Client Server');
+  if (cs < 0) { lines.push('Client Server=Both'); changes.push('XML port turned on (Client Server=Both)'); }
+  else if (!/^(both|server)$/i.test(val(cs))) { lines[cs] = 'Client Server=Both'; changes.push('XML port turned on (Client Server=Both)'); }
+  let sp = find('ServerPort');
+  if (sp < 0 || !/^\d+$/.test(val(sp))) {
+    if (sp < 0) { lines.splice(find('Client Server') + 1, 0, 'ServerPort=9000'); sp = find('ServerPort'); } else lines[sp] = 'ServerPort=9000';
+    changes.push('port 9000');
+  }
+  let out = lines.join(eol);
+  if (!out.endsWith(eol)) out += eol; // the last added line must end
+  if (!changes.length) out = text;
+  return { text: out, changes, port: Number(val(sp)), tdl: tdlAt };
+}
+/** is this TDL line the WhatsApp add-on (ours, or one loaded by hand under any name)? Never load it twice. */
+function sameAddon(p) {
+  if (path.win32.basename(p).toLowerCase() === TDL_NAME.toLowerCase()) return true;
+  try { return /\[Function:\s*WACSendVoucher\]/.test(fs.readFileSync(p, 'latin1')); } catch { return false; }
+}
+/** remove our add-on line again (Remove from this PC); other lines are kept */
+function unpatchIni(text, tdlFile) {
+  const eol = /\r\n/.test(text) ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const keep = lines.filter((l) => !(/^\s*TDL\s*=/i.test(l) && l.slice(l.indexOf('=') + 1).trim().toLowerCase() === tdlFile.toLowerCase()));
+  return keep.length === lines.length ? text : keep.join(eol);
+}
+/** write tally.ini, keeping a copy of the original the first time */
+function writeIni(ini, text) {
+  const bak = ini + '.before-whatsapp';
+  if (!fs.existsSync(bak)) fs.copyFileSync(ini, bak);
+  fs.writeFileSync(ini, text, 'latin1');
+}
+
+/** TallyPrime folders on this PC (the running one first): [{ dir, ini, running }] */
+async function tallyInstalls() {
+  const dirs = new Map();
+  const add = (d, running = false) => {
+    if (!d) return;
+    const dir = path.resolve(String(d).trim().replace(/^"|"$/g, '').replace(/\\tally\.exe$/i, ''));
+    const ini = path.join(dir, 'tally.ini');
+    if (!fs.existsSync(ini)) return;
+    const k = dir.toLowerCase();
+    const was = dirs.get(k);
+    dirs.set(k, { dir, ini, running: running || !!was?.running });
+  };
+  if (process.env.BRIDGE_TALLY_DIRS !== undefined) { // tests
+    for (const d of process.env.BRIDGE_TALLY_DIRS.split(';').filter(Boolean)) add(d, fs.existsSync(path.join(d, 'RUNNING')));
+    return [...dirs.values()];
+  }
+  if (!WIN) return [];
+  const ps = "$ErrorActionPreference='SilentlyContinue'; Get-Process tally | % { if ($_.Path) { 'R|' + $_.Path } }; " +
+    "foreach ($k in 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*') { " +
+    "Get-ItemProperty $k | ? { $_.DisplayName -like '*TallyPrime*' } | % { 'I|' + $_.InstallLocation; 'I|' + ($_.DisplayIcon -replace ',\\d+$','') } }";
+  const out = (await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps])) || '';
+  for (const l of out.split(/\r?\n/)) {
+    const m = l.match(/^([RI])\|(.+)$/);
+    if (m) add(/\.exe$/i.test(m[2]) ? path.dirname(m[2]) : m[2], m[1] === 'R');
+  }
+  for (const drive of ['C', 'D', 'E', 'F']) {
+    for (const p of ['TallyPrime', 'Program Files\\TallyPrime', 'Program Files (x86)\\TallyPrime', 'Tally\\TallyPrime']) add(`${drive}:\\${p}`);
+  }
+  return [...dirs.values()].sort((a, b) => b.running - a.running);
+}
+async function tallyRunning(installs) {
+  if (process.env.BRIDGE_TALLY_DIRS !== undefined) return installs.some((x) => fs.existsSync(path.join(x.dir, 'RUNNING')));
+  const out = (await run('tasklist', ['/fi', 'IMAGENAME eq tally.exe', '/fo', 'csv', '/nh'])) || '';
+  return /"tally\.exe"/i.test(out);
+}
+const MANUAL = 'Set it up by hand in Tally: F1 Help > Settings > Connectivity > Client/Server configuration: Both, port 9000; and F1 Help > TDLs & AddOns > F4 Manage Local TDLs: load the add-on from the dashboard (Settings > Tally connection > Download & install add-on).';
+/** save the add-on file from the connector (unchanged: it calls localhost:3500, which this Bridge answers) */
+async function saveTdl() {
+  const r = await fetch(at('/download/tdl?bridge=1'), { headers: { 'x-bridge-token': cfg.token || '' }, signal: AbortSignal.timeout(30000) });
+  if (!r.ok) throw new Error(`the connector did not give the add-on (${r.status})`);
+  const t = await r.text();
+  if (!/\[Function:\s*WACSendVoucher\]/.test(t)) throw new Error('the add-on file from the connector looks wrong');
+  fs.mkdirSync(TDL_DIR, { recursive: true });
+  let old = ''; try { old = fs.readFileSync(TDL_FILE, 'latin1'); } catch { /* first time */ }
+  if (old !== t) fs.writeFileSync(TDL_FILE, t, 'latin1');
+  return old !== t;
+}
+/** edit tally.ini files Windows does not let this program write (Program Files): one permission prompt for all */
+async function patchElevated(inis) {
+  if (!WIN) throw new Error('not allowed to change ' + inis.join(', '));
+  const q = (s) => `'${String(s).replace(/'/g, "''")}'`;
+  const args = [...(isSea ? [] : [path.resolve(process.argv[1])]), '--patch-ini', TDL_FILE, ...inis];
+  const ps = `try { $p = Start-Process -FilePath ${q(process.execPath)} -ArgumentList @(${args.map((a) => q(`"${a}"`)).join(',')}) -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode } catch { exit 5 }`;
+  const ok = await new Promise((resolve) => execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { windowsHide: true }, (err) => resolve(!err || err.code)));
+  if (ok === 5) throw new Error('Windows permission was not given');
+  if (ok !== true) throw new Error('the change with Windows permission did not work');
+}
+let setupWatch = null;
+/** set up Tally on this PC: add-on and XML port. Waits while Tally is open (it reads tally.ini when it starts). */
+async function setupTally(why = 'button') {
+  clearInterval(setupWatch); setupWatch = null;
+  if (shared) { state.setup = { status: 'manual', msg: 'On a shared server Tally is set up by hand (its settings are shared by every login). ' + MANUAL }; return state.setup; }
+  if (!cfg.token) { state.setup = { status: 'idle', msg: '' }; return state.setup; }
+  state.setup = { status: 'working', msg: 'Setting up Tally…' };
+  const installs = await tallyInstalls();
+  if (!installs.length) { state.setup = { status: 'failed', msg: 'TallyPrime was not found on this PC. ' + MANUAL }; log('Tally set-up: TallyPrime not found'); return state.setup; }
+  try { await saveTdl(); } catch (e) { state.setup = { status: 'failed', msg: `Could not get the Tally add-on: ${e.message}. Check the internet connection and click Set up Tally again.` }; log('Tally set-up:', e); return state.setup; }
+  const todo = installs.map((x) => ({ ...x, p: patchIni(fs.readFileSync(x.ini, 'latin1'), TDL_FILE) }));
+  const port = todo[0].p.port;
+  if (port && !cfg.tallySet && cfg.tally !== `http://127.0.0.1:${port}`) { cfg.tally = `http://127.0.0.1:${port}`; saveCfg(); }
+  if (!todo.some((x) => x.p.changes.length)) {
+    cfg.tdlAuto = todo.some((x) => x.p.tdl && x.p.tdl.toLowerCase() === TDL_FILE.toLowerCase()); cfg.tallyIni = installs.map((x) => x.ini); saveCfg();
+    state.setup = { status: 'done', msg: `Tally is set up (${installs.map((x) => x.dir).join(', ')}): the WhatsApp add-on is loaded and its XML port is on (${port}).` };
+    return state.setup;
+  }
+  if (await tallyRunning(installs)) {
+    state.setup = { status: 'waiting', msg: 'Close Tally: the set-up finishes by itself as soon as Tally is closed. Then open Tally again.' };
+    log(`Tally set-up (${why}): waiting for Tally to close`);
+    setupWatch = setInterval(async () => {
+      if (await tallyRunning(installs)) return;
+      clearInterval(setupWatch); setupWatch = null;
+      await applySetup(todo).catch((e) => { state.setup = { status: 'failed', msg: e.message + ' ' + MANUAL }; });
+    }, 1500);
+    return state.setup;
+  }
+  return applySetup(todo);
+}
+async function applySetup(todo) {
+  const denied = [];
+  for (const x of todo.filter((t) => t.p.changes.length)) {
+    const now = patchIni(fs.readFileSync(x.ini, 'latin1'), TDL_FILE); // read again: Tally may have written it on closing
+    if (!now.changes.length) continue;
+    try { writeIni(x.ini, now.text); log(`Tally set-up: ${x.ini}: ${now.changes.join(', ')}`); } catch (e) {
+      if (['EPERM', 'EACCES'].includes(e.code)) denied.push(x.ini); else throw e;
+    }
+  }
+  if (denied.length) {
+    log(`Tally set-up: asking Windows for permission to change ${denied.join(', ')}`);
+    try { await patchElevated(denied); } catch (e) {
+      state.setup = { status: 'failed', msg: `Tally's settings file could not be changed (${e.message}). Click Set up Tally again and answer Yes when Windows asks. ` + MANUAL };
+      log('Tally set-up:', e); return state.setup;
+    }
+  }
+  // check what is in the files now
+  const left = todo.filter((x) => patchIni(fs.readFileSync(x.ini, 'latin1'), TDL_FILE).changes.length);
+  if (left.length) { state.setup = { status: 'failed', msg: `Could not finish the set-up of ${left.map((x) => x.ini).join(', ')}. ` + MANUAL }; return state.setup; }
+  cfg.tdlAuto = true; cfg.tallyIni = todo.map((x) => x.ini); saveCfg();
+  state.setup = { status: 'done', msg: 'Tally is set up: the WhatsApp add-on and the XML port are on. Open Tally (close and open it again if it was open): Gateway of Tally shows WhatsApp.' };
+  return state.setup;
+}
+/** Remove from this PC: take our add-on line out of tally.ini (without asking Windows; Tally must be closed) */
+async function unsetupTally() {
+  for (const ini of cfg.tallyIni || []) {
+    try { const t = fs.readFileSync(ini, 'latin1'); const u = unpatchIni(t, TDL_FILE); if (u !== t) { fs.writeFileSync(ini, u, 'latin1'); log(`Add-on removed from ${ini}`); } } catch (e) { log(`Add-on left in ${ini} (${e.code || e.message}): remove it in Tally, F1 Help > TDLs & AddOns`); }
+  }
+}
+/** run with Windows permission by patchElevated: change the given tally.ini files and stop (no Bridge is started) */
+function patchMode() {
+  const i = process.argv.indexOf('--patch-ini');
+  const [tdl, ...inis] = process.argv.slice(i + 1);
+  let code = 0;
+  for (const ini of inis) {
+    try { const now = patchIni(fs.readFileSync(ini, 'latin1'), tdl); if (now.changes.length) writeIni(ini, now.text); } catch { code = 1; }
+  }
+  process.exit(code);
 }
 
 /* ------------------------------------------------------------------ local web server (Tally add-on + own page) */
@@ -415,6 +642,7 @@ async function localApi(req, res, u) {
       if (!/^https?:\/\/[^/]+/i.test(t)) throw new Error('Enter Tally\'s address, e.g. http://127.0.0.1:9000');
       cfg.tally = t; cfg.tallySet = true; tallyMine.c = null; saveCfg(); checkTally(); return json(res, 200, { ok: true });
     }
+    if (u.pathname === '/bridge/api/setup-tally') return json(res, 200, await setupTally('button'));
     if (u.pathname === '/bridge/api/uninstall') { json(res, 200, { ok: true }); return uninstall(); }
     if (u.pathname === '/bridge/api/handover' && req.headers['x-bridge-local'] === '1') {
       // a newer copy of this program was started: let it take over
@@ -433,7 +661,7 @@ async function handle(req, res) {
   let u;
   try { u = new URL(req.url, `http://localhost:${PORT}`); } catch { res.writeHead(400); return res.end(); }
   try {
-    if (u.pathname === '/bridge/ping') return json(res, 200, { bridge: true, version: VERSION, router: !!routerSrv, session: mySession });
+    if (u.pathname === '/bridge/ping') return json(res, 200, { bridge: true, version: VERSION, router: !!routerSrv, session: mySession, paired: !!cfg.token });
     if (u.pathname.startsWith('/bridge/api/')) return await localApi(req, res, u);
     if (u.pathname === '/bridge' || u.pathname === '/bridge/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' }); return res.end(PAGE); }
     if (u.pathname.startsWith('/tdl/')) {
@@ -524,6 +752,7 @@ async function mainShared() {
   setInterval(checkTally, 60000);
   checkTally();
   if (cfg.token) connect();
+  else await autoPair();
   if (!cfg.token || !BACKGROUND) openBrowser(`http://localhost:${PORT}/bridge`);
 }
 
@@ -543,7 +772,14 @@ async function main() {
       messageBox(`Port ${PORT} on this PC is used by another program (for example the WhatsApp Connector installed with Node.js). Close it, then start Tally WhatsApp Bridge again.`);
       process.exit(1);
     }
-    if (!(isSea && newer(VERSION, other.version))) { openBrowser(`http://localhost:${PORT}/bridge`); process.exit(0); }
+    if (!(isSea && newer(VERSION, other.version))) {
+      // the running Bridge is not connected yet: give it the code inside this download
+      const e = embeddedCode();
+      if (e && other.paired === false) {
+        try { await fetch(`http://127.0.0.1:${PORT}/bridge/api/setup`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: `${e.server}/${e.code}` }), signal: AbortSignal.timeout(20000) }); } catch { /* the page asks for the code */ }
+      }
+      openBrowser(`http://localhost:${PORT}/bridge`); process.exit(0);
+    }
     // a newer version: ask the running one to stop, then take its place
     try { await fetch(`http://127.0.0.1:${PORT}/bridge/api/handover`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'x-bridge-local': '1' }, body: '{}' }); } catch { /* */ }
     let ok = false;
@@ -558,6 +794,7 @@ async function main() {
   setInterval(checkTally, 60000);
   checkTally();
   if (cfg.token) connect();
+  else await autoPair();
   if (!cfg.token || !BACKGROUND) openBrowser(`http://localhost:${PORT}/bridge`);
 }
 
@@ -584,7 +821,7 @@ let st = null, editing = false;
 function setupForm(msg) {
   editing = true;
   $('#app').innerHTML = '<div class="card">' + (msg ? '<div class="err" style="margin:0 0 8px">' + esc(msg) + '</div>' : '') +
-    '<b>Connect this PC</b><ol class="hint" style="padding-left:18px;margin:6px 0 0"><li>In the WhatsApp Connector dashboard: <b>Settings &gt; Tally connection &gt; Add a Tally PC</b>.</li><li>Copy the connection code and paste it here.</li></ol>' +
+    '<b>Connect this PC</b><div class="hint" style="margin-top:6px">The Bridge downloaded from the dashboard (<b>Settings &gt; Tally connection &gt; Download the Bridge app</b>) connects by itself. Or paste a code: in the dashboard, <b>Settings &gt; Tally connection &gt; Add a Tally PC</b>, copy the connection code and paste it here.</div>' +
     '<label>Connection code</label><input id="code" placeholder="tallywhatsapp.example.com/ABCD-2345" autofocus>' +
     '<label>Name of this PC</label><input id="name" value="' + esc(st?.name || '') + '">' +
     '<details><summary>Advanced: Tally address</summary><label>Tally XML address on this PC</label><input id="tally" value="' + esc(st?.tallyUrl || 'http://127.0.0.1:9000') + '"><div class="hint">Change only if Tally uses another port, or runs on another PC of this office.</div></details>' +
@@ -592,18 +829,26 @@ function setupForm(msg) {
   $('#go').onclick = async () => { $('#go').disabled = true; $('#err').textContent = ''; try { await post('/bridge/api/setup', { code: $('#code').value, name: $('#name').value, tally: $('#tally').value }); editing = false; load(); } catch (e) { $('#err').textContent = e.message; $('#go').disabled = false; } };
   if ($('#cancel')) $('#cancel').onclick = () => { editing = false; load(); };
 }
+function setupRow() {
+  const x = st.setup || { status: 'idle' };
+  const dot = x.status === 'done' ? 'ok' : ['failed', 'manual'].includes(x.status) ? '' : 'wait';
+  const text = x.msg || 'Adds the WhatsApp buttons to Tally and turns on its XML port.';
+  const btn = ['working', 'waiting', 'manual'].includes(x.status) ? '' : '<button class="sec" id="st" style="margin-top:8px">' + (x.status === 'done' ? 'Check again' : 'Set up Tally') + '</button>';
+  return '<div class="row"><span class="dot ' + dot + '"></span><div><b>Tally set-up</b><div class="hint">' + esc(text) + '</div>' + btn + '</div></div>';
+}
 function view() {
   const host = (() => { try { return new URL(st.serverUrl).host; } catch { return ''; } })();
   const s1 = st.server === 'online' ? ['ok', 'Connected to <b>' + esc(host) + '</b>' + (st.business ? ' (' + esc(st.business) + ')' : '')] : st.server === 'connecting' ? ['wait', 'Connecting to <b>' + esc(host) + '</b>…'] : ['', esc(st.serverMsg || 'Not connected')];
   const s2 = st.tally.ok ? ['ok', 'Tally is running on this PC'] : ['', esc(st.tally.msg)];
   $('#app').innerHTML = '<div class="card"><div class="row"><span class="dot ' + s1[0] + '"></span><div><b>WhatsApp Connector</b><div class="hint">' + s1[1] + '</div></div></div>' +
     '<div class="row"><span class="dot ' + s2[0] + '"></span><div><b>Tally</b><div class="hint">' + s2[1] + ' <span class="mut">(' + esc(st.tallyUrl) + ')</span></div></div></div>' +
-    '<div class="row"><span class="dot ok"></span><div><b>Tally add-on</b><div class="hint">Keep F12 on host <code>localhost</code>, port <code>3500</code>: this Bridge answers there.</div></div></div>' +
+    setupRow() +
     (st.latest && newer(st.latest, st.version) ? '<div class="row"><span class="dot wait"></span><div><b>Update available</b><div class="hint">Version ' + esc(st.latest) + ' of this app is available. Download it from the dashboard (<b>Settings &gt; Tally connection &gt; Download the Bridge app</b>) and open it: it replaces this one and keeps the connection.</div></div></div>' : '') +
     (st.shared ? '<div class="row"><span class="dot ok"></span><div><b>Shared server</b><div class="hint">This Bridge works only for your Windows login (<code>' + esc(st.user) + '</code>, session ' + esc(st.session) + ') and reads only the Tally open in your login. Everyone else who uses Tally on this server runs their own Bridge in their own login.</div></div></div>' : '') +
     '<div class="row"><span class="dot ' + (st.installed ? 'ok' : 'wait') + '"></span><div><b>' + esc(st.name) + '</b><div class="hint">' + (st.installed ? 'Starts with Windows. You can close this page.' : 'Test copy: does not start with Windows.') + '</div></div></div>' +
     '<button id="dash">Open the dashboard</button><button class="sec" id="re">Change connection</button><button class="red" id="rm">Remove from this PC</button></div>';
   $('#dash').onclick = () => window.open(st.serverUrl, '_blank');
+  if ($('#st')) $('#st').onclick = async () => { $('#st').disabled = true; try { await post('/bridge/api/setup-tally'); } catch (e) { alert(e.message); } load(); };
   $('#re').onclick = () => setupForm();
   $('#rm').onclick = async () => { if (!confirm('Remove Tally WhatsApp Bridge from this PC? Tally stops working with WhatsApp here until it is connected again.')) return; await post('/bridge/api/uninstall'); $('#app').innerHTML = '<div class="card">Removed. You can close this page.</div>'; clearInterval(timer); };
 }
@@ -611,10 +856,10 @@ async function load() {
   try { st = await (await fetch('/bridge/api/state')).json(); } catch { $('#app').innerHTML = '<div class="card err">The Bridge is not running.</div>'; return; }
   $('#ver').textContent = 'Version ' + st.version;
   if (editing) return;
-  if (!st.paired) return setupForm(st.server === 'removed' ? st.serverMsg : '');
+  if (!st.paired) return setupForm(st.serverMsg || '');
   view();
 }
 const timer = setInterval(load, 3000); load();
 </script></body></html>`;
 
-main();
+if (process.argv.includes('--patch-ini')) patchMode(); else main();
