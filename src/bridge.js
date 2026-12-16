@@ -47,6 +47,12 @@ function newCode() {
   return { code: `${code.slice(0, 4)}-${code.slice(4)}`, expiresAt: new Date(now + CODE_MINUTES * 60000).toISOString() };
 }
 
+/** a code made here that is still unused and not expired (the dashboard's download puts it inside the Bridge app) */
+function codeValid(code) {
+  const exp = codes.get(String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, ''));
+  return !!exp && exp > Date.now();
+}
+
 const tries = new Map(); // ip -> [timestamps]: slows down guessing codes
 function pair({ code, name, version, host } = {}, ip = '') {
   const now = Date.now();
@@ -192,4 +198,4 @@ function onConnection(ws, req) {
   ws.on('error', () => { /* close follows */ });
 }
 
-module.exports = { latestVersion, attach, newCode, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };
+module.exports = { latestVersion, attach, newCode, codeValid, pair, deviceByToken, paired, list, remove, rename, run, tally, summary, CODE_MINUTES };

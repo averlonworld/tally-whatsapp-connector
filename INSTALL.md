@@ -20,16 +20,21 @@ Each connector serves **one business** (one database, one set of WhatsApp number
 
 ### On the client's PC (about 5 minutes)
 
-1. **Turn on Tally's port:** in Tally open **F1 Help → Settings → Connectivity → Client/Server configuration**.
-   - *TallyPrime acts as*: **Both**. *Port*: **9000**. Save and restart Tally.
-2. **Make a connection code:** in the dashboard (`https://<client>.your-domain` or your main address) sign in as admin and open **Settings → Tally connection → Add a Tally PC**. A code like `tallywhatsapp.averlonworld.org/K7M4-Q2XP` appears. It works once, for 30 minutes.
-3. **Install the Bridge:** on the Tally PC, open the dashboard, click **Download the Bridge app** on that same page, and run `TallyWhatsAppBridge.exe`.
+1. **Download and run the Bridge:** on the Tally PC, open the dashboard (`https://<client>.your-domain`, or the workspace address), sign in as admin, open **Settings → Tally connection** and click **Download the Bridge app**. Run `TallyWhatsAppBridge.exe` within 30 minutes: the download carries a one-time connection code.
    - Windows may show *"Windows protected your PC"* (the app is not code-signed yet): **More info → Run anyway**.
-   - A page opens in the browser (`http://localhost:3500/bridge`). Paste the connection code and click **Connect**.
-   - The page shows *Connected* and *Tally is running*. The Bridge copies itself to `%LOCALAPPDATA%\TallyWhatsAppBridge` and starts with Windows from now on. The downloaded file can be deleted.
-4. **Load the add-on:** download it from the dashboard (**Settings → Tally connection → Download & install add-on**) and save it, for example to `C:\TallyWhatsApp\WhatsAppConnector.tdl`. In Tally: **F1 Help → TDLs & AddOns → F4 Manage Local TDLs** → *Load selected TDL files on startup*: **Yes** → enter that path → Accept. It should show **Loaded**.
-5. **Check F12:** **Gateway of Tally → W: WhatsApp → F12 Configure**: host `localhost`, port `3500`, key empty → Accept. Expected: *"Configuration saved – Connected to the WhatsApp Connector at localhost:3500"*.
-6. **Set up the dashboard** (business profile, subscription, WhatsApp link, Settings → Companies) as in steps 8 to 11 of option B below.
+   - It connects by itself (nothing to paste), copies itself to `%LOCALAPPDATA%\TallyWhatsAppBridge` and starts with Windows from now on. Its page opens in the browser (`http://localhost:3500/bridge`). The downloaded file can be deleted.
+2. **Tally is set up by itself:** the Bridge finds TallyPrime (the running copy, the installed one in Windows, or the usual folders), saves the add-on to `C:\ProgramData\TallyWhatsAppBridge\WhatsAppConnector.tdl`, adds it to Tally's `tally.ini` (*User TDL = Yes*) and turns on Tally's XML port there (*Client Server = Both*, port 9000 unless another is set).
+   - Tally reads `tally.ini` when it starts, so the file is changed only while Tally is closed. If Tally is open, the Bridge page says **Close Tally**: the set-up finishes by itself as soon as Tally is closed. Then open Tally: the Gateway of Tally shows **WhatsApp**.
+   - Tally in `Program Files`: Windows asks for permission once. Answer **Yes**.
+   - A copy of the original is kept as `tally.ini.before-whatsapp`. Nothing else in the file changes, and an add-on already loaded by hand (under any file name) is not added twice.
+   - The page's **Tally set-up** line shows the result; **Set up Tally** tries again. On a connection the Bridge also fetches the newest add-on (Tally uses it from its next start).
+3. **Set up the dashboard** (business profile, subscription, WhatsApp link, Settings → Companies) as in steps 8 to 11 of option B below.
+
+**By hand** (a shared server, Tally not found, or Windows permission refused; F12 then needs no change):
+
+- **Tally's port:** **F1 Help → Settings → Connectivity → Client/Server configuration** → *TallyPrime acts as*: **Both**, *Port*: **9000**. Save and restart Tally.
+- **Connection code:** **Settings → Tally connection → Add a Tally PC** shows a code like `tallywhatsapp.averlonworld.org/K7M4-Q2XP` (works once, for 30 minutes). Paste it on the Bridge page and click **Connect**.
+- **Add-on:** **Settings → Tally connection → Download & install add-on**, save it (for example to `C:\TallyWhatsApp\WhatsAppConnector.tdl`). In Tally: **F1 Help → TDLs & AddOns → F4 Manage Local TDLs** → *Load selected TDL files on startup*: **Yes** → enter that path → Accept. It shows **Loaded**.
 
 In the dashboard, **Settings → Tally connection** lists the connected PCs: online or offline, whether Tally is running, and **Rename / Remove**. While a PC is listed there, Tally is read only through the Bridge.
 
@@ -37,7 +42,7 @@ In the dashboard, **Settings → Tally connection** lists the connected PCs: onl
 
 ### Tally on cloud (Remote Desktop / shared server)
 
-When Tally runs on a cloud server that people open with Remote Desktop, install the Bridge **on that server, inside the login where Tally runs**, not on the user's own PC. The steps are the same as above.
+When Tally runs on a cloud server that people open with Remote Desktop, install the Bridge **on that server, inside the login where Tally runs**, not on the user's own PC. The steps are the same as above. With one login it also sets up Tally by itself. On a server where several logins use Tally, Tally's settings file is shared by every login, so the Bridge does not change it: set Tally up by hand (above), with each login's own port.
 
 - **One business, one login:** works like a normal PC.
 - **Several Windows logins on one server** (several users, or a hosting provider with many customers): **every login that uses Tally runs its own Bridge**, connected with its own code. The Bridge notices the shared server by itself (Windows Server, multi-session Windows, or another login already running a Bridge) and then:
@@ -51,7 +56,7 @@ When Tally runs on a cloud server that people open with Remote Desktop, install 
 
 ### On the Tally PC: the Bridge page
 
-Open `http://localhost:3500/bridge` on the Tally PC at any time to see the status, change the connection (new code), or **Remove from this PC** (stops it, removes it from Windows start-up and from the dashboard).
+Open `http://localhost:3500/bridge` on the Tally PC at any time to see the status, set up Tally again, change the connection (new code), or **Remove from this PC** (stops it, removes it from Windows start-up and from the dashboard, and takes its add-on line out of `tally.ini` when Tally is closed).
 
 ### If it doesn't connect (option A)
 
@@ -62,6 +67,10 @@ Open `http://localhost:3500/bridge` on the Tally PC at any time to see the statu
 | Bridge page: *Tally is not running, or its XML port is off* | Tally closed, or step 1 not done | Open Tally; set Client/Server to **Both**, port **9000**. Another port? Bridge page → Change connection → *Advanced: Tally address*. |
 | Bridge page: *This PC was removed in the dashboard* | Someone clicked Remove | Make a new code and connect again |
 | Error box: *Port 3500 on this PC is used by another program* | An old local connector (option B) still runs | Close it (and remove it from Windows start-up), then start the Bridge again |
+| Bridge page, Tally set-up: *Windows permission was not given* | Tally is in Program Files and the Windows question was answered No | Click **Set up Tally** and answer **Yes**, or do it by hand (above) |
+| Bridge page, Tally set-up: *Close Tally* stays | Tally is still open (also check the taskbar) | Close Tally; the set-up finishes by itself |
+| Download: *This download link has expired* | The download was opened more than 30 minutes after it was made, or used already | Click **Download the Bridge app** again |
+| Bridge page: *The connection code inside this download could not be used* | The code was used or expired before the app was run | Download the Bridge again, or paste a new code |
 | Dashboard: *Tally Bridge is offline* | The Tally PC is off or the Bridge stopped | Start the PC / the Bridge |
 | Bridge page stays on *Connecting…* / *Connection lost, retrying…* (Bridge 1.1 or older) | After sleep or a network change, an old Bridge can hang on one connection attempt | Install the new Bridge (below). From 1.2 on it gives up after 20 s and tries again, and a dead connection is noticed within about a minute. |
 | Dashboard, Tally connection: *update to 1.2.0* next to a PC | That PC runs an older Bridge | Download the Bridge app and open it on that PC |

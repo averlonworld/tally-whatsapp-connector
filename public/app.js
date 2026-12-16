@@ -1812,14 +1812,23 @@ async function paneBridge() {
         : `Last seen ${x.last_seen ? esc(ago(x.last_seen)) : 'never'}`}${x.version ? ` · Bridge ${esc(x.version)}` : ''}${x.version && d.latest && verNewer(d.latest, x.version) ? ` · <b style="color:var(--amber, #b7791f)">update to ${esc(d.latest)}: download the Bridge app below and open it on that PC</b>` : ''}</div></div>
       <button class="ghost sm" data-ren="${x.id}">Rename</button><button class="ghost sm" data-del="${x.id}">Remove</button></div>`;
   box.innerHTML = `<div style="display:flex;align-items:start;gap:12px;flex-wrap:wrap"><div class="grow" style="min-width:260px"><h3 style="margin-top:0">Tally Bridge</h3>
-      <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. Install the small <b>Tally WhatsApp Bridge</b> app on the Tally PC: no Node.js, no router or firewall changes. The Tally add-on stays as it is (F12: host <b>localhost</b>, port <b>3500</b>).</p></div>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${d.download ? `<a class="btn sec" href="/download/bridge" download>${ic('download')} Download the Bridge app</a>` : '<span class="pill warn" title="See INSTALL.md">Bridge app not built on this server</span>'}<button id="brAdd">${ic('plus')} Add a Tally PC</button></div></div>
+      <p class="mut" style="margin-top:0">For a connector online (like this one at <b>${esc(host)}</b>) with Tally on the client's own PC. On the Tally PC, open this page, click <b>Download the Bridge app</b> and run it: it connects to this connector by itself and sets up Tally (the WhatsApp add-on and Tally's XML port; close Tally when it asks). No Node.js, no router or firewall changes.</p></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${d.download ? `<button id="brDl">${ic('download')} Download the Bridge app</button>` : '<span class="pill warn" title="See INSTALL.md">Bridge app not built on this server</span>'}<button class="sec" id="brAdd" title="A connection code to paste in a Bridge that is already installed">${ic('plus')} Add a Tally PC</button></div></div>
     ${codeLeft ? `<div style="background:var(--brand-l);border-radius:10px;padding:14px;margin:6px 0 10px">
       <div class="hint" style="margin:0 0 6px">On the Tally PC, open the Bridge app and paste this connection code (works once, for ${d.minutes} minutes):</div>
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><code id="brCodeTxt" style="font-size:18px;font-weight:700;letter-spacing:.5px">${esc(host)}/${esc(codeLeft.code)}</code><button class="sec sm" id="brCopy">Copy</button></div></div>` : ''}
     ${d.devices.length ? d.devices.map(dev).join('') : '<div class="hint" style="border-top:1px solid var(--bd);padding-top:10px;margin:0">No Tally PC is connected through the Bridge. Tally is read from the Tally address below.</div>'}
     ${d.devices.length ? '<div class="hint" style="margin-top:8px">While a PC is listed here, Tally is read only through the Bridge (the Tally address below is not used).</div>' : ''}`;
   $('#brAdd').onclick = async () => { try { brCode = await api('/bridge/code', { method: 'POST' }); paneBridge(); } catch (e) { toast(e.message, 'err'); } };
+  // the download carries a one-time code (admins only make codes): the Bridge connects by itself, nothing to paste
+  $('#brDl')?.addEventListener('click', async () => {
+    try {
+      const c = isAdmin() ? await api('/bridge/code', { method: 'POST' }) : null;
+      const a = document.createElement('a'); a.href = '/download/bridge' + (c ? '?code=' + encodeURIComponent(c.code) : ''); a.download = 'TallyWhatsAppBridge.exe';
+      document.body.appendChild(a); a.click(); a.remove();
+      toast(c ? 'Run the downloaded file on this Tally PC: it connects by itself (works once, within ' + d.minutes + ' minutes)' : 'Downloading the Bridge app', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  });
   $('#brCopy')?.addEventListener('click', () => { navigator.clipboard?.writeText($('#brCodeTxt').textContent).then(() => toast('Connection code copied', 'ok'), () => toast('Select the code and copy it', 'err')); });
   $$('#brCard [data-del]').forEach((b) => (b.onclick = async () => {
     if (!confirm('Remove this PC? Its Bridge app disconnects at once. To connect it again, make a new code.')) return;
