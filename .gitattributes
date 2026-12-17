@@ -1,0 +1,2 @@
+# compiled Tally add-on: never change its bytes (core.autocrlf would)
+*.tcp binary

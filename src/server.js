@@ -91,7 +91,8 @@ app.get('/tally/send', page('send.html'));
 app.get('/tally/chat', (req, res) => res.redirect('/#inbox?ledger=' + encodeURIComponent(req.query.ledger || '')));
 app.get('/tally/outstanding', (req, res) => res.redirect('/#send?tab=outstanding'));
 
-// Download the TDL add-on pre-configured with this connector's address
+// Download the TDL add-on (source) pre-configured with this connector's address. Bridges up to 1.4 fetch it
+// (?bridge=1); the dashboard and Bridge 1.5+ use the compiled add-on (/download/tcp) when the connector has it.
 app.get('/download/tdl', (req, res) => {
   // Tally calls localhost:3500: the Tally Bridge answers there (a workspace, or the Bridge setting Tally up); a connector
   // installed on the Tally PC itself answers on its own port
@@ -101,6 +102,17 @@ app.get('/download/tdl', (req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tdl"');
   res.send(tdl);
+});
+// The add-on compiled by Tally Developer (src/addon.js): what the dashboard and Bridge 1.5+ install. It cannot be
+// changed per connector, so it always calls localhost:3500 (a connector on another port: F12 > Port in Tally).
+app.get('/download/tcp', (req, res) => {
+  const b = require('./addon').tcp();
+  if (!b) return res.status(404).type('text/plain').send('This connector has no compiled Tally add-on (WhatsAppConnector.tcp): use /download/tdl.');
+  settings.setRaw('tdlDownloaded', 'true');
+  res.setHeader('Content-Type', 'application/octet-stream');
+  res.setHeader('Content-Disposition', 'attachment; filename="WhatsAppConnector.tcp"');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(b);
 });
 app.get('/download/tdl-extras', (req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');

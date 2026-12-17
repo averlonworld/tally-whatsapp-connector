@@ -6,6 +6,7 @@
  * Runs a connector (demo Tally, test WhatsApp, temporary data) and Bridges on spare ports with fake TallyPrime
  * folders (a tally.ini in a temporary folder; a file named RUNNING there means "Tally is open"). Nothing real is
  * touched: not this PC's Tally, not its tally.ini, not a Bridge already running on port 3500.
+ * The add-on installed is the compiled tdl/WhatsAppConnector.tcp; Bridge 1.4's .tdl line is switched to it.
  */
 const fs = require('fs');
 const os = require('os');
@@ -19,6 +20,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'twc-bsetup-'));
 const CPORT = 3651; const procs = [];
 const EXE = path.join(ROOT, 'bridge-dist', 'TallyWhatsAppBridge.exe');
+const TCP = fs.readFileSync(path.join(ROOT, 'tdl', 'WhatsAppConnector.tcp'));
 
 function start(args, env, tag) {
   const p = spawn(process.execPath, args, { cwd: ROOT, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -29,8 +31,8 @@ async function until(fn, ms = 15000) { const end = Date.now() + ms; while (Date.
 const INI = ';;TallyPrime workstation specific parameters file\r\n[TALLY]\r\n\r\nUser TDL=No\r\n\r\nDefault Companies=Yes\r\nLoad=100000\r\n\r\nData=C:\\Tally Data\r\n';
 function tallyDir(name, ini = INI) { const d = path.join(TMP, name); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'tally.ini'), ini, 'latin1'); return d; }
 let nb = 0;
-async function bridge({ dirs, exe, home }) {
-  const port = 3661 + nb++;
+async function bridge({ dirs, exe, home, port: fixed }) {
+  const port = fixed || 3661 + nb++;
   home = home || path.join(TMP, 'home' + port);
   fs.mkdirSync(home, { recursive: true });
   // never the real Tally: a Tally address nobody answers
@@ -39,7 +41,7 @@ async function bridge({ dirs, exe, home }) {
     BRIDGE_TALLY_DIRS: dirs.join(';'), BRIDGE_TDL_DIR: path.join(TMP, 'tdl' + port), BRIDGE_EXE: exe || '', BRIDGE_FORCE_OPEN: '' }, 'bridge' + port);
   const base = `http://127.0.0.1:${port}`;
   await until(() => fetch(base + '/bridge/ping').then((r) => r.ok));
-  return { p, port, home, base, tdl: path.join(TMP, 'tdl' + port, 'WhatsAppConnector.tdl'), state: () => fetch(base + '/bridge/api/state').then((r) => r.json()),
+  return { p, port, home, base, tdl: path.join(TMP, 'tdl' + port, 'WhatsAppConnector.tdl'), tcp: path.join(TMP, 'tdl' + port, 'WhatsAppConnector.tcp'), state: () => fetch(base + '/bridge/api/state').then((r) => r.json()),
     post: (u, b) => fetch(base + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then((r) => r.json()) };
 }
 
@@ -48,10 +50,14 @@ async function bridge({ dirs, exe, home }) {
   start(['src/server.js'], { PORT: String(CPORT), DATA_DIR: path.join(TMP, 'data'), WA_MOCK: 'true', TALLY_MOCK: 'true', APP_URL: '', WORKSPACE: '', MULTI_WORKSPACE: '', BRIDGE_SIGNED_DIR: path.join(TMP, 'signed') }, 'connector');
   const C = `http://127.0.0.1:${CPORT}`;
   await until(() => fetch(C + '/healthz').then((r) => r.ok), 30000);
-  let r = await fetch(C + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'admin@local', password: 'admin123' }) }).then((x) => x.json());
-  let tok = r.token;
-  if (r.mustChange) { const c = await fetch(C + '/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + tok }, body: JSON.stringify({ current: 'admin123', password: 'BridgeTest' + Date.now() }) }).then((x) => x.json()); tok = c.token || tok; }
-  const code = () => fetch(C + '/api/bridge/code', { method: 'POST', headers: { Authorization: 'Bearer ' + tok } }).then((x) => x.json());
+  const login = async (base) => {
+    const r = await fetch(base + '/api/auth/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'admin@local', password: 'admin123' }) }).then((x) => x.json());
+    let t = r.token;
+    if (r.mustChange) { const c = await fetch(base + '/api/auth/change-password', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + t }, body: JSON.stringify({ current: 'admin123', password: 'BridgeTest' + Date.now() }) }).then((x) => x.json()); t = c.token || t; }
+    return t;
+  };
+  const tok = await login(C);
+  const code = (base = C, t = tok) => fetch(base + '/api/bridge/code', { method: 'POST', headers: { Authorization: 'Bearer ' + t } }).then((x) => x.json());
 
   // ---- the dashboard's download carries a one-time code and this connector's own address
   const haveExe = fs.existsSync(EXE);
@@ -69,7 +75,12 @@ async function bridge({ dirs, exe, home }) {
     check('download without a code: the plain program', plain.equals(fs.readFileSync(EXE)));
   } else console.log('SKIP  download checks: bridge-dist/TallyWhatsAppBridge.exe is not built here');
   const tdlBridge = await (await fetch(C + '/download/tdl?bridge=1')).text();
-  check('add-on for the Bridge calls localhost:3500', /vWACPort\s*:\s*"3500"/.test(tdlBridge) && /\[Function:\s*WACSendVoucher\]/.test(tdlBridge));
+  check('add-on source for Bridges up to 1.4 still calls localhost:3500', /vWACPort\s*:\s*"3500"/.test(tdlBridge) && /\[Function:\s*WACSendVoucher\]/.test(tdlBridge));
+  const tcpRes = await fetch(C + '/download/tcp');
+  const tcpDl = Buffer.from(await tcpRes.arrayBuffer());
+  check('compiled add-on: /download/tcp gives tdl/WhatsAppConnector.tcp byte for byte', tcpRes.ok && tcpDl.equals(TCP) && /WhatsAppConnector\.tcp/.test(tcpRes.headers.get('content-disposition') || ''), tcpRes.status);
+  const addonInfo = await fetch(C + '/api/addon', { headers: { Authorization: 'Bearer ' + tok } }).then((x) => x.json());
+  check('the dashboard offers the .tcp', addonInfo.tcp === true && addonInfo.port === CPORT, addonInfo);
 
   // ---- 1. new PC: the download connects by itself and sets up Tally (closed)
   const fake = path.join(TMP, 'fake.exe');
@@ -82,11 +93,11 @@ async function bridge({ dirs, exe, home }) {
   check('sets up Tally by itself', s1?.setup?.status === 'done', s1?.setup);
   const ini1 = fs.readFileSync(path.join(d1, 'tally.ini'), 'latin1');
   check('tally.ini: User TDL=Yes', /^User TDL=Yes\r$/m.test(ini1), ini1);
-  check('tally.ini: the add-on line', ini1.includes(`TDL=${b1.tdl}\r\n`));
+  check('tally.ini: the add-on line loads the .tcp', ini1.includes(`TDL=${b1.tcp}\r\n`) && !ini1.includes(b1.tdl), ini1);
   check('tally.ini: XML port on (Both, 9000)', /^Client Server=Both\r$/m.test(ini1) && /^ServerPort=9000\r$/m.test(ini1));
   check('tally.ini: everything else kept, CRLF kept', ini1.includes('Default Companies=Yes\r\nLoad=100000\r\n') && ini1.includes('Data=C:\\Tally Data\r\n') && !/[^\r]\n/.test(ini1));
   check('a copy of the original is kept', fs.readFileSync(path.join(d1, 'tally.ini.before-whatsapp'), 'latin1') === INI);
-  check('the add-on file is saved', fs.existsSync(b1.tdl) && /\[Function:\s*WACSendVoucher\]/.test(fs.readFileSync(b1.tdl, 'latin1')));
+  check('the compiled add-on is saved, byte for byte', fs.existsSync(b1.tcp) && fs.readFileSync(b1.tcp).equals(TCP));
   const devs = await fetch(C + '/api/bridge', { headers: { Authorization: 'Bearer ' + tok } }).then((x) => x.json());
   check('the dashboard lists the PC', devs.devices?.length === 1, devs);
   const again = await b1.post('/bridge/api/setup-tally');
@@ -109,7 +120,7 @@ async function bridge({ dirs, exe, home }) {
   const s2 = await until(async () => { const s = await b2.state(); return s.setup?.status === 'done' ? s : null; }, 10000);
   check('Tally closed: set-up finishes by itself', !!s2, await b2.state());
   const ini2 = fs.readFileSync(path.join(d2, 'tally.ini'), 'latin1');
-  check('LF file: add-on added after the other add-on, other add-on kept', ini2.includes(`TDL=C:\\Other\\GST.tdl\nTDL=${b2.tdl}\n`), ini2);
+  check('LF file: add-on added after the other add-on, other add-on kept', ini2.includes(`TDL=C:\\Other\\GST.tdl\nTDL=${b2.tcp}\n`), ini2);
   check('Client Server None -> Both; its own port 9123 kept', /^Client Server=Both$/m.test(ini2) && /^ServerPort=9123$/m.test(ini2));
   check('the Bridge reads Tally at that port', s2?.tallyUrl === 'http://127.0.0.1:9123', s2?.tallyUrl);
 
@@ -133,7 +144,40 @@ async function bridge({ dirs, exe, home }) {
   await b1.post('/bridge/api/uninstall');
   await until(() => b1.p.exitCode !== null, 8000);
   const ini1b = fs.readFileSync(path.join(d1, 'tally.ini'), 'latin1');
-  check('Remove from this PC: the add-on line is taken out of tally.ini', !ini1b.includes(b1.tdl) && ini1b.includes('Client Server=Both'), ini1b);
+  check('Remove from this PC: the add-on line is taken out of tally.ini', !ini1b.includes(b1.tcp) && !ini1b.includes(b1.tdl) && ini1b.includes('Client Server=Both'), ini1b);
+
+  // ---- 5b. a PC Bridge 1.4 set up (tally.ini loads its .tdl): switched to the .tcp, waiting while Tally is open
+  const d7 = tallyDir('tally7');
+  const b7 = await bridge({ dirs: [d7] });
+  const c7 = await code();
+  await b7.post('/bridge/api/setup', { code: `${C}/${c7.code}` });
+  await until(async () => { const s = await b7.state(); return s.setup?.status === 'done' ? s : null; });
+  b7.p.kill(); await until(() => b7.p.exitCode !== null || b7.p.signalCode, 5000);
+  const ini7 = path.join(d7, 'tally.ini');
+  fs.writeFileSync(ini7, fs.readFileSync(ini7, 'latin1').split(b7.tcp).join(b7.tdl), 'latin1'); // as Bridge 1.4 left it
+  fs.writeFileSync(path.join(d7, 'RUNNING'), '');
+  const b7b = await bridge({ dirs: [d7], home: b7.home, port: b7.port });
+  const w7 = await until(async () => { const s = await b7b.state(); return s.setup?.status === 'waiting' ? s : null; });
+  check('Bridge 1.4 install, Tally open: the switch waits, and says there is nothing to do', !!w7 && /next time Tally is closed/.test(w7.setup.msg) && fs.readFileSync(ini7, 'latin1').includes(`TDL=${b7.tdl}\r\n`), await b7b.state());
+  fs.rmSync(path.join(d7, 'RUNNING'));
+  const s7 = await until(async () => { const s = await b7b.state(); return s.setup?.status === 'done' ? s : null; }, 10000);
+  const ini7b = fs.readFileSync(ini7, 'latin1');
+  check('Bridge 1.4 install, Tally closed: tally.ini loads the .tcp instead of the .tdl (one line)', !!s7 && ini7b.includes(`TDL=${b7.tcp}\r\n`) && !ini7b.includes(b7.tdl) && (ini7b.match(/^TDL=/gm) || []).length === 1, ini7b);
+
+  // ---- 5c. a connector without the .tcp: the Bridge installs the .tdl, as before
+  const CPORT2 = 3652;
+  start(['src/server.js'], { PORT: String(CPORT2), DATA_DIR: path.join(TMP, 'data2'), WA_MOCK: 'true', TALLY_MOCK: 'true', APP_URL: '', WORKSPACE: '', MULTI_WORKSPACE: '', ADDON_TCP: path.join(TMP, 'no.tcp'), BRIDGE_SIGNED_DIR: path.join(TMP, 'signed2') }, 'connector2');
+  const C2 = `http://127.0.0.1:${CPORT2}`;
+  await until(() => fetch(C2 + '/healthz').then((x) => x.ok), 30000);
+  const tok2 = await login(C2);
+  check('connector without the .tcp: /download/tcp is 404 and the dashboard offers the .tdl', (await fetch(C2 + '/download/tcp')).status === 404 && (await fetch(C2 + '/api/addon', { headers: { Authorization: 'Bearer ' + tok2 } }).then((x) => x.json())).tcp === false);
+  const d8 = tallyDir('tally8');
+  const b8 = await bridge({ dirs: [d8] });
+  const c8 = await code(C2, tok2);
+  await b8.post('/bridge/api/setup', { code: `${C2}/${c8.code}` });
+  const s8 = await until(async () => { const s = await b8.state(); return s.setup?.status === 'done' ? s : null; });
+  const ini8 = fs.readFileSync(path.join(d8, 'tally.ini'), 'latin1');
+  check('connector without the .tcp: the Bridge loads the .tdl', !!s8 && ini8.includes(`TDL=${b8.tdl}\r\n`) && !fs.existsSync(b8.tcp) && /\[Function:\s*WACSendVoucher\]/.test(fs.readFileSync(b8.tdl, 'latin1')), ini8);
 
   // ---- 6. a code-signed Bridge in data/bridge-signed/: offered instead, and the code inside keeps the signature valid
   // (Windows only: a copy of this PC's node.exe, which nodejs.org signs, stands in for the signed Bridge)
@@ -163,7 +207,7 @@ async function bridge({ dirs, exe, home }) {
 
   // ---- 7. a Bridge started before (paired with a used code) ignores the code inside the program
   check('no Bridge log shows an unexpected error', !procs.some((p) => /Unexpected error|Background error/.test(p.out)), procs.map((p) => (p.out.match(/(Unexpected|Background) error.*/) || [])[0]).filter(Boolean));
-})().catch((e) => { fail++; console.log('FAIL  test crashed: ' + (e.stack || e)); }).finally(async () => {
+})().catch((e) => { fail++; console.log("FAIL  test crashed: " + (e.stack || e)); for (const p of procs) console.log("---- " + p.tag + "\n" + p.out.slice(-1500)); }).finally(async () => {
   for (const p of procs) { try { p.kill(); } catch { /* */ } }
   await sleep(500);
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch { /* */ }

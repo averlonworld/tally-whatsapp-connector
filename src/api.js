@@ -110,6 +110,8 @@ r.get('/bridge', auth.requireAdmin, (req, res) => {
   const bridge = require('./bridge');
   res.json({ devices: bridge.list(), latest: bridge.latestVersion(), download: !!bridge.bridgeApp(), signed: !!bridge.bridgeApp()?.signed, minutes: bridge.CODE_MINUTES });
 });
+// the Tally add-on the dashboard offers: the compiled .tcp (calls localhost:3500), or the .tdl when there is none
+r.get('/addon', (req, res) => res.json({ tcp: !!require('./addon').tcp(), port: require('./config').port, bridgeOnly: !!process.env.WORKSPACE }));
 r.post('/bridge/code', auth.requireAdmin, (req, res) => res.json(require('./bridge').newCode()));
 r.put('/bridge/:id', auth.requireAdmin, wrap(async (req, res) => { require('./bridge').rename(req.params.id, req.body.name); res.json({ ok: true }); }));
 r.delete('/bridge/:id', auth.requireAdmin, (req, res) => { require('./bridge').remove(req.params.id); res.json({ ok: true }); });

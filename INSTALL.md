@@ -25,7 +25,7 @@ Each connector serves **one business** (one database, one set of WhatsApp number
 1. **Download and run the Bridge:** on the Tally PC, open the dashboard (`https://<client>.your-domain`, or the workspace address), sign in as admin, open **Settings → Tally connection** and click **Download the Bridge app**. Run `TallyWhatsAppBridge.exe` within 30 minutes: the download carries a one-time connection code.
    - If the Bridge is not code-signed on your server, Windows may show *"Windows protected your PC"*: **More info → Run anyway**. To avoid this, sign it (see *Code-signing the Bridge*).
    - It connects by itself (nothing to paste), copies itself to `%LOCALAPPDATA%\TallyWhatsAppBridge` and starts with Windows from now on. Its page opens in the browser (`http://localhost:3500/bridge`). The downloaded file can be deleted.
-2. **Tally is set up by itself:** the Bridge finds TallyPrime (the running copy, the installed one in Windows, or the usual folders), saves the add-on to `C:\ProgramData\TallyWhatsAppBridge\WhatsAppConnector.tdl`, adds it to Tally's `tally.ini` (*User TDL = Yes*) and turns on Tally's XML port there (*Client Server = Both*, port 9000 unless another is set).
+2. **Tally is set up by itself:** the Bridge finds TallyPrime (the running copy, the installed one in Windows, or the usual folders), saves the add-on to `C:\ProgramData\TallyWhatsAppBridge\WhatsAppConnector.tcp` (the compiled add-on; Bridge 1.4 and older used `WhatsAppConnector.tdl` there, and Bridge 1.5 switches that line to the `.tcp` by itself the next time Tally is closed), adds it to Tally's `tally.ini` (*User TDL = Yes*) and turns on Tally's XML port there (*Client Server = Both*, port 9000 unless another is set).
    - Tally reads `tally.ini` when it starts, so the file is changed only while Tally is closed. If Tally is open, the Bridge page says **Close Tally**: the set-up finishes by itself as soon as Tally is closed. Then open Tally: the Gateway of Tally shows **WhatsApp**.
    - Tally in `Program Files`: Windows asks for permission once. Answer **Yes**.
    - A copy of the original is kept as `tally.ini.before-whatsapp`. Nothing else in the file changes, and an add-on already loaded by hand (under any file name) is not added twice.
@@ -36,7 +36,7 @@ Each connector serves **one business** (one database, one set of WhatsApp number
 
 - **Tally's port:** **F1 Help → Settings → Connectivity → Client/Server configuration** → *TallyPrime acts as*: **Both**, *Port*: **9000**. Save and restart Tally.
 - **Connection code:** **Settings → Tally connection → Add a Tally PC** shows a code like `tallywhatsapp.averlonworld.org/K7M4-Q2XP` (works once, for 30 minutes). Paste it on the Bridge page and click **Connect**.
-- **Add-on:** **Settings → Tally connection → Download & install add-on**, save it (for example to `C:\TallyWhatsApp\WhatsAppConnector.tdl`). In Tally: **F1 Help → TDLs & AddOns → F4 Manage Local TDLs** → *Load selected TDL files on startup*: **Yes** → enter that path → Accept. It shows **Loaded**.
+- **Add-on:** **Settings → Tally connection → Download & install add-on**, save it (for example to `C:\TallyWhatsApp\WhatsAppConnector.tcp`). In Tally: **F1 Help → TDLs & AddOns → F4 Manage Local TDLs** → *Load selected TDL files on startup*: **Yes** → enter that path → Accept. It shows **Loaded**.
 
 In the dashboard, **Settings → Tally connection** lists the connected PCs: online or offline, whether Tally is running, and **Rename / Remove**. While a PC is listed there, Tally is read only through the Bridge.
 
@@ -178,6 +178,15 @@ To update every client: `git pull`, then run the command of step 2 again for eac
 
 The Docker image builds `TallyWhatsAppBridge.exe` itself (it downloads Windows `node.exe` from nodejs.org and checks its SHA-256), so **Download the Bridge app** works on every client's dashboard. To build it on a Windows PC instead: `npm run build:bridge` (output: `bridge-dist\TallyWhatsAppBridge.exe`).
 
+### The compiled Tally add-on (WhatsAppConnector.tcp)
+
+Clients get the add-on compiled by TallyPrime Developer, `tdl/WhatsAppConnector.tcp`, not its source: the dashboard's **Download & install add-on** and the Bridge (1.5 and newer) install the `.tcp`. The source `tdl/WhatsAppConnector.tdl` stays in the repository; Bridges 1.4 and older keep fetching it until they update themselves, and a connector without a `.tcp` offers the `.tdl` as before.
+
+- **After every change to `tdl/WhatsAppConnector.tdl`, compile it again** in TallyPrime Developer and replace `tdl/WhatsAppConnector.tcp` in the same pull request. The `.tcp` is not built on deploy: an old `.tcp` means clients get the old add-on.
+- The `.tcp` cannot be changed per connector, so it always calls `localhost:3500` (the Bridge, or a connector on its default port). A connector installed on the Tally PC with another `PORT`: in Tally, **W: WhatsApp → F12 Configure → Port**. The dashboard's install steps say so.
+- `WhatsAppConnector-Extras.tdl` is still offered as source.
+- `.gitattributes` marks `*.tcp` as binary, so git never changes its bytes.
+
 ### Code-signing the Bridge
 
 Unsigned, the Bridge shows as *Unknown publisher*, and Windows SmartScreen may say *"Windows protected your PC"*, which puts buyers off at the first step. Signed, Windows shows your company as the publisher. A new certificate can still get the SmartScreen warning for a while, until enough people have downloaded the signed app. Microsoft no longer lets EV certificates skip this.
@@ -225,7 +234,8 @@ Use the PC where Tally runs. With multi-user Tally, use the main PC (the one tha
    - Check: open http://localhost:9000 in a browser on that PC. It should say Tally's server is running.
 6. **Load the add-on:** open **F1 Help → TDLs & AddOns → F4 Manage Local TDLs**.
    - *Load selected TDL files on startup*: **Yes**.
-   - Path: `C:\TallyWhatsApp\tdl\WhatsAppConnector.tdl` (optionally `WhatsAppConnector-Extras.tdl` on the next line). Accept.
+   - Path: `C:\TallyWhatsApp\tdl\WhatsAppConnector.tcp`, the compiled add-on (optionally `WhatsAppConnector-Extras.tdl` on the next line). Accept.
+   - Connector on another port than 3500: the `.tcp` always calls port 3500, so set **Port** in step 7 to the connector's port.
    - The list should show it as **Loaded**.
 7. **Connect Tally to the connector:** open **Gateway of Tally → W: WhatsApp → F12 Configure**.
    - Host: `localhost`. Port: `3500`. Key: leave empty. Accept.
