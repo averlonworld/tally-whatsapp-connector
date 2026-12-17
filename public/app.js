@@ -539,9 +539,14 @@ async function checkWhatsApp() {
     <p style="margin-bottom:0">${esc(r.summary)}${r.ok ? ' The card retries by itself; if it still shows Offline, send a screenshot of this window and of the card to your support.' : ''}</p>` });
 }
 const verNewer = (a, b) => { const x = String(a).split('.').map(Number); const y = String(b || '0').split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
-function showTdlHelp() {
+async function showTdlHelp() {
+  // the compiled add-on (.tcp) when this connector has it; it always calls localhost:3500
+  let a = { tcp: false, port: 3500 };
+  try { a = await api('/addon'); } catch { /* older connector: the .tdl */ }
+  const file = a.tcp ? 'WhatsAppConnector.tcp' : 'WhatsAppConnector.tdl';
+  const portNote = a.tcp && !a.bridgeOnly && Number(a.port) !== 3500 ? ` This connector runs on port <b>${esc(a.port)}</b>: in Tally press <b>W: WhatsApp → F12 Configure</b> and set <b>Port</b> to ${esc(a.port)}.` : '';
   modal({ title: 'Install the Tally add-on', wide: false, body: `<ol style="padding-left:18px;line-height:1.9;margin-top:0">
-    <li><a class="btn sm" href="/download/tdl" download>${ic('download')} Download WhatsAppConnector.tdl</a> and save it, e.g. in <code>C:\\TallyPrime\\</code>.
+    <li><a class="btn sm" href="/download/${a.tcp ? 'tcp' : 'tdl'}" download>${ic('download')} Download ${file}</a> and save it, e.g. in <code>C:\\TallyPrime\\</code>.${portNote}
       Optional: <a href="/download/tdl-extras" download>WhatsAppConnector-Extras.tdl</a> adds keys to invoice mode, outstanding reports, Balance Sheet and P&L. Remove it if Tally shows an error for it.</li>
     <li>In TallyPrime press <b>F1 (Help) → TDLs & Add-ons</b></li><li>Choose <b>Manage Local TDLs</b>, set <b>Load TDL files on startup = Yes</b></li>
     <li>In <b>List of TDL files</b>, enter the full path of the file and press Enter, then save</li></ol>
