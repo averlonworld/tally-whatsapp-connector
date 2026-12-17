@@ -163,6 +163,10 @@
 [Variable: vWACConfirm]
     Type       : Logical
     Persistent : Yes
+;; F12 (beta, off): Alt+W inside a voucher exports Tally's own print without Tally's Export screen
+[Variable: vWACQuickPdf]
+    Type       : Logical
+    Persistent : Yes
 [Variable: vWACShowDone]
     Type       : Logical
     Persistent : Yes
@@ -201,6 +205,9 @@
     Type : Logical
 [Variable: vWACFromSave]
     Type : Logical
+;; the voucher (MasterId) the beta silent export prints
+[Variable: vWACExpId]
+    Type : String
 
 ;; ---- "Send on WhatsApp" screen (Alt+W / after saving), like Tally's Print screen
 [Variable: vWACDWhat]
@@ -316,6 +323,8 @@
     vWACCLetter  : Yes
     vWACRemOver  : "0"
     vWACConfirm  : Yes
+    vWACQuickPdf : No
+    vWACExpId    : ""
     vWACShowDone : Yes
     vWACPay      : Yes
     vWACAttach   : Yes
@@ -665,7 +674,8 @@
 ;; Tally's own invoice print as PDF (Settings > Invoice design > Tally's own print format in the dashboard).
 ;; Exports the voucher on screen, like Export > Current. Returns the file, or "" (connector design is used then).
 [Function: WACTallyPdf]
-    Parameter : pTag : String
+    Parameter : pTag   : String
+    Parameter : pQuick : Logical
     Returns   : String
     Variable  : vR   : String
     Variable  : vF   : String
@@ -687,13 +697,33 @@
     50 : SET : SVExportFormat        : $$SysName:PDF
     60 : SET : SVPrintFileName       : ##vF
     70 : SET : SVOpenFileAfterExport : No
-    80 : EXPORT REPORT : . : FALSE
-    81 : SET : vF : ##SVPrintFileName
+    ;; F12 beta "Export without Tally's Export screen" (off by default, Alt+W inside a saved voucher only):
+    ;; prints this voucher through Tally's own Printed Invoice report (Tally's documented way to export an
+    ;; invoice, see WAC Invoice PDF) instead of the screen on view, into the Bridge's folder with a new name,
+    ;; so there is no Export screen and no "Overwrite?" question. Not yet tried in TallyPrime: off by default.
+    72 : IF : ##pQuick AND ##vWACQuickPdf AND NOT ($$IsEmpty:##vWACExpId OR ##vWACExpId = "0")
+    74 :   SET : vF : ##vR + ##vF
+    75 :   SET : SVPrintFileName : ##vF
+    76 :   EXPORT REPORT : WAC Invoice PDF : TRUE
+    77 : ELSE
+    78 :   EXPORT REPORT : . : FALSE
+    79 :   SET : vF : ##SVPrintFileName
+    80 : END IF
     82 : SET : SVExportFormat        : ##vOF
     84 : SET : SVPrintFileName       : ##vOP
     86 : SET : SVOpenFileAfterExport : ##vOO
     ;; Tally's Export screen keeps its own folder and file name: report the file it actually wrote
     90 : RETURN : ##vF
+
+;; F12 beta silent export: Tally's own Printed Invoice for one saved voucher (##vWACExpId = its MasterId).
+;; Follows Tally's own example ("Default TDL changes in TallyPrime 7.1", Report: Export Invoice): the PDF format
+;; is set on this report's Printed Invoice form, which Tally needs for the e-invoice QR to be printed.
+[Report: WAC Invoice PDF]
+    Use    : Printed Invoice
+    Set    : SAGSTWithQRInfo : Yes
+    Object : Voucher : "ID:" + ##vWACExpId
+    Local  : Form : Printed Invoice : Set Always : SVExportFormat    : $$SysName:PDF
+    Local  : Form : Printed Invoice : Set Always : SVExportFormatVar : $$SysName:PDF
 
 [Function: WACSendVoucher]
     Parameter : pInForm : Logical
@@ -735,7 +765,8 @@
    250 :   RETURN
    260 : END IF
    262 : IF : ##pInForm
-   264 :   SET : vFile : $$WACTallyPdf:("v" + ##vId)
+   263 :   SET : vWACExpId : ##vId
+   264 :   SET : vFile : $$WACTallyPdf:("v" + ##vId):Yes
    266 : END IF
    267 : SET : vWACDNoPay : NOT ($$IsSales:##vType OR $$IsSalesOrder:##vType)
    268 : SET : vWACDFmt : (if $$IsEmpty:##vFile then "Connector design" else "Tally's own print format (as on Print)")
@@ -776,7 +807,8 @@
     26 : END IF
     30 : SET : vWACSvId    : $$String:$MasterId
     40 : SET : vWACSvAmt   : $$String:$Amount
-    50 : SET : vWACSvFile  : $$WACTallyPdf:("s" + ##vWACSvId)
+    ;; a new voucher has no MasterId before it is saved: after saving, Tally's Export screen is always used
+    50 : SET : vWACSvFile  : $$WACTallyPdf:("s" + ##vWACSvId):No
 
 [Function: WACAfterSave]
     Variable : vPh : String
@@ -1089,7 +1121,7 @@
     Vertical : No
 
 [Part: WAC Cfg Left]
-    Lines  : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC SHD, WAC S3, WAC S4, WAC SI1, WAC SI2, WAC SH2, WAC S5, WAC S6, WAC SAP, WAC SAY, WAC SAC, WAC SAD, WAC SAS, WAC SAO, WAC SAL, WAC S7
+    Lines  : WAC SH0, WAC S0, WAC SH1, WAC S1, WAC S1M, WAC S2, WAC SHD, WAC S3, WAC S4, WAC SI1, WAC SI2, WAC SI3, WAC SI4, WAC SH2, WAC S5, WAC S6, WAC SAP, WAC SAY, WAC SAC, WAC SAD, WAC SAS, WAC SAO, WAC SAL, WAC S7
     Width  : 48% Page
     Border : Thin Right
 
@@ -1136,6 +1168,14 @@
 [Line: WAC SI2]
     Field : WAC Info Field
     Local : Field : WAC Info Field : Set As : "   No = the connector's design. Tally's format is used from inside a voucher and after saving."
+    Local : Field : WAC Info Field : Style  : Small
+    Local : Field : WAC Info Field : Width  : 46% Page
+[Line: WAC SI3]
+    Fields : WAC Prompt, WAC SF QuickPdf
+    Local  : Field : WAC Prompt : Info : "   Skip Tally's Export screen on Alt+W (beta)"
+[Line: WAC SI4]
+    Field : WAC Info Field
+    Local : Field : WAC Info Field : Set As : "   Beta: try it on one invoice first. If Tally closes, set it back to No."
     Local : Field : WAC Info Field : Style  : Small
     Local : Field : WAC Info Field : Width  : 46% Page
 [Line: WAC SH2]
@@ -1290,6 +1330,10 @@
     Use      : Logical Field
     Set As   : ##vWACTallyFmt
     Modifies : vWACTallyFmt
+[Field: WAC SF QuickPdf]
+    Use      : Logical Field
+    Set As   : ##vWACQuickPdf
+    Modifies : vWACQuickPdf
 [Field: WAC SF Done]
     Use      : Logical Field
     Set As   : ##vWACShowDone
