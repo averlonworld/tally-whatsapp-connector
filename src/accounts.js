@@ -69,15 +69,27 @@ function setDefault(id) {
   changed();
 }
 function setPhone(id, phone) { db.prepare('UPDATE wa_accounts SET phone=? WHERE id=?').run(phone || null, Number(id)); }
+/**
+ * Deletes every chat the connector kept for this number: conversations, their messages (so also its Sent Log rows) and
+ * its notifications. The chats stay on the phone. Used when the number is logged out or another phone takes it over,
+ * so the next person who links it does not see the previous one's chats. Returns how many chats were deleted.
+ */
+function clearChats(id) {
+  const n = db.prepare('SELECT COUNT(*) n FROM conversations WHERE account_id=?').get(Number(id)).n;
+  db.transaction(() => {
+    db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE account_id=?)').run(Number(id));
+    db.prepare('DELETE FROM conversations WHERE account_id=?').run(Number(id));
+    db.prepare('DELETE FROM notifications WHERE account_id=?').run(Number(id));
+  })();
+  return n;
+}
 /** Removes the number and the chats the connector kept for it (they stay on the phone) */
 function remove(id) {
   const a = get(id); if (!a) return;
   if (a.is_default) throw new Error('This is the main number (used by Tally and automation). Make another number the main one first.');
   db.transaction(() => {
-    db.prepare('DELETE FROM messages WHERE conversation_id IN (SELECT id FROM conversations WHERE account_id=?)').run(a.id);
-    db.prepare('DELETE FROM conversations WHERE account_id=?').run(a.id);
+    clearChats(a.id);
     db.prepare('DELETE FROM wa_access WHERE account_id=?').run(a.id);
-    db.prepare('DELETE FROM notifications WHERE account_id=?').run(a.id);
     db.prepare('DELETE FROM wa_accounts WHERE id=?').run(a.id);
   })();
   changed();
@@ -185,4 +197,4 @@ function canConv(user, convId) {
   return !!db.prepare(`SELECT 1 FROM conversations cv WHERE cv.id=? AND ${w.sql}`).get(Number(convId), ...w.args);
 }
 
-module.exports = { forCompany, companyNumber, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, remove, access, setAccess, forUser, levelFor, scopeFor, scopeOf, tallyOnly, msgWhere, isTallyMsg, isReply, hasTally, TALLY_MSG, HAS_TALLY, REPLY_MSG, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS, SCOPES };
+module.exports = { forCompany, companyNumber, companiesByAccount, list, get, defaultId, exists, pick, create, update, setDefault, setPhone, clearChats, remove, access, setAccess, forUser, levelFor, scopeFor, scopeOf, tallyOnly, msgWhere, isTallyMsg, isReply, hasTally, TALLY_MSG, HAS_TALLY, REPLY_MSG, canManage, convWhere, canConv, onChange: (f) => listeners.push(f), LEVELS, SCOPES };

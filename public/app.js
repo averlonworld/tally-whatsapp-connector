@@ -403,7 +403,12 @@ async function boot() {
   });
   socket.on('msgchange', (m) => { if ($(`#msgs [data-mid="${m.id}"]`)) appendMsg(m); });
   socket.on('notification', () => refreshBadges());
-  socket.on('conversation', () => window.onConversation && window.onConversation());
+  socket.on('conversation', (d) => {
+    // a number was logged out and its chats deleted: an open chat of it is gone, so show the Inbox afresh
+    if (d?.cleared && page === 'inbox' && ib.current) { ib.current = null; if (location.hash === '#inbox') route(); else location.hash = '#inbox'; refreshBadges(); return; }
+    if (d?.cleared) refreshBadges();
+    window.onConversation && window.onConversation();
+  });
   try { [users, appSettings] = await Promise.all([api('/users'), api('/settings'), loadWaAccounts()]); } catch { /* */ }
   api('/wa/state').then((s) => { waState = s; paintChips(); });
   checkTally();
@@ -489,7 +494,7 @@ function renderWACard() {
     el.innerHTML = `<div class="card-h"><h3>WhatsApp</h3><div class="grow"></div><span class="pill ok">● Connected</span></div>
       <div style="display:flex;gap:12px;align-items:center">${avatar(s.me?.name || num, 46)}<div class="grow"><div style="font-weight:700">${esc(s.me?.name || 'Your WhatsApp')}</div><div class="mut">+${esc(num)}</div></div>
       ${isAdmin() ? `<button class="sec sm" id="walo">Switch number</button>` : ''}</div>`;
-    $('#walo')?.addEventListener('click', async () => { if (await confirmBox('Disconnect WhatsApp?', 'This logs out the linked number. You can scan again with any number.', 'Disconnect', true)) { await api('/wa/logout', { method: 'POST' }); toast('Disconnected'); } });
+    $('#walo')?.addEventListener('click', async () => { if (await confirmBox('Disconnect WhatsApp?', 'This logs out the linked number and deletes all its chats and messages from the connector (they stay on the phone). This cannot be undone. You can then scan again with any number.', 'Disconnect and delete chats', true)) { await api('/wa/logout', { method: 'POST', body: { clearChats: true } }); toast('Disconnected. Chats deleted'); } });
   } else if (s.status === 'qr') {
     el.innerHTML = `<div class="card-h"><h3>Link your WhatsApp</h3><div class="grow"></div><span class="pill warn">Waiting for scan</span></div>
       <div class="qr-box"><img src="${s.qr}" alt="WhatsApp QR code"><ol><li>Open <b>WhatsApp</b> on your phone</li><li>Tap <b>⋮ Menu</b> or <b>Settings</b></li><li>Tap <b>Linked devices → Link a device</b></li><li>Point your phone at this code</li></ol></div>
@@ -1536,8 +1541,8 @@ async function paneNumbers(P) {
       modal({ title: 'Your link code', body: `<div style="text-align:center;font-size:34px;font-weight:800;letter-spacing:4px;margin:10px 0">${esc(x.code)}</div><p class="mut" style="text-align:center">On the phone: WhatsApp → Linked devices → Link a device → <b>Link with phone number instead</b> → enter this code.</p>` });
     } catch (e) { toast(e.message, 'err'); } }));
   $$('[data-out]', P).forEach((b) => (b.onclick = async () => { const a = waAccounts.find((x) => x.id === Number(b.dataset.out));
-    if (!await confirmBox(`Disconnect ${esc(a.name)}?`, 'The connector stops receiving and sending on this number. Its chats stay in the Inbox; link it again any time.', 'Disconnect', true)) return;
-    try { await api('/wa/logout', { method: 'POST', body: { accountId: a.id } }); toast('Disconnected', 'ok'); again(); } catch (e) { toast(e.message, 'err'); } }));
+    if (!await confirmBox(`Disconnect ${esc(a.name)}?`, `The connector stops receiving and sending on this number, and its ${a.chats ?? ''} chat${a.chats === 1 ? '' : 's'} and messages are deleted from the connector (they stay on the phone). This cannot be undone. Link a number to it again any time.`, 'Disconnect and delete chats', true)) return;
+    try { await api('/wa/logout', { method: 'POST', body: { accountId: a.id, clearChats: true } }); toast('Disconnected. Chats deleted', 'ok'); again(); } catch (e) { toast(e.message, 'err'); } }));
   $$('[data-main]', P).forEach((b) => (b.onclick = async () => { const a = waAccounts.find((x) => x.id === Number(b.dataset.main));
     if (!await confirmBox(`Make ${esc(a.name)} the main number?`, 'Documents from Tally, automatic sending, reminders and summaries will go out from this number.', 'Make main')) return;
     try { await api(`/wa/accounts/${a.id}/default`, { method: 'POST' }); toast('Main number changed', 'ok'); waState = (await api('/wa/state')); paintChips(); again(); } catch (e) { toast(e.message, 'err'); } }));
