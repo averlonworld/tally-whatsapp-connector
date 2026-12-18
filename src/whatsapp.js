@@ -142,8 +142,8 @@ async function startAccount(id) {
   const gen = ++s.gen; // a newer start / stop makes this socket's events stale
   if (DEMO) {
     s.sock = demoSock(s);
+    numberLinked(s, s.sock.user.id.split(':')[0]);
     setState(s, { status: 'connected', qr: null, error: null, me: { id: s.sock.user.id, name: s.sock.user.name } });
-    accounts.setPhone(s.id, s.sock.user.id.split(':')[0]);
     return;
   }
   baileys = baileys || require('./walib').load(); // Baileys 6.7, or 7 with WA_BAILEYS=7
@@ -170,8 +170,8 @@ async function startAccount(id) {
     if (qr) { qrShown = true; setState(s, { status: 'qr', qr: await QRCode.toDataURL(qr), error: null, qrExpired: false }); }
     if (connection === 'open') {
       openedAt = Date.now();
+      numberLinked(s, String(sock.user?.id || '').split(/[:@]/)[0]);
       setState(s, { status: 'connected', qr: null, error: null, fails: 0, restarts: 0, qrCycles: 0, qrExpired: false, notice: null, linked: true, me: { id: sock.user?.id, name: sock.user?.name } });
-      accounts.setPhone(s.id, String(sock.user?.id || '').split(/[:@]/)[0]);
       console.log(`WhatsApp (${accounts.get(s.id)?.name || s.id}) connected as`, sock.user?.id);
       if (s.id === accounts.defaultId()) setTimeout(() => require('./tdl').worker(), 5000); // documents queued while offline go out now
     }
@@ -393,8 +393,27 @@ function link(accountId) {
   return publicState(s, true);
 }
 
-async function logout(accountId) {
+/** Deletes the chats the connector kept for this number and tells open Inbox screens to reload */
+function clearChats(s, why) {
+  const n = accounts.clearChats(s.id);
+  console.log(`[whatsapp] ${accounts.get(s.id)?.name || s.id}: ${why}: deleted ${n} chat${n === 1 ? '' : 's'} kept for this number`);
+  inbox.emitTo(inbox.accRooms(s.id), 'conversation', { cleared: s.id });
+  return n;
+}
+/** A phone has just linked: if it is a different number than the one linked before, the old chats belong to someone else */
+function numberLinked(s, phone) {
+  const before = accounts.get(s.id)?.phone;
+  if (phone && before && before !== phone) clearChats(s, `another number linked (+${phone} replaced +${before})`);
+  accounts.setPhone(s.id, phone);
+}
+
+/**
+ * Logs the number out of the connector. clearChats: also delete the chats kept for it ("Disconnect" / "Switch number");
+ * "Link again" (repairing the same phone's session) keeps them.
+ */
+async function logout(accountId, { clearChats: clear = false } = {}) {
   const s = session(accountId);
+  if (clear) { clearChats(s, 'logged out'); accounts.setPhone(s.id, null); }
   if (DEMO) { setState(s, { status: 'disconnected', qr: null, me: null }); s.sock = null; return; }
   s.gen++;
   try { await s.sock?.logout(); } catch { /* ignore */ }

@@ -68,8 +68,9 @@ const mayManage = (req, res, next) => {
 // "Check connection": can this server reach WhatsApp? (a throwaway session; nothing is linked or sent)
 r.post('/wa/check', auth.requireAdmin, wrap(async (req, res) => res.json(await require('./wacheck').run())));
 r.post('/wa/pair', mayManage, wrap(async (req, res) => res.json({ code: await wa.pair(req.body.phone, req.accountId) })));
+// clearChats: the chats kept for this number are deleted too (Disconnect / Switch number); "Link again" keeps them
 r.post('/wa/logout', mayManage, wrap(async (req, res) => {
-  await wa.logout(req.accountId);
+  await wa.logout(req.accountId, { clearChats: req.body.clearChats === true });
   if (req.accountId === accounts.defaultId()) setTimeout(() => wa.startAccount(req.accountId).catch(() => {}), 1000); // a fresh QR code
   res.json({ ok: true });
 }));
